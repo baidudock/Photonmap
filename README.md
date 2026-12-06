@@ -92,7 +92,7 @@ python -m photonmap.launcher [照片目录]
 
 ```
 photonmap/          核心包（扫描、EXIF、坐标、定位推断、服务、导出器）
-photonmap/templates 前端页面（壳页面 + 三套地图模板 + Leaflet vendor）
+photonmap/templates 前端页面（壳页面 + 四套地图模板 + Leaflet vendor）
 tests/              pytest 测试
 packaging/          PyInstaller 打包配置
 build_exe.ps1       Windows 一键打包脚本

@@ -88,7 +88,7 @@
   - serve 模式下地图页只负责**把选好的文件递给壳页面**（`opts.onPickFiles` → `postToParent({type:'photonmap:geo-files-picked', files})`），入库与登记仍由壳页面做（注册表在服务端）。**相对路径必须单独带上**：postMessage 的结构化克隆不保留 `File.webkitRelativePath`，只剩 name 与文件本体。
   - 静态导出的 HTML 没有服务端，按钮就地解析并临时画在地图上（`opts.persist` 为假时走这条路）。
   - 原来的「从磁盘添加」（服务端浏览对话框，只登记不复制）已经撤掉，登记入口改成导入后落到服务端的副本。
-- **左栏新增功能一律加在设置面板末尾**：设置面板里已有条目的顺序是 回收站 → 密钥 → 开关 → 照片文件夹 → 已导入的地点；以后加新功能就往后接，不要插到中间，也不要放回侧栏主区。主区只留「地图切换 / 搜索 / 待确认 / 照片」这类每天都要看的东西。
+- **左栏新增设置项一律加在设置面板末尾**：设置面板里已有条目的顺序是 回收站 → 密钥 → 开关 → 照片文件夹；以后加设置项就往后接，不要插到中间。已导入的「地点」（`#places-head` + `#places-list`）不属于设置，独立放在侧栏主区、`#stats-block` 之前，设置收起时也得看得见。主区只留「地图切换 / 搜索 / 待确认 / 地点 / 照片」这类每天都要看的东西。
 - **设置面板里的「照片文件夹」本身是可折叠的**（`<details id="folder-block">`）：平时用不着切文件夹，收起来设置面板短一大截；展开状态存 localStorage。
 - **侧栏宽度的约束**：`SIDE_MIN = 120`、`SIDE_MAX = 窗口宽 - 32`（给地图留一条），宽度存 localStorage（`photonmap.sideWidth`）。
 - **拖动分隔条必须让 iframe 停掉指针事件**（`body.side-dragging #mapframe { pointer-events: none }`）：指针压在 iframe 上时父文档收不到 pointermove，拖拽当场就断 —— 这是以前「左右移动不灵活」的真正原因。事件用 Pointer Events，不用 mouse 事件。
@@ -97,7 +97,7 @@
   两层的展开状态都存 localStorage（`photonmap:open-photo-groups` 与 `photonmap:open-photo-folders`），重画后仍保持；而且**两层都是懒建**（`fillGroups()` / `fillItems()`）—— 一级块收起时连文件夹节点都不建，几千张照片更不会一次全建出来。
 - 浏览器**不提供文件的绝对路径**（`file.path` 已被移除），所以导入的内容必须送到服务端落成副本才谈得上持久化与删除；这也是导入内容以前「刷新即失、删不掉」的根因。
 - `mount()` 维护 `places` 列表：每个成功导入的文件一条，含 place / file / folder / rel / display / path / source / lat / lon / zoom / system；有视角元数据的用文件里的，没有的用要素范围中心、zoom 为空。
-- 模板传 `onPlaces` 回调（四个模板都用 `postToParent` 发 `photonmap:places`）；壳页面 `shell.html` 收后在**设置面板末尾**的 `#places-list` 按「文件夹 → 子文件夹 → 文件 → 地点名」渲染，**文字一律 `textContent`**（文件名来自本地磁盘，不可信）。
+- 模板传 `onPlaces` 回调（四个模板都用 `postToParent` 发 `photonmap:places`）；壳页面 `shell.html` 收后在侧栏主区、**`#stats-block` 之前**的 `#places-list` 按「文件夹 → 子文件夹 → 文件 → 地点名」渲染，**文字一律 `textContent`**（文件名来自本地磁盘，不可信）。
 - 点地点名 → `gotoPoint(lat, lon, zoom)` → `photonmap:goto` 给 iframe → 地图 `setView` 到该点并恢复导出时的缩放；无 zoom 时用默认 16。
 
 ### 地理文件管理（持久化）

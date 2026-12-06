@@ -108,7 +108,7 @@
   HTML 属性会把 JSON 里的引号转义成 `&quot;`，值会被截断。
 - 消息：`pending-click`、`goto`、`move-photos`、`drag-move`、`move-result`、`thumb-ready`、`geo-files-picked`。
 - 侧栏宽度可拖（120px ~ 窗口宽-32），单击吸边、双击回默认宽度；`#mapframe` 宽度自己算（`calc(100% - var(--side-w) - var(--split-w))`）。拖动期间给 iframe 加 `pointer-events: none`，否则指针压在 iframe 上时父文档收不到 pointermove，拖拽当场就断。
-- **侧栏结构**：主区只留地图切换、搜索、待确认、照片；其余（回收站、密钥、开关、照片文件夹、已导入的地点）都在齿轮打开的设置面板里，且**新功能一律加在面板末尾**。
+- **侧栏结构**：主区只留地图切换、搜索、待确认、**地点（常驻在统计之上）**、照片；其余（回收站、密钥、开关、照片文件夹）都在齿轮打开的设置面板里，且**新设置项一律加在面板末尾**。地点不属于设置，设置收起时也得看得见。
 - **吸边入口**：侧栏头部右上角的「⇤」按钮（`#side-dock`，只留箭头，文字说明放在 title 里）单击收起；收起后左沿留把手（`#side-restore`），单击拉回、拖动直接定宽度。单双击在 pointerup 里判定，不听 click。
 - **导入入口在地图工具列**：`.pm-map-tools` 里「导出」下面就是「导入」，一个按钮管文件与文件夹 —— 靠 `webkitRelativePath` 区分（选文件夹时有相对路径，直接点中文件时为空串）。serve 模式下地图页把选好的文件 postMessage 给壳页面（`photonmap:geo-files-picked`），入库与登记归壳页面；结构化克隆不保留 `File.webkitRelativePath`，相对路径要单独带上。
 - **按钮比例**：设置面板的「占满一行」规则只认直接子按钮（`#settings > button`）。地点列表的行内小控件各用类规则 —— `#settings button` 是 ID 级权重，无差别套上去会把展开/删除/移除压成整行蓝条（实测 253px / 229px，正常 32px）。

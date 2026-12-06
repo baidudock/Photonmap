@@ -23,11 +23,11 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   Gitee 走 `gitee` SSH remote（`git@gitee.com:gastation/Photonmap.git`）与 OpenAPI
   `attach_files`；令牌只从环境变量读，绝不写进仓库、命令行参数或日志。
 - Test: `.venv/Scripts/python.exe -m pytest -q`
-- JS 测试: `node --test tests/js/geo_import.test.mjs`
+- JS 测试: `node --test tests/js/*.test.mjs`（10 个脚本；端到端用 `node tools/run_e2e.mjs`）
 - **没有 lint / format 配置** —— 不要臆造 `ruff` / `black` 命令。
 - **CI 在 `.github/workflows/ci.yml`**：push / PR 到 `main` 时跑四组 job ——
   `test`（pytest，Windows × Python 3.10/3.12/3.14）、`frontend`（`node --test` + 模板渲染校验）、
-  `package`（构建 wheel/sdist，校验静态资源与 LICENSE 都进了包）、`security`（gitleaks 扫密钥）。
+  `package`（构建 wheel/sdist，校验静态资源与 LICENSE 都进了包）、`security`（自写脚本扫工作树 + Git 历史密钥）。
   **没有 lint，但有 CI**。
   - **pytest 只在 Windows 上跑**：这个项目的运行形态是 Windows 桌面工具（PowerShell 打包脚本、
     Inno Setup 安装包、自绘的盘符选择器），有一批测试直接断言 Windows 路径分隔符与
@@ -166,7 +166,7 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
 
 - Unit tests: `.venv/Scripts/python.exe -m pytest -q`（pytest）
 - 定向跑：改 `coords.py` → `-k "coords"`；改导出器/前端 → `-k "baidu or html"`
-- JS tests: `node --test tests/js/geo_import.test.mjs`
+- JS tests: `node --test tests/js/*.test.mjs`
 - 新行为都要加测试，放在 `tests/`；测试里写 `from conftest import write_gps_photo`
   （`tests/` 不是包，相对导入会失败）
 - 写 DMS 时秒要 `round()` 取整写成有理数对，否则 1e-5 误差会让断言失败
