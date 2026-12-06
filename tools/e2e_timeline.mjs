@@ -11,6 +11,15 @@
  *   4. 地图真的移到那张照片的坐标；
  *   5. 拖滑块不自动播放（序号不会自己往前跑）；
  *   6. 「显示全部」回到第一张。
+ *
+ * 稳定性（2026-12-06）：原来靠固定 4500 / 900 / 600ms 等 iframe，CI 机器慢时
+ * 「壳页面已发 tour-seek、iframe 还没订阅 message」会把消息丢掉，一连挂 6 项，
+ * 复跑又全过 —— 典型的时序 flaky。现在改成：
+ *   ① 先轮询等壳页面与 iframe 都就绪（iframe readyState=complete 且已指向真实
+ *      页面；PhotoMap.createTour() 里的 message 监听是同步注册的，此刻订阅已建好）；
+ *   ② 每次发指令都用「发 → 轮询等状态 → 超时幂等重发一次」的闭环替代固定 sleep。
+ *      tour-seek 幂等（goto(index) 可重复），重发不会改变结果，只用来补回
+ *      万一仍在订阅建立前发出去的那一发。
  */
 
 const BASE = process.argv[2];
@@ -73,7 +82,7 @@ const session = attached.sessionId;
 await send('Page.enable', {}, session);
 await send('Runtime.enable', {}, session);
 await send('Page.navigate', { url: ROOT_URL }, session);
-await new Promise((r) => setTimeout(r, 4500));
+/* 不在导航后赌固定毫秒数：下面的 waitForState 会轮询到壳页面与 iframe 都就绪。 */
 
 async function evaluate(expression) {
   const out = await send('Runtime.evaluate', {
@@ -83,6 +92,71 @@ async function evaluate(expression) {
     throw new Error(JSON.stringify(out.exceptionDetails).slice(0, 600));
   }
   return out.result.value;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* 轮询等待某个页面状态，而不是赌一个固定毫秒数。
+   超时也把最后一次状态带回来，交给 check() 打进 detail，方便定位是「没到」还是「错了」。 */
+async function waitForState(expression, predicate, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  let last = null;
+  while (Date.now() < deadline) {
+    try {
+      last = await evaluate(expression);
+      if (predicate(last)) return { ok: true, value: last };
+    } catch (err) {
+      last = { error: String(err).slice(0, 200) };
+    }
+    await sleep(120);
+  }
+  return { ok: false, value: null, last: last };
+}
+
+/* 发一次指令 → 等状态 → 没等到就幂等重发一次再等。
+   tour-seek 幂等（goto(index) 重复调用结果一样），重发是安全的兜底：
+   万一壳页面在 iframe 订阅建立前就把消息发出去了，这一发能把它补回来。 */
+async function driveSeek(fire, expression, predicate, label) {
+  await fire();
+  let r = await waitForState(expression, predicate, 6000);
+  if (!r.ok) {
+    console.log('  [重发] ' + label + '：首次未生效，幂等重发一次');
+    await fire();
+    r = await waitForState(expression, predicate, 8000);
+  }
+  if (!r.ok) {
+    console.log('  [诊断] ' + label + ' 最后状态：' + JSON.stringify(r.last));
+  }
+  return r.ok ? r.value : (r.last || {});
+}
+
+/* 壳页面脚本 + iframe 脚本都跑起来，且 iframe 已指向真实页面（不是 about:blank）。
+   iframe 的 message 监听是在 PhotoMap.createTour() 里同步注册的，
+   readyState=complete 就说明订阅已建立，这时候再发 seek 不会丢。 */
+const READY_EXPR = `(() => {
+  const f = document.getElementById('mapframe');
+  const w = f && f.contentWindow;
+  const d = w && w.document;
+  let href = null;
+  try { href = w.location.href; } catch (e) { href = null; }
+  return {
+    parentReady: document.readyState === 'complete' && !!window.__photonmap,
+    iframeReady: !!d && d.readyState === 'complete',
+    iframeHttp: !!href && href.indexOf('http') === 0,
+    href: href,
+    iframeState: d ? d.readyState : null
+  };
+})()`;
+
+const ready = await waitForState(
+  READY_EXPR,
+  (r) => r.parentReady && r.iframeReady && r.iframeHttp,
+  15000
+);
+if (!ready.ok) {
+  console.error('页面/iframe 未就绪：' + JSON.stringify(ready.last));
+  ws.close();
+  process.exit(1);
 }
 
 /* 1) 先造没有可播放时间的照片，验滑块藏起来 */
@@ -132,16 +206,9 @@ check('滑块照片按时间排序', injected.order === 'a.jpg,b.jpg,c.jpg', 'or
 check('初始显示第一张的日期', injected.date === '2024-05-01 10:00:00', 'date=' + injected.date);
 check('初始序号 1 / 3', injected.count === '1 / 3', 'count=' + injected.count);
 
-/* 3) 拖到 index 1（b.jpg），验 iframe 播放条与地图移动 */
-await evaluate(`(() => {
-  const slider = document.getElementById('timeline-slider');
-  slider.value = '1';
-  slider.dispatchEvent(new Event('input', { bubbles: true }));
-  return true;
-})()`);
-await new Promise((r) => setTimeout(r, 900));
-
-const seeked = await evaluate(`(() => {
+/* 3) 拖到 index 1（b.jpg），验 iframe 播放条与地图移动。
+      不再 sleep(900)：轮询等播放条真的显示 b.jpg；超时就重发一次 seek。 */
+const SEEK_EXPR = `(() => {
   const f = document.getElementById('mapframe');
   const d = f.contentWindow.document;
   const bar = d.querySelector('.pm-tour');
@@ -153,9 +220,22 @@ const seeked = await evaluate(`(() => {
     time: bar ? bar.querySelector('.pm-tour-time').textContent : null,
     label: document.getElementById('timeline-date').textContent,
     sliderValue: document.getElementById('timeline-slider').value,
-    resetHidden: document.getElementById('timeline-reset').hidden
+    resetHidden: document.getElementById('timeline-reset').hidden,
+    iframeState: d.readyState
   };
+})()`;
+const fireSeek1 = () => evaluate(`(() => {
+  const slider = document.getElementById('timeline-slider');
+  slider.value = '1';
+  slider.dispatchEvent(new Event('input', { bubbles: true }));
+  return true;
 })()`);
+const seeked = await driveSeek(
+  fireSeek1,
+  SEEK_EXPR,
+  (v) => v.barExists && v.barOpen && v.title === 'b.jpg' && v.count === '2 / 3',
+  '拖动到 b.jpg'
+);
 check('拖动后 iframe 出现播放条', seeked.barExists && seeked.barOpen, JSON.stringify(seeked));
 check('播放条显示拖到的那张 b.jpg', seeked.title === 'b.jpg', 'title=' + seeked.title);
 check('播放条序号 2 / 3', seeked.count === '2 / 3', 'count=' + seeked.count);
@@ -177,7 +257,8 @@ const paused = await evaluate(`(() => {
 check('拖滑块不自动播放（播放按钮仍是 ▶）', paused.playLabel === '▶',
   'playLabel=' + paused.playLabel);
 
-/* 5) 序号在等待后不自己往前跑（再次确认没在播放） */
+/* 5) 序号在等待后不自己往前跑（再次确认没在播放）。
+      这里是「负向验证」，必须真的等一段时间才能证明没有自动推进，保留固定等待。 */
 await new Promise((r) => setTimeout(r, 1800));
 const stillPaused = await evaluate(`(() => {
   const f = document.getElementById('mapframe');
@@ -186,21 +267,28 @@ const stillPaused = await evaluate(`(() => {
 })()`);
 check('等待后序号不变（没有自动播放）', stillPaused === '2 / 3', 'count=' + stillPaused);
 
-/* 6) 「显示全部」回到第一张 */
-await evaluate(`(() => {
-  document.getElementById('timeline-reset').click();
-  return true;
-})()`);
-await new Promise((r) => setTimeout(r, 600));
-const reset = await evaluate(`(() => {
+/* 6) 「显示全部」回到第一张。同样用轮询替代 sleep(600)，超时重发一次。 */
+const RESET_EXPR = `(() => {
   const f = document.getElementById('mapframe');
-  const bar = f.contentWindow.document.querySelector('.pm-tour');
+  const d = f.contentWindow.document;
+  const bar = d.querySelector('.pm-tour');
   return {
     title: bar ? bar.querySelector('.pm-tour-title').textContent : null,
     label: document.getElementById('timeline-date').textContent,
-    resetHidden: document.getElementById('timeline-reset').hidden
+    resetHidden: document.getElementById('timeline-reset').hidden,
+    iframeState: d.readyState
   };
+})()`;
+const fireReset = () => evaluate(`(() => {
+  document.getElementById('timeline-reset').click();
+  return true;
 })()`);
+const reset = await driveSeek(
+  fireReset,
+  RESET_EXPR,
+  (v) => v.title === 'a.jpg' && v.label === '2024-05-01 10:00:00' && v.resetHidden === true,
+  '「显示全部」回到 a.jpg'
+);
 check('「显示全部」回到 a.jpg', reset.title === 'a.jpg', 'title=' + reset.title);
 check('回到第一张后日期同步', reset.label === '2024-05-01 10:00:00', 'label=' + reset.label);
 check('回到第一张后按钮藏起来', reset.resetHidden === true, 'hidden=' + reset.resetHidden);
