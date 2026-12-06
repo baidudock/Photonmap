@@ -2002,9 +2002,231 @@
     return { lat: lat, lon: lon };
   }
 
+  /* ---------------------------------------------------------------- 热力图
+     照片密度热力层：四个引擎共用一份实现，走 adapter.toPixel 投影，
+     自建 canvas 叠在地图上，不依赖任何第三方热力库（导出页完全离线可用）。
+     纯函数 heatDensity / heatColor 不碰 DOM，node 侧可直接单测。 */
+  var HEAT_STOPS = [
+    [0.00, 0, 0, 255, 0],
+    [0.25, 0, 255, 255, 90],
+    [0.50, 0, 255, 60, 160],
+    [0.75, 255, 220, 0, 220],
+    [1.00, 255, 40, 0, 255]
+  ];
+
+  /* 值 → RGBA：在色标之间线性插值。value 约定已归一化到 [0, 1]。 */
+  function heatColor(value, stops) {
+    stops = stops || HEAT_STOPS;
+    var v = isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+    var i = 0;
+    while (i < stops.length - 2 && v > stops[i + 1][0]) i++;
+    var lo = stops[i];
+    var hi = stops[i + 1];
+    var span = hi[0] - lo[0];
+    var t = span > 0 ? (v - lo[0]) / span : 0;
+    return {
+      r: Math.round(lo[1] + (hi[1] - lo[1]) * t),
+      g: Math.round(lo[2] + (hi[2] - lo[2]) * t),
+      b: Math.round(lo[3] + (hi[3] - lo[3]) * t),
+      a: Math.round(lo[4] + (hi[4] - lo[4]) * t)
+    };
+  }
+
+  /* 核密度：把点画到 cell×cell 的灰度网格（半径 radius，高斯衰减），
+     返回归一化到 [0,1] 的 Float32Array。点用视口像素坐标 {x, y}。 */
+  function heatDensity(points, width, height, cell, radius) {
+    var cols = Math.max(1, Math.ceil(width / cell));
+    var rows = Math.max(1, Math.ceil(height / cell));
+    var field = new Float32Array(cols * rows);
+    var r = radius > 0 ? radius : cell * 4;
+    var i, j;
+    for (i = 0; i < points.length; i++) {
+      var p = points[i];
+      if (!p || !isFinite(p.x) || !isFinite(p.y)) continue;
+      var cx = Math.floor(p.x / cell);
+      var cy = Math.floor(p.y / cell);
+      var reach = Math.ceil(r / cell);
+      for (var dy = -reach; dy <= reach; dy++) {
+        var gy = cy + dy;
+        if (gy < 0 || gy >= rows) continue;
+        for (var dx = -reach; dx <= reach; dx++) {
+          var gx = cx + dx;
+          if (gx < 0 || gx >= cols) continue;
+          var px = (gx + 0.5) * cell;
+          var py = (gy + 0.5) * cell;
+          var d2 = (px - p.x) * (px - p.x) + (py - p.y) * (py - p.y);
+          if (d2 > r * r) continue;
+          field[gy * cols + gx] += Math.exp(-d2 / (2 * (r / 2) * (r / 2)));
+        }
+      }
+    }
+    var max = 0;
+    for (j = 0; j < field.length; j++) if (field[j] > max) max = field[j];
+    if (max > 0) for (j = 0; j < field.length; j++) field[j] /= max;
+    return { cols: cols, rows: rows, cell: cell, values: field };
+  }
+
+  /* 把密度网格着色到 canvas：先放大到画布尺寸再逐像素上色。
+     imageData 抽象成 {data, width, height} 便于 node 测试注入桩。 */
+  function heatPaint(grid, imageData, stops) {
+    var data = imageData.data;
+    var w = imageData.width;
+    var h = imageData.height;
+    for (var y = 0; y < h; y++) {
+      var gy = Math.min(grid.rows - 1, Math.floor(y / grid.cell));
+      for (var x = 0; x < w; x++) {
+        var gx = Math.min(grid.cols - 1, Math.floor(x / grid.cell));
+        var v = grid.values[gy * grid.cols + gx];
+        var c = heatColor(v, stops);
+        var idx = (y * w + x) * 4;
+        data[idx] = c.r;
+        data[idx + 1] = c.g;
+        data[idx + 2] = c.b;
+        data[idx + 3] = v > 0.02 ? c.a : 0;
+      }
+    }
+    return imageData;
+  }
+
+  function Heatmap(container, adapter, getPhotos, options) {
+    this.container = container;
+    this.adapter = adapter;
+    this.getPhotos = getPhotos;
+    this.opts = options || {};
+    this.cell = this.opts.cell || 8;
+    this.radius = this.opts.radius || 28;
+    this.canvas = null;
+    this.button = null;
+    this.visible = false;
+    this._unbind = [];
+    this._raf = 0;
+  }
+
+  Heatmap.prototype._ensureCanvas = function () {
+    if (this.canvas) return;
+    var canvas = document.createElement('canvas');
+    canvas.className = 'pm-heatmap';
+    canvas.style.position = 'absolute';
+    canvas.style.left = '0';
+    canvas.style.top = '0';
+    canvas.style.pointerEvents = 'none';
+    canvas.style.zIndex = '650';
+    canvas.style.display = 'none';
+    this.container.appendChild(canvas);
+    this.canvas = canvas;
+  };
+
+  Heatmap.prototype.show = function () {
+    this.visible = true;
+    this._ensureCanvas();
+    this.canvas.style.display = '';
+    this.redraw();
+  };
+
+  Heatmap.prototype.hide = function () {
+    this.visible = false;
+    if (this.canvas) this.canvas.style.display = 'none';
+  };
+
+  Heatmap.prototype.toggle = function () {
+    if (this.visible) this.hide(); else this.show();
+    return this.visible;
+  };
+
+  Heatmap.prototype.redraw = function () {
+    if (!this.visible || !this.canvas) return;
+    var rect = this.container.getBoundingClientRect();
+    var w = Math.max(1, Math.round(rect.width));
+    var h = Math.max(1, Math.round(rect.height));
+    var dpr = this.opts.dpr || 1;
+    this.canvas.width = Math.round(w * dpr);
+    this.canvas.height = Math.round(h * dpr);
+    this.canvas.style.width = w + 'px';
+    this.canvas.style.height = h + 'px';
+    var ctx = this.canvas.getContext('2d');
+    if (!ctx) return;
+    var photos = this.getPhotos() || [];
+    var points = [];
+    for (var i = 0; i < photos.length; i++) {
+      var p = photos[i];
+      if (!p || !isFinite(p.lat) || !isFinite(p.lon)) continue;
+      var pt = this.adapter.toPixel(p.lat, p.lon);
+      if (pt && isFinite(pt.x) && isFinite(pt.y)) points.push(pt);
+    }
+    var grid = heatDensity(points, w, h, this.cell, this.radius);
+    var image = ctx.createImageData(this.canvas.width, this.canvas.height);
+    heatPaint(grid, image, this.opts.stops);
+    ctx.putImageData(image, 0, 0);
+  };
+
+  /* 调度重绘：连续 move 事件合并到一帧，避免拖动时每次都算密度。 */
+  Heatmap.prototype._schedule = function () {
+    var self = this;
+    if (!self.visible) return;
+    if (self._raf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(self._raf);
+    }
+    var run = function () { self._raf = 0; self.redraw(); };
+    if (typeof requestAnimationFrame === 'function') self._raf = requestAnimationFrame(run);
+    else self.redraw();
+  };
+
+  Heatmap.prototype.mount = function () {
+    var self = this;
+    this._ensureCanvas();
+    var tools = this.container.querySelector('.pm-map-tools');
+    if (!tools) {
+      tools = document.createElement('div');
+      tools.className = 'pm-map-tools';
+      this.container.appendChild(tools);
+    }
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'pm-tool';
+    button.textContent = '热力';
+    button.title = '显示照片密度热力图';
+    button.addEventListener('click', function () {
+      var on = self.toggle();
+      button.classList.toggle('pm-tool-on', on);
+      button.title = on ? '隐藏热力图' : '显示照片密度热力图';
+    });
+    tools.appendChild(button);
+    this.button = button;
+
+    if (typeof this.adapter.onZoomChange === 'function') {
+      this._unbind.push(this.adapter.onZoomChange(function () { self._schedule(); }));
+    }
+    if (typeof this.adapter.onMove === 'function') {
+      this._unbind.push(this.adapter.onMove(function () { self._schedule(); }));
+    }
+    return this;
+  };
+
+  Heatmap.prototype.destroy = function () {
+    this.hide();
+    var unbind;
+    while (this._unbind.length) {
+      unbind = this._unbind.pop();
+      if (typeof unbind === 'function') unbind();
+    }
+    if (this.button && this.button.parentNode) this.button.parentNode.removeChild(this.button);
+    if (this.canvas && this.canvas.parentNode) this.canvas.parentNode.removeChild(this.canvas);
+    this.button = null;
+    this.canvas = null;
+  };
+
+  function createHeatmap(container, adapter, getPhotos, options) {
+    return new Heatmap(container, adapter, getPhotos, options).mount();
+  }
+
   /* 合并而不是覆盖：geo_import.js 也往 PhotoMap 上挂东西，
      谁先加载都不能把对方的抹掉 */
   global.PhotoMap = Object.assign(global.PhotoMap || {}, {
+    Heatmap: Heatmap,
+    createHeatmap: createHeatmap,
+    heatColor: heatColor,
+    heatDensity: heatDensity,
+    heatPaint: heatPaint,
     esc: esc,
     num: num,
     coordText: coordText,

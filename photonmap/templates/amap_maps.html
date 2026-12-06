@@ -320,6 +320,9 @@ window._pmOnAMapReady = function () {
     onPlaces: function (places) { postToParent({ type: 'photonmap:places', places: places }); }
   });
 
+  /* 照片密度热力图：四引擎共用 photo_map.js 的实现，走 adapter 投影 */
+  PhotoMap.createHeatmap(adapter.container, adapter, function () { return PHOTOS; });
+
   /* ---------------------------------------------------------------- 右键菜单
      只有 live 模式有写盘的通路：菜单画在 iframe 里，动作一律 postToParent 交给壳页面。 */
   let suppressMapMenuUntil = 0;
@@ -663,6 +666,9 @@ const geo = PhotoMap.Geo.mount(document.getElementById('map'), adapter, {
   /* 导入的地点列表交给壳页面显示在左侧栏 */
   onPlaces: function (places) { postToParent({ type: 'photonmap:places', places: places }); }
 });
+
+/* 照片密度热力图：四引擎共用 photo_map.js 的实现，走 adapter 投影 */
+PhotoMap.createHeatmap(adapter.container, adapter, function () { return PHOTOS; });
 
 /* ---------------------------------------------------------------- 右键菜单
    只有 live 模式有写盘的通路：菜单画在 iframe 里，动作一律 postToParent 交给壳页面。 */

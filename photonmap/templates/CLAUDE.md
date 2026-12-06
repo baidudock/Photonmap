@@ -30,6 +30,11 @@
   - `lazy: false` 可以退回「标记常驻」的旧行为（测试用）。
   - 改这块前先看 `tests/js/lazy_markers.test.mjs`（单测）与
     `tools/e2e_lazy_markers.mjs`（真实浏览器数 DOM 里的标记节点）。
+- **热力图**（`PhotoMap.Heatmap` / `createHeatmap`，在 `photo_map.js`）：照片密度层，四引擎共用一份 canvas 实现。
+  - **不要接各引擎原生热力库**：Leaflet 要 `leaflet.heat`、Google 要 visualization、高德/百度各有 HeatMap 插件 —— 四份实现 + 新增 vendor 资源，还破坏「导出页完全离线可用」。现在统一走 `adapter.toPixel` 投影 + 自绘核密度（离屏算灰度网格 → 色标着色），零第三方依赖。
+  - 纯函数 `heatDensity` / `heatColor` / `heatPaint` 不碰 DOM，node 侧 `tests/js/heatmap.test.mjs` 直接单测；`mount()` 才建 canvas 与工具列按钮。
+  - 四个模板在 `Geo.mount()` 之后各加一行 `PhotoMap.createHeatmap(adapter.container, adapter, function () { return PHOTOS; })`；**必须用 getter 现取 PHOTOS**（serve 模式会整体替换）。amap 模板有异步 SDK 双路径，两处都要挂。
+  - canvas 是覆盖层（`pointer-events: none`，z-index 650），缩放/平移走 `adapter.onZoomChange` / `onMove` 合并到一帧重绘；开关按钮复用 `.pm-map-tools` 列（`pm-tool` 同款）。`destroy()` 解绑监听并摘节点。
 - 四个模板各自实现一份 `adapter`，把四套地图的 API 抹平。契约共 17 项：`container` / `getZoom` / `panTo` / `toPixel` / `fromPixel` / `createMarker` / `createVideoMarker` / `setMarkerPosition` / `setMarkerVisible` / `setMarkerDraggable` / `removeMarker` / `onZoomChange` / `onMove` / `createGeoPoint` / `createGeoLine` / `createGeoArea` / `removeGeo` / `fitBounds` / `setGeoVisible`：
   - `panTo(lat, lon, zoom)`：把地图移到某个点，zoom 不给就保持当前级别（轨迹播放用）。注意各家的坐标顺序不一样：Leaflet 是 `[lat, lon]`，Google 是 `{lat, lng}`，百度与高德是 `(lon, lat)`
   - Leaflet：`map.latLngToContainerPoint()` / `map.containerPointToLatLng()`，事件 `zoomend` / `move`

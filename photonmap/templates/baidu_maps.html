@@ -355,6 +355,9 @@ window._pmOnBaiduReady = function () {
     onPlaces: function (places) { postToParent({ type: 'photonmap:places', places: places }); }
   });
 
+  /* 照片密度热力图：四引擎共用 photo_map.js 的实现，走 adapter 投影 */
+  PhotoMap.createHeatmap(adapter.container, adapter, function () { return PHOTOS; });
+
 /* 左上角那列工具：导入工具已经建好了，照片/视频开关与 3D 按钮并进去 */
 function mapTools() {
   const host = map.getContainer();
