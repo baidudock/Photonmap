@@ -30,6 +30,12 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   （只快进 gitee 源码，不碰资产）与 `-FixGiteePrerelease` 两个开关。
 - Test: `.venv/Scripts/python.exe -m pytest -q`
 - JS 测试: `node --test tests/js/*.test.mjs`（10 个脚本；端到端用 `node tools/run_e2e.mjs`）
+  - 端到端脚本放在 `tools/e2e_*.mjs`，`run_e2e.mjs` **按目录自动发现**，
+    新增脚本不用改 CI 配置（`frontend` job 跑的就是它）。
+  - 写 e2e 时注意两条：地图在 iframe 里，取 iframe 内的元素/像素要用
+    `contentDocument` / `contentWindow`；`PHOTOS`、`adapter`、`map` 这些是
+    顶层 `let`/`const`，属于全局词法绑定、**不在 `window` 上**，只能靠
+    `iframe.contentWindow.eval('PHOTOS')` 取到。
 - **没有 lint / format 配置** —— 不要臆造 `ruff` / `black` 命令。
 - **CI 在 `.github/workflows/ci.yml`**：push / PR 到 `main` 时跑四组 job ——
   `test`（pytest，Windows × Python 3.10/3.12/3.14）、`frontend`（`node --test` + 模板渲染校验）、
