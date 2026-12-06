@@ -13,8 +13,18 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   命令行程序没有子命令时会直接退出，双击就是「一闪而过」，所以打包入口检测到无参数就转菜单）
 - 云相册（一刻相册）：`... -m photonmap.cli yike --list-albums --cookie-file cookie.txt`
 - Build: `.\build_exe.ps1` → `dist/PhotonMap/`（onedir，含 ffmpeg）
-- 安装包: `packaging\build_installer.ps1`（需 Inno Setup 6；版本号只认 `packaging/photonmap.iss`
-  的 `MyAppVersion`，脚本从那里读，别在别处再写一份）
+- 安装包: `.\tools\build_installer_portable.ps1`（**推荐，不需要管理员权限**；
+  版本号只认 `packaging/photonmap.iss` 的 `MyAppVersion`，脚本从那里读，别在别处再写一份）
+  - 它下载官方 Inno Setup 安装器 → 校验 SHA-256 + Authenticode 签名 → 用
+    `/PORTABLE=1` **展开**到 `%LOCALAPPDATA%\PhotonMap\buildtools\innosetup-6.7.4`
+    → 用展开出来的 `ISCC.exe` 编译。全程不注册、不写注册表、不碰 Program Files，
+    也不需要管理员；能进 CI，结果可复现。
+  - 依据是 Inno Setup 官方作者在 StackOverflow 的说明：命令行编译器不依赖注册表
+    或任何注册，整份目录拷到哪都能跑。所需文件（`ISCC.exe` / `ISCmplr.dll` /
+    `ISPP.dll` / `ISPPBuiltins.iss` / `Setup.e32` / `SetupLdr.e32` / `Default.isl` /
+    `islzma*.exe` / `Languages\*.isl`）随展开一并带出。
+  - `packaging\build_installer.ps1` 是旧版：把 Inno Setup **装进系统**，要管理员权限，
+    末尾还有 `Read-Host` 等回车 —— CI 与后台任务里会卡住。新脚本取代它。
 - 发版同步：`GITEE_TOKEN=<令牌> .venv/Scripts/python.exe tools/release_sync.py --version <版本>`
   （先加 `--dry-run` 预览：完全离线、不联网不写）。脚本校验四处版本号一致、tag 指向 HEAD、
   dist 下两个包齐全，推 `origin` / `gitee` 的 main 与 tag，创建或更新两端 Release 并上传

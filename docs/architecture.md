@@ -457,4 +457,20 @@ GPSInfo）——是被导出或后期处理过的图（PNG 截图、Adobe Photos
   `$env:PSModulePath`。
 - **`Get-Acl` 失败要报错，不能静默当成「不可信」**：属主为空时直接抛异常，
   否则真正的错误会被一句误导性的结论盖掉。
+- **安装包用便携版 Inno Setup，不装进系统**：`tools/build_installer_portable.ps1`
+  下载官方安装器（版本与 SHA-256 写死）→ 校验 SHA-256 + Authenticode 签名 →
+  用 `/PORTABLE=1` 展开到 `%LOCALAPPDATA%` → 用展开出的 `ISCC.exe` 编译。
+  - 为什么不用 `packaging/build_installer.ps1`：它把 Inno Setup 装进 Program Files，
+    要管理员权限；末尾 `Read-Host` 在 CI 与后台任务里会挂死。
+  - 依据：Inno Setup 官方作者在 StackOverflow 明确说明 —— 命令行编译器不依赖
+    注册表或任何注册，整份安装目录拷到任意位置都能跑；官方安装器也支持
+    `/PORTABLE=1` 展开模式。
+  - 展开目录默认 `%LOCALAPPDATA%\PhotonMap\buildtools\innosetup-<版本>`：
+    `%LOCALAPPDATA%` 只有自己和管理员能动（`%TEMP%` 常对别的账户开放 Modify）。
+  - 官方只发布安装器 exe、**没有便携 zip**，所以必须用展开模式，不能直接解压。
+  - 校验摘要见 `tools/scan_secrets.py` 之外另有一处写死的期望值 —— 换版本时
+    要同步改脚本里的 `$expectedSha256` 与 `$innoTag`（tag 里点是下划线：
+    6.7.4 → `is-6_7_4`）。
+  - 下载用 `curl.exe -L --retry 3` 而不是 `Invoke-WebRequest`：后者跟随 GitHub
+    跨域重定向时偶发「连接被意外关闭」。
 
