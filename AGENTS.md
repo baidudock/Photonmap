@@ -25,9 +25,20 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   再只翻转 `prerelease`，否则报 400 —— 见 `Gitee.set_prerelease()`。
   Gitee 走 `gitee` SSH remote（`git@gitee.com:gastation/Photonmap.git`）与 OpenAPI
   `attach_files`；令牌只从环境变量读，绝不写进仓库、命令行参数或日志。
-  **推荐入口是 `tools/run_release_sync.ps1`**（用户在自己终端跑，令牌走环境变量 →
-  `tmp/.gitee_token` → 安全输入三级读取，不落盘不回显）；另有 `-SyncSource`
-  （只快进 gitee 源码，不碰资产）与 `-FixGiteePrerelease` 两个开关。
+  **推荐入口是 `tools/run_release_sync.ps1`**（用户在自己终端跑）；令牌自动发现，
+  顺序：环境变量 → `tmp/.gitee_token` → **Windows 凭据管理器** → 用户级注册表
+  `HKCU\Environment`。另有 `-SyncSource`（只快进 gitee 源码，不碰资产）与
+  `-FixGiteePrerelease` 两个开关。
+  - **令牌的根治办法**：`.\tools\setup_gitee_token.ps1` 在用户终端粘贴一次，
+    令牌存入 Windows 凭据管理器（DPAPI 加密，当前用户+当前机器才解得开）。
+    之后**任何进程**（含双击的 exe、从别处启动的工作台）都能自动取到，
+    不用每次发版都重新授权。查看来源：`--show-token-source`。
+  - **踩过的坑**：用户全局 gitconfig 里有 `credential.helper store`，它优先于
+    `manager`，会把凭据**明文**写进 `~/.git-credentials`。所以读令牌要显式
+    `-c credential.helper= -c credential.helper=manager`，写令牌要用 `cmdkey`
+    ——**绝不能用 `git credential approve`**（那就是明文落盘）。
+  - 凭据条目用专属 host `gitee-token.photonmap.local`，**不用 `gitee.com`**：
+    那个 host 下有用户自己的账号密码条目，共用会互相覆盖。
 - Test: `.venv/Scripts/python.exe -m pytest -q`
 - JS 测试: `node --test tests/js/*.test.mjs`（10 个脚本；端到端用 `node tools/run_e2e.mjs`）
   - 端到端脚本放在 `tools/e2e_*.mjs`，`run_e2e.mjs` **按目录自动发现**，

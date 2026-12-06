@@ -550,3 +550,215 @@ def test_sync_github_reuploads_when_digest_differs(tmp_path):
                    "9.9.9", assets, "说明", None)
     assert state["uploads"] == 1
     assert state["views"] == 3
+
+
+# --------------------------------------------------------------------------
+# 令牌发现
+# --------------------------------------------------------------------------
+
+def test_discover_token_prefers_process_env(monkeypatch):
+    """进程环境变量优先级最高：本次调用显式给的令牌优先于系统里存的。"""
+    monkeypatch.setenv(rs.TOKEN_ENV, "ENV_TOKEN")
+    monkeypatch.setattr(rs, "_token_from_credential_manager", lambda: "CRED_TOKEN")
+    monkeypatch.setattr(rs, "_token_from_registry", lambda: "REG_TOKEN")
+    monkeypatch.setattr(rs, "_token_from_file", lambda: "FILE_TOKEN")
+    token, source = rs.discover_token()
+    assert token == "ENV_TOKEN"
+    assert source == rs.TOKEN_SOURCE_ENV
+
+
+def test_discover_token_falls_back_through_sources(monkeypatch):
+    """环境变量没有时依次回落到凭据管理器、注册表、文件。"""
+    monkeypatch.delenv(rs.TOKEN_ENV, raising=False)
+    monkeypatch.setattr(rs, "_token_from_credential_manager", lambda: "CRED_TOKEN")
+    monkeypatch.setattr(rs, "_token_from_registry", lambda: "")
+    monkeypatch.setattr(rs, "_token_from_file", lambda: "")
+    token, source = rs.discover_token()
+    assert token == "CRED_TOKEN"
+    assert source == rs.TOKEN_SOURCE_CRED
+
+    monkeypatch.setattr(rs, "_token_from_credential_manager", lambda: "")
+    monkeypatch.setattr(rs, "_token_from_registry", lambda: "REG_TOKEN")
+    token, source = rs.discover_token()
+    assert token == "REG_TOKEN"
+    assert source == rs.TOKEN_SOURCE_REGISTRY
+
+    monkeypatch.setattr(rs, "_token_from_registry", lambda: "")
+    monkeypatch.setattr(rs, "_token_from_file", lambda: "FILE_TOKEN")
+    token, source = rs.discover_token()
+    assert token == "FILE_TOKEN"
+    assert source == rs.TOKEN_SOURCE_FILE
+
+
+def test_discover_token_returns_empty_when_none(monkeypatch):
+    monkeypatch.delenv(rs.TOKEN_ENV, raising=False)
+    monkeypatch.setattr(rs, "_token_from_credential_manager", lambda: "")
+    monkeypatch.setattr(rs, "_token_from_registry", lambda: "")
+    monkeypatch.setattr(rs, "_token_from_file", lambda: "")
+    assert rs.discover_token() == ("", "")
+
+
+def test_credential_host_is_not_gitee_com():
+    """专属条目名不能是 gitee.com —— 那个 host 下有用户自己的密码条目。"""
+    assert rs.CRED_HOST != "gitee.com"
+    assert "photonmap" in rs.CRED_HOST
+
+
+def test_credential_manager_read_pins_manager_helper(monkeypatch):
+    """读凭据必须显式只走 manager helper。
+
+    用户全局 gitconfig 里有 `credential.helper store`，它优先于 manager，
+    会命中 ~/.git-credentials 里的明文 —— 读令牌不能走那条路。
+    """
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return rs.subprocess.CompletedProcess(cmd, 0, stdout="password=OK\n", stderr="")
+
+    monkeypatch.setattr(rs.subprocess, "run", fake_run)
+    assert rs._token_from_credential_manager() == "OK"
+    cmd = seen["cmd"]
+    assert "credential.helper=" in cmd
+    assert "credential.helper=manager" in cmd
+    assert "approve" not in cmd
+
+
+def test_store_token_uses_cmdkey_not_git_approve(monkeypatch):
+    """写凭据必须用 cmdkey，不能用 git credential approve。
+
+    approve 会写进 ~/.git-credentials（明文），令牌就裸躺在磁盘上。
+    """
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return rs.subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(rs.subprocess, "run", fake_run)
+    monkeypatch.setattr(rs.os, "name", "nt")
+    assert rs.store_token_in_credential_manager("SECRET") is True
+    assert seen["cmd"][0] == "cmdkey"
+    assert "/generic:git:https://" + rs.CRED_HOST in seen["cmd"]
+    assert "/pass:SECRET" in seen["cmd"]
+
+
+# --------------------------------------------------------------------------
+# 令牌发现
+# --------------------------------------------------------------------------
+
+def test_discover_token_prefers_process_env(monkeypatch):
+    """进程环境变量优先级最高：本次调用显式给的令牌优先于系统里存的。"""
+    monkeypatch.setenv(rs.TOKEN_ENV, "ENV_TOKEN")
+    monkeypatch.setattr(rs, "_token_from_credential_manager", lambda: "CRED_TOKEN")
+    monkeypatch.setattr(rs, "_token_from_registry", lambda: "REG_TOKEN")
+    monkeypatch.setattr(rs, "_token_from_file", lambda: "FILE_TOKEN")
+    token, source = rs.discover_token()
+    assert token == "ENV_TOKEN"
+    assert source == rs.TOKEN_SOURCE_ENV
+
+
+def test_discover_token_falls_back_through_sources(monkeypatch):
+    """环境变量没有时依次回落到凭据管理器、注册表、文件。"""
+    monkeypatch.delenv(rs.TOKEN_ENV, raising=False)
+    monkeypatch.setattr(rs, "_token_from_credential_manager", lambda: "CRED_TOKEN")
+    monkeypatch.setattr(rs, "_token_from_registry", lambda: "")
+    monkeypatch.setattr(rs, "_token_from_file", lambda: "")
+    token, source = rs.discover_token()
+    assert token == "CRED_TOKEN"
+    assert source == rs.TOKEN_SOURCE_CRED
+
+    monkeypatch.setattr(rs, "_token_from_credential_manager", lambda: "")
+    monkeypatch.setattr(rs, "_token_from_registry", lambda: "REG_TOKEN")
+    token, source = rs.discover_token()
+    assert token == "REG_TOKEN"
+    assert source == rs.TOKEN_SOURCE_REGISTRY
+
+    monkeypatch.setattr(rs, "_token_from_registry", lambda: "")
+    monkeypatch.setattr(rs, "_token_from_file", lambda: "FILE_TOKEN")
+    token, source = rs.discover_token()
+    assert token == "FILE_TOKEN"
+    assert source == rs.TOKEN_SOURCE_FILE
+
+
+def test_discover_token_returns_empty_when_none(monkeypatch):
+    monkeypatch.delenv(rs.TOKEN_ENV, raising=False)
+    monkeypatch.setattr(rs, "_token_from_credential_manager", lambda: "")
+    monkeypatch.setattr(rs, "_token_from_registry", lambda: "")
+    monkeypatch.setattr(rs, "_token_from_file", lambda: "")
+    assert rs.discover_token() == ("", "")
+
+
+def test_credential_host_is_not_gitee_com():
+    """专属条目名不能是 gitee.com —— 那个 host 下有用户自己的密码条目。"""
+    assert rs.CRED_HOST != "gitee.com"
+    assert "photonmap" in rs.CRED_HOST
+
+
+def test_credential_manager_read_pins_manager_helper(monkeypatch):
+    """读凭据必须显式只走 manager helper。
+
+    用户全局 gitconfig 里有 `credential.helper store`，它优先于 manager，
+    会命中 ~/.git-credentials 里的明文 —— 读令牌不能走那条路。
+    """
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return rs.subprocess.CompletedProcess(cmd, 0, stdout="password=OK\n", stderr="")
+
+    monkeypatch.setattr(rs.subprocess, "run", fake_run)
+    assert rs._token_from_credential_manager() == "OK"
+    cmd = seen["cmd"]
+    assert "credential.helper=" in cmd
+    assert "credential.helper=manager" in cmd
+    assert "approve" not in cmd
+
+
+def test_store_token_uses_cmdkey_not_git_approve(monkeypatch):
+    """写凭据必须用 cmdkey，不能用 git credential approve。
+
+    approve 会写进 ~/.git-credentials（明文），令牌就裸躺在磁盘上。
+    """
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return rs.subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(rs.subprocess, "run", fake_run)
+    monkeypatch.setattr(rs.os, "name", "nt")
+    assert rs.store_token_in_credential_manager("SECRET") is True
+    assert seen["cmd"][0] == "cmdkey"
+    assert "/generic:git:https://" + rs.CRED_HOST in seen["cmd"]
+    assert "/pass:SECRET" in seen["cmd"]
+
+
+def test_dry_run_does_not_touch_credential_manager(monkeypatch):
+    """dry-run 必须完全离线：不查凭据管理器（那会起 git 子进程）。
+
+    discover_token() 会调 `git credential fill`，dry-run 的约定是
+    「不执行任何外部命令」，所以 dry-run 只读环境变量。
+    """
+    def boom():
+        raise AssertionError("dry-run 下不该查凭据管理器")
+
+    monkeypatch.delenv(rs.TOKEN_ENV, raising=False)
+    monkeypatch.setattr(rs, "_token_from_credential_manager", boom)
+    monkeypatch.setattr(rs, "_token_from_registry", boom)
+    monkeypatch.setattr(rs, "_token_from_file", boom)
+    monkeypatch.setattr(rs, "check_version_consistency", lambda _v: None)
+    monkeypatch.setattr(rs, "asset_paths", lambda _v: [])
+    monkeypatch.setattr(rs, "resolve_notes", lambda _v, _n, _t: ("说明", None))
+    monkeypatch.setattr(rs, "preflight", lambda *_a, **_k: None)
+    monkeypatch.setattr(rs, "_git", lambda *_a: "abc123")
+
+    class FakeSubprocess:
+        CompletedProcess = rs.subprocess.CompletedProcess
+
+        @staticmethod
+        def run(*_args, **_kwargs):
+            raise AssertionError("dry-run 下不该执行任何外部命令")
+
+    monkeypatch.setattr(rs, "subprocess", FakeSubprocess)
+    assert rs.main(["--version", "9.9.9", "--dry-run"]) == 0

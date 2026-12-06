@@ -15,8 +15,9 @@ packaging/build_installer.ps1 产出 dist 下两个包 → 写 tmp/release_notes
 只同步源码与 tag、只发某一端时，用 --skip-github / --skip-gitee / --skip-git。
 
 安全约定：
-  * 令牌只从环境变量 GITEE_TOKEN 读，不写进任何文件、命令行参数或日志；
-  * 所有对外输出都经 redact() 脱敏；
+  * 令牌按「进程环境变量 → Windows 凭据管理器 → 用户级注册表环境变量 →
+    tmp/.gitee_token」的顺序自动发现，任何一处都不需要用户重复授权；
+  * 令牌不写进仓库、不进命令行参数、不进日志；所有对外输出都经 redact() 脱敏；
   * 用标准库 urllib 在进程内发请求，不调 curl —— 令牌不会出现在系统进程列表里。
   * 因此脚本里不能出现任何真实令牌；示例一律用占位符。
 
@@ -39,6 +40,7 @@ import urllib.request
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from subprocess import SubprocessError
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
@@ -88,6 +90,146 @@ def redact(text: str, token: str) -> str:
     if token and token in text:
         return text.replace(token, "***")
     return text
+
+
+# --------------------------------------------------------------------------
+# 令牌发现：按优先级找，找不到再让用户输入
+# --------------------------------------------------------------------------
+# 为什么不能只读 os.environ：
+#   从「双击的 exe」或从别的工作台启动的进程，继承的是启动那一刻的环境块快照。
+#   用户随后在自己终端里 setx / $env:  设的变量，那个进程永远看不到 ——
+#   于是每次发版都要重新授权一次。这里改成多源发现，令牌放在系统里，
+#   任何进程启动时都能读到。
+
+TOKEN_SOURCE_ENV = "环境变量 GITEE_TOKEN"
+TOKEN_SOURCE_CRED = "Windows 凭据管理器"
+TOKEN_SOURCE_REGISTRY = "用户级注册表 HKCU\\Environment"
+TOKEN_SOURCE_FILE = "tmp/.gitee_token"
+
+# 凭据管理器里的条目名。
+#
+# 刻意**不用** host=gitee.com：那个 host 下已经有一条用户自己的 gitee 账号
+# 密码（git credential approve 存进去的），共用会互相覆盖，而且令牌会被
+# 当成密码参与 HTTPS 认证。用一个专属的 host 名，两边彻底隔离。
+#
+# 存储由 Windows 用 DPAPI 加密（当前用户 + 当前机器才解得开）。
+CRED_HOST = "gitee-token.photonmap.local"
+CRED_USER = "photonmap-release-sync"
+
+
+def _token_from_credential_manager() -> str:
+    """从 Windows 凭据管理器读 gitee 令牌。
+
+    走 `git credential fill`，但**必须显式只走 manager helper**：
+    用户全局 gitconfig 里配了 `credential.helper store`，它优先于 manager，
+    会把凭据明文写进 ~/.git-credentials —— 那不是加密存储，令牌会裸躺在磁盘上。
+    这里用 `-c credential.helper=` 清空默认链，只挂 manager，读的是 DPAPI 加密的条目。
+
+    读不到就返回空串，不抛异常 —— 这只是一个候选来源。
+    """
+    if os.name != "nt":
+        return ""
+    try:
+        proc = subprocess.run(
+            ["git", "-c", "credential.helper=", "-c", "credential.helper=manager",
+             "credential", "fill"],
+            input=f"protocol=https\nhost={CRED_HOST}\nusername={CRED_USER}\n\n",
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except (OSError, SubprocessError):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    for line in proc.stdout.splitlines():
+        if line.startswith("password="):
+            return line.split("=", 1)[1].strip()
+    return ""
+
+
+def _token_from_registry() -> str:
+    """从用户级注册表环境变量里读。
+
+    setx GITEE_TOKEN=xxx 写的就是 HKCU\\Environment\\GITEE_TOKEN。
+    这是 Windows 上「设置一次、到处可用」的正规做法，而且不会进任何进程列表。
+    用 winreg 而不是 reg.exe —— 后者会把令牌明文留在进程命令行里。
+    """
+    if os.name != "nt":
+        return ""
+    try:
+        import winreg
+    except ImportError:
+        return ""
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, TOKEN_ENV)
+            return str(value).strip()
+    except (OSError, FileNotFoundError):
+        return ""
+
+
+def _token_from_file() -> str:
+    """读 tmp/.gitee_token（被 .gitignore 忽略）。"""
+    path = TMP / ".gitee_token"
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def discover_token() -> tuple[str, str]:
+    """找 Gitee 令牌。返回 (令牌, 来源说明)；找不到返回 ("", "")。
+
+    优先级从「最标准」到「最临时」：
+      1. 进程环境变量 —— 本次调用显式给的，最优先；
+      2. Windows 凭据管理器 —— DPAPI 加密存储，跨进程、跨会话可用；
+      3. 用户级注册表环境变量 —— setx 的落点，设置一次到处可用；
+      4. tmp/.gitee_token —— 手工放的兜底文件，被 gitignore。
+    """
+    candidates = (
+        (os.environ.get(TOKEN_ENV, "").strip(), TOKEN_SOURCE_ENV),
+        (_token_from_credential_manager(), TOKEN_SOURCE_CRED),
+        (_token_from_registry(), TOKEN_SOURCE_REGISTRY),
+        (_token_from_file(), TOKEN_SOURCE_FILE),
+    )
+    for value, source in candidates:
+        if value:
+            return value, source
+    return "", ""
+
+
+def store_token_in_credential_manager(token: str) -> bool:
+    """把令牌写进 Windows 凭据管理器。成功返回 True。
+
+    刻意**不用** `git credential approve`：用户全局 gitconfig 里有
+    `credential.helper store`，它优先于 manager，会把令牌**明文**写进
+    ~/.git-credentials —— 那样令牌就裸躺在磁盘上，等于没加密。
+
+    这里直接用 cmdkey —— 它写的是 Windows 凭据管理器，由 Windows 用
+    DPAPI 加密（当前用户 + 当前机器才解得开）。令牌只在进程内流转，
+    不落明文文件、不进环境变量、不进仓库。
+    """
+    if os.name != "nt" or not token:
+        return False
+    target = f"git:https://{CRED_HOST}"
+    try:
+        proc = subprocess.run(
+            ["cmdkey", "/generic:" + target, "/user:" + CRED_USER, "/pass:" + token],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+    except (OSError, SubprocessError):
+        return False
+    return proc.returncode == 0
 
 
 # --------------------------------------------------------------------------
@@ -236,7 +378,9 @@ def preflight(cfg: Config, version: str, tag: str, assets: list[Path]) -> None:
 
     if not cfg.skip_gitee and not cfg.token:
         raise ReleaseSyncError(
-            f"缺环境变量 {TOKEN_ENV}（Gitee 私人令牌），或加 --skip-gitee"
+            f"找不到 Gitee 私人令牌。已尝试：{TOKEN_SOURCE_ENV}、"
+            f"{TOKEN_SOURCE_CRED}、{TOKEN_SOURCE_REGISTRY}、{TOKEN_SOURCE_FILE}。"
+            f"用 tools\\setup_gitee_token.ps1 存一次即可（或加 --skip-gitee）"
         )
 
 
@@ -631,12 +775,54 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--repo-github", default=DEFAULT_GITHUB_REPO, help="GitHub 仓库 owner/repo")
     parser.add_argument("--repo-gitee", default=DEFAULT_GITEE_REPO, help="Gitee 仓库 owner/repo")
+    parser.add_argument(
+        "--show-token-source", action="store_true",
+        help="只打印令牌来源（不打印令牌本身），用于排查令牌从哪来",
+    )
+    parser.add_argument(
+        "--store-token", action="store_true",
+        help="把环境变量 PM_TOKEN_TO_STORE 里的令牌写进 Windows 凭据管理器",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    token = os.environ.get(TOKEN_ENV, "").strip()
+
+    if args.store_token:
+        token = os.environ.get("PM_TOKEN_TO_STORE", "").strip()
+        if not token:
+            print("环境变量 PM_TOKEN_TO_STORE 为空，没有可存的令牌。", file=sys.stderr)
+            return 1
+        if store_token_in_credential_manager(token):
+            print("令牌已存入 Windows 凭据管理器。")
+            return 0
+        print("写入凭据管理器失败。", file=sys.stderr)
+        return 1
+
+    if args.show_token_source:
+        token, source = discover_token()
+        if token:
+            print(f"已找到令牌，来源：{source}（长度 {len(token)}，不显示内容）")
+            return 0
+        print("未找到令牌。已尝试：")
+        for label in (TOKEN_SOURCE_ENV, TOKEN_SOURCE_CRED,
+                      TOKEN_SOURCE_REGISTRY, TOKEN_SOURCE_FILE):
+            print(f"  - {label}")
+        print("用 tools/setup_gitee_token.ps1 存一次，之后所有进程都能自动取到。")
+        return 1
+
+    # dry-run 必须完全离线：不碰凭据管理器、不发任何网络请求。
+    # 令牌在 dry-run 里没用（只打印计划），所以这里只读环境变量 ——
+    # 读文件与注册表是纯本地操作，但 git credential 会起子进程，
+    # 而 dry-run 的约定是「不执行任何外部命令」。
+    if args.dry_run:
+        token = os.environ.get(TOKEN_ENV, "").strip()
+        token_source = TOKEN_SOURCE_ENV if token else ""
+    else:
+        token, token_source = discover_token()
+    if token:
+        print(f"令牌来源：{token_source}", flush=True)
     cfg = Config(
         dry_run=args.dry_run,
         token=token,

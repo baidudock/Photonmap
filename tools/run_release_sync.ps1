@@ -9,7 +9,13 @@
   2) 不必记 release_sync.py 的一长串参数。
 
   令牌读取顺序：环境变量 GITEE_TOKEN → tmp/.gitee_token（被 gitignore）→
-  安全提示输入（不回显）。--dry-run 完全离线，不需要令牌。
+  Windows 凭据管理器 → 用户级注册表。凭据管理器那条是根治办法：
+  存一次（.\tools\setup_gitee_token.ps1），以后任何进程都能自动取到，
+  不用每次发版都重新授权。--dry-run 完全离线，不需要令牌。
+
+.EXAMPLE
+  # 第 0 步：一次性配置（只需做一次，令牌由 Windows 用 DPAPI 加密保存）
+  .\tools\setup_gitee_token.ps1
 
 .EXAMPLE
   # 第 1 步：完全离线预览（不联网、不写任何东西）
@@ -71,17 +77,31 @@ if ($SyncSource) {
 $py = Join-Path $root ".venv/Scripts/python.exe"
 if (-not (Test-Path $py)) { $py = "python" }
 
-# ---- 令牌：不落盘、不回显 ----
+# ---- 令牌：优先自动发现，找不到才提示输入 ----
+# 令牌来源顺序与 release_sync.py 一致：
+#   环境变量 → Windows 凭据管理器 → 用户级注册表 → tmp/.gitee_token
+# 凭据管理器那条是根治办法：存一次，之后任何进程（含双击的 exe）都能自动取到，
+# 不用每次发版都重新授权。用 tools\setup_gitee_token.ps1 存一次即可。
 $token = $env:GITEE_TOKEN
 if (-not $token) {
-  $tf = Join-Path $root "tmp/.gitee_token"
-  if (Test-Path $tf) { $token = (Get-Content $tf -Raw).Trim() }
+    $tf = Join-Path $root "tmp/.gitee_token"
+    if (Test-Path $tf) { $token = (Get-Content $tf -Raw).Trim() }
 }
 if (-not $token -and -not $DryRun) {
-  $sec = Read-Host "请粘贴 Gitee 私人令牌（屏幕不显示）" -AsSecureString
-  $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-  try { $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
-  finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+    # 让 release_sync.py 自己去找（凭据管理器 / 注册表）——它找到就直接用
+    $found = & $py tools/release_sync.py --show-token-source 2>&1
+    if ($found -match "已找到令牌") {
+        Write-Host "[info] $found"
+        # 不把令牌值带出脚本：让 release_sync.py 自己再取一次
+        $token = "__AUTO__"
+    }
+}
+if (-not $token -and -not $DryRun) {
+    Write-Host "[info] 未找到已存的令牌。运行 .\tools\setup_gitee_token.ps1 存一次，之后永不再问。" -ForegroundColor Yellow
+    $sec = Read-Host "请粘贴 Gitee 私人令牌（屏幕不显示）" -AsSecureString
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+    try { $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
 }
 if (-not $token -and -not $DryRun) { throw "未取得令牌，无法执行。" }
 
@@ -98,15 +118,25 @@ if ($DryRun)     { $pyargs += "--dry-run" }
 if ($FixGiteePrerelease) { $pyargs += "--fix-gitee-prerelease" }
 
 Write-Host "[run] $py $($pyargs -join ' ')"
-Write-Host "[info] 令牌只在当前进程环境，脚本结束即消失；未写入任何文件。"
+if ($token -eq "__AUTO__") {
+    Write-Host "[info] 令牌由 release_sync.py 自行发现（凭据管理器/注册表），不经本进程传递。"
+} else {
+    Write-Host "[info] 令牌只在当前进程环境，脚本结束即消失；未写入任何文件。"
+}
 
 $old = $env:GITEE_TOKEN
 try {
-  $env:GITEE_TOKEN = $token
-  & $py @pyargs
-  $code = $LASTEXITCODE
+    if ($token -eq "__AUTO__") {
+        # 不注入哨兵值：让子进程自己去找。注入假令牌反而会盖掉自动发现。
+        # 直接置空而不是 Remove-Item：后者在变量不存在时会报错。
+        $env:GITEE_TOKEN = ""
+    } else {
+        $env:GITEE_TOKEN = $token
+    }
+    & $py @pyargs
+    $code = $LASTEXITCODE
 } finally {
-  $env:GITEE_TOKEN = $old
+    $env:GITEE_TOKEN = $old
 }
 if ($code -ne 0) { throw "release_sync.py 退出码 $code" }
 Write-Host "[done] 发版同步完成。"
