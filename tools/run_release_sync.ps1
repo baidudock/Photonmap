@@ -20,6 +20,11 @@
   .\tools\run_release_sync.ps1 -Version 0.2.1 -SkipGit -Force
 
 .EXAMPLE
+  # 真跑并顺手把 Gitee Release 从预发布改为正式发布（与 GitHub 对齐）
+  # 只需输入一次令牌，两项一起完成
+  .\tools\run_release_sync.ps1 -Version 0.2.1 -SkipGit -Force -FixGiteePrerelease
+
+.EXAMPLE
   # 只把源码快进同步到 gitee 镜像（不碰任何 Release 资产）
   .\tools\run_release_sync.ps1 -SyncSource
 #>
@@ -33,7 +38,8 @@ param(
   [switch]$SkipVerify,
   [switch]$AllowDirty,
   [switch]$DryRun,
-  [switch]$SyncSource
+  [switch]$SyncSource,
+  [switch]$FixGiteePrerelease
 )
 
 $ErrorActionPreference = "Stop"
@@ -89,6 +95,7 @@ if ($SkipGitee)  { $pyargs += "--skip-gitee" }
 if ($SkipVerify) { $pyargs += "--skip-verify" }
 if ($AllowDirty) { $pyargs += "--allow-dirty" }
 if ($DryRun)     { $pyargs += "--dry-run" }
+if ($FixGiteePrerelease) { $pyargs += "--fix-gitee-prerelease" }
 
 Write-Host "[run] $py $($pyargs -join ' ')"
 Write-Host "[info] 令牌只在当前进程环境，脚本结束即消失；未写入任何文件。"

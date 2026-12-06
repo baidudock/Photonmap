@@ -30,6 +30,7 @@ def make_cfg(**overrides):
         repo_github="owner/repo", repo_gitee="owner/repo",
         force=False, allow_dirty=False,
         skip_git=False, skip_github=False, skip_gitee=False, skip_verify=False,
+        fix_gitee_prerelease=False,
         notes=None, version="9.9.9",
     )
     data.update(overrides)
@@ -222,6 +223,95 @@ def test_create_release_sets_prerelease_false(monkeypatch):
     assert captured["form"]["prerelease"] == "false"
     assert captured["form"]["tag_name"] == "v9.9.9"
     assert captured["form"]["target_commitish"] == "abc123"
+
+
+def test_set_prerelease_sends_patch_with_required_fields(monkeypatch):
+    """Gitee PATCH 是整体更新：必须回填必填字段，只翻转 prerelease。"""
+    captured = {}
+    api = rs.Gitee(FAKE_TOKEN, "owner/repo", rs.Runner(False, FAKE_TOKEN))
+
+    def fake_request(self, method, path, *, form=None, body=None, content_type=None):
+        captured.update(method=method, path=path, form=form)
+        return {"id": 1, "prerelease": False}
+
+    monkeypatch.setattr(rs.Gitee, "_request", fake_request)
+    api.set_prerelease(
+        42, tag="v9.9.9", name="PhotonMap v9.9.9", body="说明", commit="abc123"
+    )
+    assert captured["method"] == "PATCH"
+    assert captured["path"].endswith("/releases/42")
+    assert captured["form"]["tag_name"] == "v9.9.9"
+    assert captured["form"]["name"] == "PhotonMap v9.9.9"
+    assert captured["form"]["body"] == "说明"
+    assert captured["form"]["target_commitish"] == "abc123"
+    assert captured["form"]["prerelease"] == "false"
+
+
+def test_sync_gitee_fixes_prerelease_when_flag_set(tmp_path, monkeypatch, capsys):
+    assets = make_assets(tmp_path)
+    state = {"fixed": [], "uploads": []}
+
+    class FakeApi:
+        def releases(self):
+            return [{
+                "id": 7, "tag_name": "v9.9.9", "name": "PhotonMap v9.9.9",
+                "body": "旧说明", "target_commitish": "abc123", "prerelease": True,
+            }]
+
+        def set_prerelease(self, release_id, *, tag, name, body, commit, prerelease):
+            state["fixed"].append((release_id, prerelease, name, body, commit))
+
+        def attachments(self, release_id):
+            return [
+                {"id": i + 10, "name": p.name, "size": p.stat().st_size}
+                for i, p in enumerate(assets)
+            ]
+
+        def upload_asset(self, release_id, path):
+            state["uploads"].append(path.name)
+            return {"id": 1, "name": path.name, "size": path.stat().st_size}
+
+    monkeypatch.setattr(rs, "Gitee", lambda *args, **kwargs: FakeApi())
+    rs.sync_gitee(
+        rs.Runner(False, FAKE_TOKEN), make_cfg(fix_gitee_prerelease=True),
+        "9.9.9", assets, "说明", "abc123",
+    )
+    assert len(state["fixed"]) == 1
+    assert state["fixed"][0][0] == 7
+    assert state["fixed"][0][1] is False
+    # 回填的是 Release 现有说明/指向，不用调用方参数覆盖。
+    assert state["fixed"][0][2] == "PhotonMap v9.9.9"
+    assert state["fixed"][0][3] == "旧说明"
+    assert state["fixed"][0][4] == "abc123"
+    assert "已从预发布改为正式发布" in capsys.readouterr().out
+
+
+def test_sync_gitee_only_reminds_without_flag(tmp_path, monkeypatch, capsys):
+    """默认不开开关：仍只提醒，不擅自改远端状态。"""
+    assets = make_assets(tmp_path)
+    called = []
+
+    class FakeApi:
+        def releases(self):
+            return [{"id": 7, "tag_name": "v9.9.9", "prerelease": True}]
+
+        def set_prerelease(self, *args, **kwargs):
+            called.append(True)
+
+        def attachments(self, release_id):
+            return [
+                {"id": i + 10, "name": p.name, "size": p.stat().st_size}
+                for i, p in enumerate(assets)
+            ]
+
+        def upload_asset(self, release_id, path):
+            return {"id": 1, "name": path.name, "size": path.stat().st_size}
+
+    monkeypatch.setattr(rs, "Gitee", lambda *args, **kwargs: FakeApi())
+    rs.sync_gitee(rs.Runner(False, FAKE_TOKEN), make_cfg(),
+                  "9.9.9", assets, "说明", "abc123")
+    assert called == []
+    assert "[提醒]" in capsys.readouterr().out
 
 
 def test_upload_asset_builds_multipart(tmp_path, monkeypatch):

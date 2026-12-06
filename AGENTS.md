@@ -20,8 +20,14 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   dist 下两个包齐全，推 `origin` / `gitee` 的 main 与 tag，创建或更新两端 Release 并上传
   绿色版 + 安装版，最后从 Gitee 下载回传校验 sha256。重跑安全：同名同大小附件跳过，
   `--force` 强制覆盖。`--skip-github` / `--skip-gitee` / `--skip-git` 可只跑一端。
+  `--fix-gitee-prerelease` 把 Gitee Release 从预发布改为正式发布（默认只提醒不改）：
+  Gitee 的 PATCH 是整体更新，须回填 `tag_name` / `name` / `body` / `target_commitish`
+  再只翻转 `prerelease`，否则报 400 —— 见 `Gitee.set_prerelease()`。
   Gitee 走 `gitee` SSH remote（`git@gitee.com:gastation/Photonmap.git`）与 OpenAPI
   `attach_files`；令牌只从环境变量读，绝不写进仓库、命令行参数或日志。
+  **推荐入口是 `tools/run_release_sync.ps1`**（用户在自己终端跑，令牌走环境变量 →
+  `tmp/.gitee_token` → 安全输入三级读取，不落盘不回显）；另有 `-SyncSource`
+  （只快进 gitee 源码，不碰资产）与 `-FixGiteePrerelease` 两个开关。
 - Test: `.venv/Scripts/python.exe -m pytest -q`
 - JS 测试: `node --test tests/js/*.test.mjs`（10 个脚本；端到端用 `node tools/run_e2e.mjs`）
 - **没有 lint / format 配置** —— 不要臆造 `ruff` / `black` 命令。

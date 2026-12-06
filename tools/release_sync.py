@@ -78,6 +78,7 @@ class Config:
     skip_github: bool
     skip_gitee: bool
     skip_verify: bool
+    fix_gitee_prerelease: bool
     notes: str | None
     version: str | None
 
@@ -367,6 +368,34 @@ class Gitee:
             },
         )
 
+    def set_prerelease(
+        self,
+        release_id: int,
+        *,
+        tag: str,
+        name: str,
+        body: str,
+        commit: str,
+        prerelease: bool = False,
+    ):
+        """翻转 Release 的预发布标记（默认改为正式发布）。
+
+        Gitee 的 PATCH 是整体更新：tag_name / name / target_commitish / body
+        都是必填，只发 prerelease 会返回 400。所以由调用方用现有字段回填，
+        只翻转 prerelease 这一个字段，不改动 Release 的说明与指向。
+        """
+        return self._request(
+            "PATCH",
+            self._path(f"/releases/{release_id}"),
+            form={
+                "tag_name": tag,
+                "name": name,
+                "body": body,
+                "target_commitish": commit,
+                "prerelease": "true" if prerelease else "false",
+            },
+        )
+
     def attachments(self, release_id: int) -> list[dict]:
         result = self._request("GET", self._path(f"/releases/{release_id}/attach_files"))
         return result if isinstance(result, list) else []
@@ -479,6 +508,10 @@ def sync_gitee(
     tag = f"v{version}"
     if runner.dry_run:
         runner.plan(f"Gitee: 查 Release {tag}；已存在则跳过，否则创建")
+        if cfg.fix_gitee_prerelease:
+            runner.plan(
+                f"Gitee: 若 Release {tag} 被标为预发布，则 PATCH 改为正式发布"
+            )
         for path in assets:
             runner.plan(
                 f"核对 Gitee 附件 {path.name}；同名同大小则跳过，"
@@ -500,10 +533,21 @@ def sync_gitee(
         release_id = current["id"]
         runner.skip(f"Gitee Release {tag} 已存在（id {release_id}）")
         if current.get("prerelease"):
-            runner.say(
-                "  [提醒] 该 Release 在 Gitee 被标记为预发布，GitHub 侧是正式发布；"
-                "需要的话在网页端取消勾选"
-            )
+            if cfg.fix_gitee_prerelease:
+                api.set_prerelease(
+                    release_id,
+                    tag=tag,
+                    name=current.get("name") or f"PhotonMap {tag}",
+                    body=current.get("body") or notes,
+                    commit=current.get("target_commitish") or commit,
+                    prerelease=False,
+                )
+                runner.ok(f"Gitee Release {tag} 已从预发布改为正式发布")
+            else:
+                runner.say(
+                    "  [提醒] 该 Release 在 Gitee 被标记为预发布，GitHub 侧是正式发布；"
+                    "加 --fix-gitee-prerelease 可自动修正"
+                )
 
     by_name = {item.get("name"): item for item in api.attachments(release_id)}
     for path in assets:
@@ -581,6 +625,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip-github", action="store_true", help="跳过 GitHub Release")
     parser.add_argument("--skip-gitee", action="store_true", help="跳过 Gitee Release")
     parser.add_argument("--skip-verify", action="store_true", help="跳过下载回传 sha256 校验")
+    parser.add_argument(
+        "--fix-gitee-prerelease", action="store_true",
+        help="若 Gitee Release 被标为预发布，则改为正式发布（与 GitHub 对齐）",
+    )
     parser.add_argument("--repo-github", default=DEFAULT_GITHUB_REPO, help="GitHub 仓库 owner/repo")
     parser.add_argument("--repo-gitee", default=DEFAULT_GITEE_REPO, help="Gitee 仓库 owner/repo")
     return parser
@@ -600,6 +648,7 @@ def main(argv: list[str] | None = None) -> int:
         skip_github=args.skip_github,
         skip_gitee=args.skip_gitee,
         skip_verify=args.skip_verify,
+        fix_gitee_prerelease=args.fix_gitee_prerelease,
         notes=args.notes,
         version=args.version,
     )
