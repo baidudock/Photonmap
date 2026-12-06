@@ -15,11 +15,14 @@
  * 稳定性（2026-12-06）：原来靠固定 4500 / 900 / 600ms 等 iframe，CI 机器慢时
  * 「壳页面已发 tour-seek、iframe 还没订阅 message」会把消息丢掉，一连挂 6 项，
  * 复跑又全过 —— 典型的时序 flaky。现在改成：
- *   ① 先轮询等壳页面与 iframe 都就绪（iframe readyState=complete 且已指向真实
- *      页面；PhotoMap.createTour() 里的 message 监听是同步注册的，此刻订阅已建好）；
- *   ② 每次发指令都用「发 → 轮询等状态 → 超时幂等重发一次」的闭环替代固定 sleep。
- *      tour-seek 幂等（goto(index) 可重复），重发不会改变结果，只用来补回
- *      万一仍在订阅建立前发出去的那一发。
+ *   ① 只等「壳页面 __photonmap 已赋值 + iframe 同源可读」这两个真信号，
+ *      绝不用 document.readyState === 'complete' 当门槛：默认引擎 /map/amap
+ *      异步拉高德 SDK，CI 外网受限时 load 事件迟迟不来，readyState 会长期停在
+ *      interactive（曾据此把 CI 挂红）。amap_maps.html:414 的 createTour 是顶层
+ *      同步调用，message 订阅也在同一段脚本里注册，与 SDK 回调无关。
+ *   ② 每次发指令都用「发 → 轮询等状态 → 超时幂等重发（最多 2 次）」的闭环替代
+ *      固定 sleep。tour-seek 幂等（goto(index) 可重复），重发不会改变结果，
+ *      只用来补回万一发早了的那一发。
  */
 
 const BASE = process.argv[2];
@@ -113,44 +116,45 @@ async function waitForState(expression, predicate, timeoutMs = 8000) {
   return { ok: false, value: null, last: last };
 }
 
-/* 发一次指令 → 等状态 → 没等到就幂等重发一次再等。
+/* 发指令 → 等状态 → 没等到就幂等重发（最多 2 次）再等。
    tour-seek 幂等（goto(index) 重复调用结果一样），重发是安全的兜底：
-   万一壳页面在 iframe 订阅建立前就把消息发出去了，这一发能把它补回来。 */
+   万一壳页面在 iframe 订阅建立前就把消息发出去了，后面几发能把它补回来。
+   首轮只给 2.5s：发早了就尽快重发，别干等；后两轮给足 8~12s 应对 CI 慢，
+   总预算 22.5s。 */
 async function driveSeek(fire, expression, predicate, label) {
-  await fire();
-  let r = await waitForState(expression, predicate, 6000);
-  if (!r.ok) {
-    console.log('  [重发] ' + label + '：首次未生效，幂等重发一次');
+  const budgets = [2500, 8000, 12000];
+  let last = null;
+  for (let i = 0; i < budgets.length; i++) {
+    if (i > 0) console.log('  [重发 ' + i + '] ' + label);
     await fire();
-    r = await waitForState(expression, predicate, 8000);
+    const r = await waitForState(expression, predicate, budgets[i]);
+    if (r.ok) return r.value;
+    last = r.last;
   }
-  if (!r.ok) {
-    console.log('  [诊断] ' + label + ' 最后状态：' + JSON.stringify(r.last));
-  }
-  return r.ok ? r.value : (r.last || {});
+  console.log('  [诊断] ' + label + ' 最后状态：' + JSON.stringify(last));
+  return last || {};
 }
 
-/* 壳页面脚本 + iframe 脚本都跑起来，且 iframe 已指向真实页面（不是 about:blank）。
-   iframe 的 message 监听是在 PhotoMap.createTour() 里同步注册的，
-   readyState=complete 就说明订阅已建立，这时候再发 seek 不会丢。 */
+/* 只认两个真信号：壳页面 __photonmap 已赋值（IIFE 末尾同步赋值，能发 postMessage）、
+   iframe 同源可读且已指向真实页面（排除 about:blank）。
+   readyState 只作诊断字段，绝不当门槛 —— amap 异步 SDK 会让 load 迟迟不来。 */
 const READY_EXPR = `(() => {
   const f = document.getElementById('mapframe');
   const w = f && f.contentWindow;
-  const d = w && w.document;
-  let href = null;
-  try { href = w.location.href; } catch (e) { href = null; }
+  let d = null, href = null;
+  try { d = w.document; href = w.location.href; } catch (e) { /* 导航中，稍后再试 */ }
   return {
-    parentReady: document.readyState === 'complete' && !!window.__photonmap,
-    iframeReady: !!d && d.readyState === 'complete',
-    iframeHttp: !!href && href.indexOf('http') === 0,
-    href: href,
-    iframeState: d ? d.readyState : null
+    shellReady: !!window.__photonmap,
+    iframeReadable: !!d && !!href && href.indexOf('http') === 0,
+    parentState: document.readyState,
+    iframeState: d ? d.readyState : null,
+    href: href
   };
 })()`;
 
 const ready = await waitForState(
   READY_EXPR,
-  (r) => r.parentReady && r.iframeReady && r.iframeHttp,
+  (r) => r.shellReady && r.iframeReadable,
   15000
 );
 if (!ready.ok) {
