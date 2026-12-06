@@ -79,6 +79,7 @@ jobs:
       # 注意不能只做 Environment().parse()：它只认标签拼写错误，
       # `{% if %}` 忘了 `{% endif %}` 这类块不配对照样通过 ——
       # 而那正是改模板时最常犯的错。必须真渲染才会暴露。
+      # 同一条命令还会核对源码模板与打包副本是否一致；CI 上没有 dist/ 会自动跳过。
       - name: 校验 Jinja2 模板（真实渲染）
         run: |
           python -m pip install --quiet "Jinja2>=3.1" "Pillow>=10.0" "pillow-heif>=0.16"

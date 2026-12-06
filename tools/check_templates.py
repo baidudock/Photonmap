@@ -5,18 +5,34 @@
 `{% if %}` 忘了 `{% endif %}` 这类块不配对照样通过 —— 而那正是改模板时
 最常犯的错。只有真正渲染才会暴露。
 
+另外还会核对「源码模板」与「打包副本模板」是否一致：
+PyInstaller 的 onedir 产物把模板复制进 `dist/PhotonMap/_internal/`，
+改了源码却不重建，用户跑 exe 看到的还是旧页面（这次「地点移出设置面板」
+就踩过）。**CI 上没有 dist/ 会自动跳过这一步**，本地构建后才检查。
+
 用法：
     python tools/check_templates.py
-退出码非 0 表示有模板坏了。
+    python tools/check_templates.py --dist-dir <另一个副本的 templates 目录>
+    python tools/check_templates.py --no-dist-check
+退出码非 0 表示模板坏了，或打包副本与源码不一致。
 """
 
 from __future__ import annotations
 
+import argparse
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+TEMPLATE_SOURCE = ROOT / "photonmap" / "templates"
+# PyInstaller onedir 里模板的落点（见 packaging/photonmap.spec 的 datas）
+DEFAULT_DIST_TEMPLATES = ROOT / "dist" / "PhotonMap" / "_internal" / "photonmap" / "templates"
+
+# spec 明确把 .md 排除在包外；其余是编辑器 / Python 可能留下的垃圾
+_IGNORE_SUFFIXES = (".md",)
+_IGNORE_PARTS = frozenset({"__pycache__", ".DS_Store", "Thumbs.db"})
 
 from jinja2 import TemplateError  # noqa: E402
 
@@ -139,14 +155,122 @@ def render_all() -> list[str]:
     return problems
 
 
-def main() -> int:
+def _template_files(root: Path) -> dict[str, Path]:
+    """收集目录下要参与比对的文件：相对路径 -> 绝对路径。
+
+    按相对路径（POSIX 风格）做键，Windows 与 CI 上结果一致；
+    文档、缓存目录这些本来就不进包的东西一律跳过。
+    """
+    out: dict[str, Path] = {}
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(root).parts
+        rel = "/".join(rel_parts)
+        if rel.lower().endswith(_IGNORE_SUFFIXES):
+            continue
+        if any(part in _IGNORE_PARTS or part.endswith(".pyc") for part in rel_parts):
+            continue
+        out[rel] = path
+    return out
+
+
+def _short_label(path: Path) -> str:
+    """报错里显示相对仓库根目录的路径，绝对路径只在仓库外才用。"""
+    try:
+        return path.resolve().relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def check_dist_templates(
+    dist_dir: Path, source_dir: Path | None = None,
+) -> list[str]:
+    """比对打包副本与源码模板，返回问题描述列表（空列表 = 一致）。
+
+    只做「字节是否一致」这一件事，不重复判断模板内容对不对 ——
+    内容正确性由真实渲染与 tests/test_shell_html.py 的 DOM 断言负责。
+    只要副本与源码一致，源码对了副本就对了。
+    """
+    source = source_dir or TEMPLATE_SOURCE
+    if not source.is_dir():
+        return [f"源码模板目录不存在：{source}"]
+    if not dist_dir.is_dir():
+        return [f"打包副本模板目录不存在：{dist_dir}"]
+
+    src = _template_files(source)
+    dst = _template_files(dist_dir)
+    problems: list[str] = []
+
+    for rel in sorted(src.keys() - dst.keys()):
+        problems.append(f"{rel}: 副本缺少该文件")
+    for rel in sorted(dst.keys() - src.keys()):
+        problems.append(f"{rel}: 副本多出该文件（源码里没有，可能是旧产物残留）")
+    for rel in sorted(src.keys() & dst.keys()):
+        a = src[rel].read_bytes()
+        b = dst[rel].read_bytes()
+        if a != b:
+            problems.append(f"{rel}: 内容不一致（源码 {len(a)} B / 副本 {len(b)} B）")
+    return problems
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="真渲染所有 Jinja2 模板，并核对打包副本与源码是否一致"
+    )
+    parser.add_argument(
+        "--dist-dir", type=Path, action="append", default=None,
+        help="额外指定要核对的打包副本 templates 目录，可多次；"
+             "不指定时自动检查 dist/PhotonMap/_internal/photonmap/templates",
+    )
+    parser.add_argument(
+        "--no-dist-check", action="store_true",
+        help="只做模板渲染，跳过源码与打包副本的一致性检查",
+    )
+    args = parser.parse_args(argv)
+
     problems = render_all()
+    checked: list[Path] = []
+    skipped: str | None = None
+
+    if args.no_dist_check:
+        skipped = "已通过 --no-dist-check 跳过"
+    elif args.dist_dir:
+        # 显式指定就必须真的检查：路径不存在要报错，不能静默跳过，
+        # 否则用户会以为「查过了、没问题」。
+        for path in args.dist_dir:
+            if path.is_dir():
+                checked.append(path)
+            else:
+                problems.append(f"指定的副本目录不存在：{path}")
+    elif DEFAULT_DIST_TEMPLATES.is_dir():
+        checked.append(DEFAULT_DIST_TEMPLATES)
+    else:
+        # CI（Ubuntu runner）没有构建过 dist，这是正常状态，不算失败。
+        skipped = "未发现 dist/PhotonMap 构建副本（CI / 未打包时正常），跳过"
+
+    for path in checked:
+        for issue in check_dist_templates(path):
+            problems.append(f"[副本 {_short_label(path)}] {issue}")
+
     if problems:
-        print("模板渲染失败：", file=sys.stderr)
+        print("模板校验失败：", file=sys.stderr)
         for item in problems:
             print(f"  - {item}", file=sys.stderr)
+        if any("副本" in item or "目录不存在" in item for item in problems):
+            print(
+                "\n修复：重跑 .\\build_exe.ps1 重新生成 onedir；"
+                "若只想临时同步，把 photonmap/templates/ 下改动的文件"
+                "复制到 dist/PhotonMap/_internal/photonmap/templates/。",
+                file=sys.stderr,
+            )
         return 1
+
     print("全部模板渲染正常")
+    if skipped:
+        print(f"模板一致性：{skipped}")
+    else:
+        print(f"模板一致性：{len(checked)} 个副本与源码一致")
     return 0
 
 

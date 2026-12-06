@@ -20,8 +20,8 @@ packaging/build_installer.ps1 产出 dist 下两个包 → 写 tmp/release_notes
   * 用标准库 urllib 在进程内发请求，不调 curl —— 令牌不会出现在系统进程列表里。
   * 因此脚本里不能出现任何真实令牌；示例一律用占位符。
 
-幂等约定：重跑安全。已存在的 Release 不重建；同名且大小一致的 Gitee 附件
-直接跳过（--force 可强制覆盖）；GitHub 资产用 --clobber 覆盖。
+幂等约定：重跑安全。已存在的 Release 不重建；GitHub 资产 sha256 一致则跳过上传
+（不一致才 --clobber 覆盖）；Gitee 同名且大小一致的附件直接跳过（--force 可强制覆盖）。
 """
 from __future__ import annotations
 
@@ -202,7 +202,9 @@ def preflight(cfg: Config, version: str, tag: str, assets: list[Path]) -> None:
     tag_sha = _git("rev-list", "-n", "1", tag)
     if not tag_sha:
         raise ReleaseSyncError(f"本地没有 tag {tag}，先打 tag 再同步")
-    if tag_sha != head:
+    # tag 必须指向 HEAD 是为了保证「推上去的源码」与发布版本一致。--skip-git
+    # 时不推源码，只是补跑/复验已发布版本，HEAD 完全可以已经越过 tag。
+    if not cfg.skip_git and tag_sha != head:
         raise ReleaseSyncError(
             f"tag {tag} 指向 {tag_sha[:8]}，但 HEAD 是 {head[:8]}；两者必须一致"
         )
@@ -409,8 +411,8 @@ def sync_github(
     tag = f"v{version}"
     if runner.dry_run:
         runner.plan(
-            f"GitHub: 查 Release {tag}；已存在则 gh release upload --clobber，"
-            "不存在则 gh release create（含说明文件）"
+            f"GitHub: 查 Release {tag}；已存在且 sha256 一致则跳过，"
+            "不一致才 gh release upload --clobber，不存在则 gh release create（含说明文件）"
         )
         runner.plan("核对 GitHub 资产 digest 与本地 sha256")
         return
@@ -420,39 +422,48 @@ def sync_github(
     )
     exists = view.returncode == 0
     asset_args = [str(path) for path in assets]
+    local_hashes = {path.name: sha256_file(path) for path in assets}
+
+    def remote_digests() -> dict[str, str]:
+        detail = runner.run(
+            ["gh", "release", "view", tag, "--json", "assets"],
+            "读 GitHub 资产 digest", readonly=True,
+        )
+        try:
+            return {
+                item["name"]: item.get("digest", "").removeprefix("sha256:")
+                for item in json.loads(detail.stdout).get("assets", [])
+            }
+        except (ValueError, KeyError, AttributeError) as err:
+            raise ReleaseSyncError(f"解析 GitHub 资产列表失败：{err}")
 
     if exists:
-        runner.run(
-            ["gh", "release", "upload", tag, *asset_args, "--clobber"],
-            f"覆盖上传 {len(assets)} 个资产到 GitHub Release {tag}",
-        )
+        digests = remote_digests()
+        # 已存在且两个资产字节都一致就别重传 110MB；--clobber 只在确实需要时用。
+        if all(digests.get(name) == digest for name, digest in local_hashes.items()):
+            runner.skip(f"GitHub Release {tag} 的资产已存在且 sha256 一致")
+        else:
+            runner.run(
+                ["gh", "release", "upload", tag, *asset_args, "--clobber"],
+                f"覆盖上传 {len(assets)} 个资产到 GitHub Release {tag}",
+            )
+            digests = remote_digests()
     else:
         path = notes_path
         if path is None:
             path = TMP / f"release_notes_v{version}.auto.md"
-            if not runner.dry_run:
-                TMP.mkdir(parents=True, exist_ok=True)
-                path.write_text(notes, encoding="utf-8")
+            TMP.mkdir(parents=True, exist_ok=True)
+            path.write_text(notes, encoding="utf-8")
         runner.run(
             ["gh", "release", "create", tag, *asset_args,
              "--title", f"PhotonMap {tag}", "--notes-file", str(path)],
             f"创建 GitHub Release {tag}",
         )
+        digests = remote_digests()
 
-    detail = runner.run(
-        ["gh", "release", "view", tag, "--json", "assets"],
-        "读 GitHub 资产 digest", readonly=True,
-    )
-    try:
-        digests = {
-            item["name"]: item.get("digest", "")
-            for item in json.loads(detail.stdout).get("assets", [])
-        }
-    except (ValueError, KeyError) as err:
-        raise ReleaseSyncError(f"解析 GitHub 资产列表失败：{err}")
     for path in assets:
-        remote = digests.get(path.name, "").removeprefix("sha256:")
-        local = sha256_file(path)
+        remote = digests.get(path.name, "")
+        local = local_hashes[path.name]
         if not remote or remote != local:
             raise ReleaseSyncError(
                 f"GitHub 上的 {path.name} 与本地 sha256 不一致"

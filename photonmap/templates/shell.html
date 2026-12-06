@@ -158,10 +158,11 @@
                         border: 1px solid #2f3740; border-radius: 4px; cursor: pointer; }
   #places-head button:hover { background: #262e37; }
   #places-list { padding: 0 12px 10px; }
-  /* 地点列表现在在设置面板里：面板自带 12px 内边距，别再叠一层 */
-  #settings #places-list { padding: 0 0 10px; }
-  /* 地点列表是设置面板的最后一块，与上面隔一条线 */
-  #settings #places-head { border-top: 1px solid #262b31; }
+  /* 地点列表独立于设置面板，常驻在「统计」之上：自带 12px 内边距与顶部分隔线。
+     padding 覆盖 .section 的 16px，才能和下面列表左边缘对齐。 */
+  #places-head { border-top: 1px solid #262b31; padding: 10px 12px 6px; }
+  /* 没导入过地理文件时别留一块空白 */
+  #places-list:empty { display: none; }
   .place-folder-row { display: flex; align-items: center; gap: 4px; padding: 6px 4px 3px; }
   /* 展开/收起按钮自带文件夹名：一个控件两件事，不必再单列一个只放名字的文本块。
      按钮按内容宽度收缩（不撑满整行），名字过长时省略号截断。 */
@@ -508,8 +509,9 @@
     <button type="button" id="geo-undo-dismiss" title="关掉这条提示（东西还在回收站里）">✕</button>
   </div>
   <!-- 设置面板放在「待确认定位 / 按时间分组」这些还没定位置的照片之前。
-       面板里的条目顺序就是「从上到下」的使用顺序：回收站 → 密钥 → 开关 → 照片文件夹 →
-       已导入的地点。往左栏加新功能时，一律加在这最后面，不要插到中间。
+       面板里只放设置项，顺序是「从上到下」的使用顺序：回收站 → 密钥 → 开关 → 照片文件夹。
+       已导入的「地点」不放在设置里：设置面板默认收起，地点得常驻在侧栏，
+       单独放在下面「统计」之上。往左栏加设置项时，一律加在面板末尾，不要插到中间。
        导入入口不在这里：地图左上角工具列里有一个「导入」按钮（排在「导出」下面），
        选文件、选文件夹都从那里进。 -->
   <div id="settings" hidden>
@@ -543,10 +545,6 @@
       <div class="hint" id="folder-hint">可以添加多个文件夹一起看；应用后页面会重新加载。</div>
     </details>
 
-    <!-- 已导入的地理文件：只列文件，不再放导入按钮 ——
-         导入入口统一在地图左上角工具列（「导出」下面那个「导入」）。 -->
-    <div class="section" id="places-head" hidden>地点 <span id="places-count">0</span></div>
-    <div id="places-list"></div>
   </div>
   <div class="section" id="groups-head" hidden><span id="groups-title">按时间分组</span> <span id="groups-count">0</span>
     <button type="button" id="groups-merge" hidden>按地点合并</button>
@@ -561,6 +559,10 @@
     <input id="photo-search" type="search" placeholder="按文件名筛选照片" autocomplete="off" />
     <button type="button" id="photo-search-clear" hidden title="清空筛选">×</button>
   </div>
+  <!-- 已导入的地理文件：独立于设置面板，常驻在「统计」之上。
+       只列文件，不再放导入按钮 —— 导入入口统一在地图左上角工具列。 -->
+  <div class="section" id="places-head" hidden>地点 <span id="places-count">0</span></div>
+  <div id="places-list"></div>
   <details class="stats-block" id="stats-block">
     <summary>统计</summary>
     <div class="stats-body">

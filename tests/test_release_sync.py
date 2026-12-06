@@ -374,3 +374,89 @@ def test_main_dry_run_lists_both_assets(tmp_path, monkeypatch, capsys):
     output = capsys.readouterr().out
     for path in assets:
         assert path.name in output
+
+
+# --------------------------------------------------------------------------
+# --skip-git 补跑已发布版本：不推源码时不要求 tag == HEAD
+# --------------------------------------------------------------------------
+
+def _fake_git_with_tag_behind_head(*args):
+    return {
+        ("rev-parse", "HEAD"): "head1234567890",
+        ("rev-list", "-n", "1", "v9.9.9"): "tag0987654321",
+    }.get(args, "")
+
+
+def test_preflight_allows_tag_behind_head_when_skip_git(tmp_path, monkeypatch):
+    """HEAD 越过 tag 后仍能补跑/复验；脚本本身是发版后才加的，场景真实存在。"""
+    assets = make_assets(tmp_path)
+    monkeypatch.setattr(rs, "_git", _fake_git_with_tag_behind_head)
+    rs.preflight(make_cfg(skip_git=True, dry_run=True), "9.9.9", "v9.9.9", assets)
+
+
+def test_preflight_still_requires_tag_head_match_when_pushing(tmp_path, monkeypatch):
+    assets = make_assets(tmp_path)
+    monkeypatch.setattr(rs, "_git", _fake_git_with_tag_behind_head)
+    with pytest.raises(rs.ReleaseSyncError, match="两者必须一致"):
+        rs.preflight(make_cfg(skip_git=False, dry_run=True), "9.9.9", "v9.9.9", assets)
+
+
+# --------------------------------------------------------------------------
+# GitHub 侧幂等：已存在且 digest 一致时不重传 110MB
+# --------------------------------------------------------------------------
+
+def _digest_payload(assets, good=True):
+    import hashlib
+    import json
+    return json.dumps({"assets": [
+        {
+            "name": path.name,
+            "digest": "sha256:" + (
+                hashlib.sha256(path.read_bytes()).hexdigest() if good else "0" * 64
+            ),
+        }
+        for path in assets
+    ]})
+
+
+def test_sync_github_skips_upload_when_digests_match(tmp_path, capsys):
+    assets = make_assets(tmp_path)
+    uploads = []
+
+    class FakeRunner(rs.Runner):
+        def run(self, cmd, label, *, readonly=False, check=True):
+            if cmd[:3] == ["gh", "release", "view"]:
+                return rs.subprocess.CompletedProcess(
+                    cmd, 0, stdout=_digest_payload(assets), stderr=""
+                )
+            if cmd[:3] == ["gh", "release", "upload"]:
+                uploads.append(cmd)
+            return rs.subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    rs.sync_github(FakeRunner(False, FAKE_TOKEN), make_cfg(),
+                   "9.9.9", assets, "说明", None)
+    assert uploads == []
+    assert "已存在且 sha256 一致" in capsys.readouterr().out
+
+
+def test_sync_github_reuploads_when_digest_differs(tmp_path):
+    assets = make_assets(tmp_path)
+    state = {"views": 0, "uploads": 0}
+
+    class FakeRunner(rs.Runner):
+        def run(self, cmd, label, *, readonly=False, check=True):
+            if cmd[:3] == ["gh", "release", "view"]:
+                state["views"] += 1
+                # 第一次查 Release，第二次读到不一致，上传后第三次读到一致。
+                return rs.subprocess.CompletedProcess(
+                    cmd, 0, stdout=_digest_payload(assets, good=state["views"] >= 3),
+                    stderr="",
+                )
+            if cmd[:3] == ["gh", "release", "upload"]:
+                state["uploads"] += 1
+            return rs.subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    rs.sync_github(FakeRunner(False, FAKE_TOKEN), make_cfg(),
+                   "9.9.9", assets, "说明", None)
+    assert state["uploads"] == 1
+    assert state["views"] == 3

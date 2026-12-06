@@ -143,18 +143,23 @@ check('导出格式按钮点一下能轮换格式',
 check('导出格式按钮的宽度与同列按钮相称',
   fmt.ok && fmt.width <= 60, '宽度=' + fmt.width + 'px');
 
-/* 2) 侧栏设置面板里没有导入按钮了 */
+/* 2) 侧栏没有导入按钮；地点列表独立于设置面板，排在统计之上 */
 const sidebar = await evaluate(`(() => {
   const settings = document.getElementById('settings');
+  const places = document.getElementById('places-list');
+  const stats = document.getElementById('stats-block');
   return {
     hasFilesBtn: !!document.getElementById('geo-import-files'),
     hasFolderBtn: !!document.getElementById('geo-import-folder'),
-    placesList: !!(settings && settings.querySelector('#places-list'))
+    placesOutsideSettings: !!places && !settings.contains(places),
+    placesAboveStats: !!places && !!stats &&
+      !!(places.compareDocumentPosition(stats) & Node.DOCUMENT_POSITION_FOLLOWING)
   };
 })()`);
 check('侧栏没有「导入文件」按钮', !sidebar.hasFilesBtn);
 check('侧栏没有「导入文件夹」按钮', !sidebar.hasFolderBtn);
-check('设置面板里仍有已导入地点列表', sidebar.placesList);
+check('地点列表独立于设置面板', sidebar.placesOutsideSettings);
+check('地点列表排在统计之上', sidebar.placesAboveStats);
 
 /* 3) 模拟选文件：在地图页的隐藏输入框里塞一个 File 并触发 change */
 const picked = await evaluate(`(() => {
@@ -230,21 +235,26 @@ const alerts = await evaluate('window.__alerts || []');
 check('导入完成后壳页面提示过结果', alerts.length > 0, JSON.stringify(alerts));
 
 /* 8) 侧栏地点列表的按钮比例：行内小控件不能被撑成整行，
-       展开/收起按钮上要带文件夹名 */
+       展开/收起按钮上要带文件夹名。地点已移出设置面板，
+       所以设置面板保持收起时这些控件依然可见、量得到宽度。 */
 const sidebarSizes = await evaluate(`(() => {
-  const settings = document.getElementById('settings');
-  settings.hidden = false;
+  const places = document.getElementById('places-list');
   const acts = [];
-  settings.querySelectorAll('.place-act, .place-folder-act').forEach(function (el) {
+  places.querySelectorAll('.place-act, .place-folder-act').forEach(function (el) {
     acts.push(Math.round(el.getBoundingClientRect().width));
   });
   const toggles = [];
-  settings.querySelectorAll('.place-toggle').forEach(function (el) {
+  places.querySelectorAll('.place-toggle').forEach(function (el) {
     toggles.push({ w: Math.round(el.getBoundingClientRect().width),
                    text: (el.textContent || '').trim() });
   });
-  return { acts: acts, toggles: toggles };
+  return { acts: acts, toggles: toggles,
+           settingsHidden: document.getElementById('settings').hidden };
 })()`);
+check('设置面板收起时地点列表仍可见',
+  sidebarSizes.settingsHidden && sidebarSizes.acts.length > 0,
+  'settingsHidden=' + sidebarSizes.settingsHidden +
+  ' acts=' + JSON.stringify(sidebarSizes.acts));
 check('地点列表的行内小控件没有被撑成整行',
   sidebarSizes.acts.length > 0 && sidebarSizes.acts.every((w) => w <= 64),
   JSON.stringify(sidebarSizes.acts));

@@ -34,6 +34,10 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
     `LOCALAPPDATA`。跨平台的部分由 `frontend` / `package` 两个 job 覆盖。
   - 模板校验用 `tools/check_templates.py` —— 它**真渲染**每个模板，不能只 `parse()`：
     `parse()` 只认标签拼写错误，`{% if %}` 忘了 `{% endif %}` 照样通过。
+    同一条命令还会核对 `photonmap/templates/` 与
+    `dist/PhotonMap/_internal/photonmap/templates/` 是否逐字节一致（缺失 / 多余 / 内容不同都会报错）；
+    **CI 上没有 dist 会自动跳过并打印说明**，不会让 CI 变红。本地可用
+    `--dist-dir <别的安装副本>` 多查几处，`--no-dist-check` 只跑渲染。
   - 密钥扫描用 `tools/scan_secrets.py`（自写，不用 gitleaks-action：那个 action 不接受
     输入参数，内部固定的扫描命令与当前 gitleaks 版本不兼容）。它扫工作树 + Git 历史，
     规则针对本项目形态（地图 key、访问令牌、Cookie），并会放过 `TESTKEY` 这类占位符。
@@ -105,11 +109,12 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
 - **侧栏地点行显示文件名，不显示文件内部记的地名**：KML `ExtendedData` 里的地名是导出时写的
   （常是用户改名前的旧名），显示跟文件名走；`addPlace()` 的 `name` 字段供显示，
   `place` 只在悬停提示里出现。
-- **左栏新增功能一律加在设置面板末尾**：设置面板（`#settings`）里的条目顺序是
-  回收站 → 密钥 → 开关 → 照片文件夹 → 已导入的地点；以后加新功能就往后接，
-  不要插到中间，也不要放回侧栏主区。主区只留每天都要看的东西。
+- **设置面板只放设置项，地点常驻在统计之上**：设置面板（`#settings`）默认收起，
+  里面只留 回收站 → 密钥 → 开关 → 照片文件夹；以后新增设置项一律加在面板末尾，
+  不要插到中间。已导入的「地点」（`#places-head` + `#places-list`）不属于设置，
+  独立放在侧栏主区、`#stats-block` 之前 —— 设置收起时也得看得见。
 - **设置面板的「占满一行」按钮规则只认直接子按钮**（`#settings > button`）：
-  地点列表里的展开/删除/移除是行内小控件，各有各的类规则；那条规则是 ID 级权重，
+  文件夹管理、回收站里的次级按钮是行内小控件，各有各的类规则；那条规则是 ID 级权重，
   一旦无差别地套上去，小控件就会被压成整行蓝条（实测 253px / 229px，
   正常是 32px）。新加行内控件时用类规则，别用 ID 级规则去压。
 - **地点树的展开/收起按钮自带文件夹名**（`.place-toggle` = 箭头 + 名字）：
@@ -135,6 +140,8 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   头部宽度就那么点，四个字挤在标题旁边很难看；完整说明放在 `title` 里。
 - **改了 `templates/` 或任何源码后，要让用户用新 exe 必须重跑 `.\build_exe.ps1`**，
   否则 `dist/PhotonMap/_internal/` 里还是旧代码（打包产物是 onedir 目录）。
+  `tools/check_templates.py` 会把源码模板与这个副本逐字节比对，不一致就退出码 1
+  并提示重跑构建 —— 交付前跑一遍，别只改源码就报「已完成」。
 - **双击启动的进程拿不到 `setx` 写的用户级环境变量**（继承的是资源管理器的环境块），
   Cookie 这类配置要兜一份默认路径，别只认环境变量。
 - **选文件夹要能选任意盘符**：系统 `askdirectory` 左侧不列盘符；网页端 `/api/browse`

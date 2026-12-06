@@ -84,9 +84,8 @@ def test_shell_html_folder_toggle_shows_the_folder_name():
 def test_settings_panel_wide_button_rule_does_not_hit_inline_controls():
     """设置面板那条「占满一行」的规则不能压到行内小控件上。
 
-    `#settings button` 是 ID 级权重，会盖掉 .place-act / .place-toggle 的类规则，
-    把展开、删除、移除这些小控件撑成整行蓝条 —— 实测过 253px、229px。
-    只认面板的直接子按钮即可。
+    `#settings button` 是 ID 级权重，会盖掉文件夹管理、回收站等次级按钮的类规则，
+    把它们撑成整行蓝条 —— 实测过 253px、229px。只认面板的直接子按钮即可。
     """
     html = _shell_sources()
     assert "#settings > button" in html, "面板的整行按钮规则没有限定范围"
@@ -131,24 +130,28 @@ def test_shell_html_undo_text_is_not_html_string():
     assert "undoText.textContent" in html, "撤销提示应当用 textContent 写文字"
 
 
-def test_geo_section_lives_at_the_end_of_settings_panel():
-    """地点列表要落在设置面板的最后面。
+def test_geo_section_lives_outside_settings_above_stats():
+    """地点列表独立于设置面板，常驻在「统计」之上。
 
-    约定：左栏以后新增的功能一律加在设置面板末尾，
-    不要插到已有设置项中间，也不要放回侧栏主区。
+    约定（2026-12-06 调整）：设置面板默认收起，地点藏进去就得先点齿轮才看得到；
+    所以把地点挪回侧栏主区，放在统计之前。设置面板里只留设置项。
     """
     html = _shell_sources()
     start = html.index('<div id="settings"')
     end = html.index('<div class="section" id="groups-head"', start)
     panel = html[start:end]
 
-    assert "places-list" in panel, "地点列表没在设置面板里"
+    assert "places-list" not in panel, "地点列表不该再留在设置面板里"
+    assert "places-head" not in panel, "地点标题不该再留在设置面板里"
 
-    # 地点列表必须在设置面板的所有既有项目之后（回收站、密钥、EXIF、照片文件夹）
-    assert panel.index("trash-head") < panel.index("places-head")
-    assert panel.index("key-baidu") < panel.index("places-head")
-    assert panel.index("write-exif") < panel.index("places-head")
-    assert panel.index("folder-block") < panel.index("places-head")
+    # 设置面板里原有的设置项都还在，别挪丢了
+    for marker in ("trash-head", "key-baidu", "write-exif", "folder-block"):
+        assert marker in panel, "设置面板少了 " + marker
+
+    # 地点区两个节点仍在，且紧挨着排在统计之前
+    assert html.index('id="places-head"') < html.index('id="places-list"')
+    assert html.index('id="places-list"') < html.index('id="stats-block"'), \
+        "地点列表没有排在统计之上"
 
 
 def test_sidebar_has_no_import_buttons_anymore():
