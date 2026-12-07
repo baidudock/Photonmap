@@ -440,7 +440,7 @@
                    display: flex; flex-direction: column; overflow: auto;
                    background: rgba(21, 26, 32, .97); border: 1px solid #2f3740;
                    border-radius: 8px; box-shadow: 0 8px 28px rgba(0, 0, 0, .45); }
-  #locate .head, #locate .search, #locate .cands, #locate .foot { flex: none; }
+  #locate .head, #locate .search, #locate .locate-hits, #locate .cands, #locate .foot { flex: none; }
   #locate .head { padding: 12px 16px; font-size: 14px; font-weight: 600;
                   border-bottom: 1px solid #262b31; }
   #locate .head small { display: block; font-weight: 400; font-size: 12px; color: #9aa0a6;
@@ -453,6 +453,17 @@
                            background: #1d242b; color: #e8eaed; border: 1px solid #2f3740;
                            border-radius: 4px; cursor: pointer; }
   #locate .search button:hover { background: #262e37; }
+  /* 搜索候选：同名地点往往有多个，列出来让用户挑，别盲取第一条 */
+  #locate .locate-hits { padding: 8px 16px; border-bottom: 1px solid #262b31;
+                         max-height: 190px; overflow-y: auto; }
+  #locate .locate-hits[hidden] { display: none; }
+  #locate .locate-hit { display: block; width: 100%; text-align: left; margin-bottom: 4px;
+                        padding: 7px 10px; font-size: 12px; font-family: inherit;
+                        background: #1d242b; color: #c3c9d0; border: 1px solid #2f3740;
+                        border-radius: 4px; cursor: pointer; }
+  #locate .locate-hit:hover { background: #262e37; }
+  #locate .locate-hit .nm { display: block; color: #e8eaed; }
+  #locate .locate-hit .hint { display: block; font-size: 11px; color: #9aa0a6; margin-top: 2px; }
   #locate-map { display: none; }
   #locate .cands { padding: 10px 16px; font-size: 12px; color: #9aa0a6;
                    border-top: 1px solid #262b31; max-height: 130px; overflow-y: auto; }
@@ -688,6 +699,7 @@
       <button type="button" id="locate-ai" {% if not ai_available %}hidden{% endif %}
               title="用视觉模型看看这张照片可能拍在哪儿">AI 识别地名</button>
     </div>
+    <div id="locate-hits" class="locate-hits" hidden></div>
     <div id="locate-map"></div>
     <div class="cands" id="locate-cands"></div>
     <div class="foot">

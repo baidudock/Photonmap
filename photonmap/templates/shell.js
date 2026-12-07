@@ -761,8 +761,15 @@ async function geoSearch() {
   geoResults.innerHTML = '<div class="hint">正在搜索…</div>';
   let data;
   try {
-    const res = await fetch('/api/geocode?q=' + encodeURIComponent(query) +
-                            '&engine=' + encodeURIComponent(currentEngine));
+    /* 带上当前视野中心：同名地点按距离排优先级 */
+    const view = await askMapView(600);
+    let url = '/api/geocode?q=' + encodeURIComponent(query) +
+              '&engine=' + encodeURIComponent(currentEngine);
+    if (view) {
+      const wgs = PhotoMap.coord.convert(view.lat, view.lon, 'wgs84', view.system || 'wgs84');
+      url += '&lat=' + wgs.lat.toFixed(6) + '&lon=' + wgs.lon.toFixed(6);
+    }
+    const res = await fetch(url);
     data = await res.json();
   } catch (err) {
     geoResults.innerHTML = '<div class="hint">搜索失败：' + PhotoMap.esc(err.message) + '</div>';
@@ -2608,6 +2615,37 @@ function searchBaidu(keyword) {
   search.search(keyword);
 }
 
+/* 搜索结果的候选列表。
+
+   同名地点全国遍地都是（「断桥」在杭州、榆林、大同都有），
+   以前直接取第一条，用户点的很可能不是想去的地方 ——
+   现在把候选列出来让用户自己挑。 */
+let locateHits = [];
+
+function renderLocateHits(hits) {
+  locateHits = hits || [];
+  const box = document.getElementById('locate-hits');
+  if (!box) return;
+  box.innerHTML = '';
+  if (!locateHits.length) { box.hidden = true; return; }
+  locateHits.forEach(function (item) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'locate-hit';
+    row.innerHTML =
+      '<span class="nm">' + PhotoMap.esc(item.label) + '</span>' +
+      '<span class="hint">' + PhotoMap.esc(item.detail || '') + '</span>';
+    row.addEventListener('click', function () {
+      /* 服务端返回的是 WGS-84，浮层底图可能是 GCJ-02／BD-09，落点前先换算 */
+      const moved = toOverlay(item.lat, item.lon);
+      setPoint(moved.lat, moved.lon);
+      box.hidden = true;
+    });
+    box.appendChild(row);
+  });
+  box.hidden = false;
+}
+
 /* 免密钥地址搜索：走服务端的 /api/geocode（高德 → Nominatim → Photon）。
    服务端代理是为了统一限流与缓存，也免得把 key 暴露在浏览器里。
    返回的坐标是 WGS-84，浮层底图可能是 GCJ-02／BD-09，落点前先换算。 */
@@ -2616,16 +2654,29 @@ async function searchOsm(keyword) {
   const button = document.getElementById('locate-search-go');
   button.disabled = true;
   try {
-    const res = await fetch('/api/geocode?q=' + encodeURIComponent(keyword) +
-                            '&engine=' + encodeURIComponent(currentEngine));
+    /* 带上当前视野中心：同名地点按距离排优先级 */
+    const view = await askMapView(600);
+    let url = '/api/geocode?q=' + encodeURIComponent(keyword) +
+              '&engine=' + encodeURIComponent(currentEngine);
+    if (view) {
+      const wgs = PhotoMap.coord.convert(view.lat, view.lon, 'wgs84', view.system || 'wgs84');
+      url += '&lat=' + wgs.lat.toFixed(6) + '&lon=' + wgs.lon.toFixed(6);
+    }
+    const res = await fetch(url);
     const data = await res.json();
     const hits = (data && data.results) || [];
     if (!hits.length) {
+      renderLocateHits([]);
       alert('没找到「' + keyword + '」，换个说法试试');
       return;
     }
-    const moved = toOverlay(hits[0].lat, hits[0].lon);
-    setPoint(moved.lat, moved.lon);
+    renderLocateHits(hits);
+    /* 只有一条时直接落点，不用让用户多点一次 */
+    if (hits.length === 1) {
+      const moved = toOverlay(hits[0].lat, hits[0].lon);
+      setPoint(moved.lat, moved.lon);
+      renderLocateHits([]);
+    }
   } catch (err) {
     alert('搜索失败：' + err.message);
   } finally {
@@ -2688,6 +2739,7 @@ locateSearch.addEventListener('keydown', function (event) {
 function closeLocate() {
   destroyOverlayMap();
   overlayEl.hidden = true;
+  renderLocateHits([]);
   locateTarget = null;
   locateToken = '';
   locateMode = 'single';
@@ -3802,6 +3854,10 @@ window.__photonmap = {
   get timelineIndex() { return timelineIndex; },
   refreshNow: refreshNow,
   applyChanged: applyChanged,
+  /* 定位浮层：供端到端测试打开并驱动搜索 */
+  openLocate: openLocate,
+  closeLocate: closeLocate,
+  locateSearch: searchOsm,
 };
 
 })();

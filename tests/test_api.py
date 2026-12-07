@@ -107,11 +107,11 @@ def test_geocode_endpoint_passes_selected_engine(photo_dir, tmp_path):
     server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
     calls = []
 
-    def fake_search(query, limit=5, engine=None):
-        calls.append((query, engine))
+    def fake_search_all(query, limit=5, engine=None, near=None):
+        calls.append((query, engine, near))
         return [{"label": "西湖", "detail": "", "lat": 30.25, "lon": 120.15, "source": "baidu"}]
 
-    server.geocoder.search = fake_search
+    server.geocoder.search_all = fake_search_all
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -120,7 +120,31 @@ def test_geocode_endpoint_passes_selected_engine(photo_dir, tmp_path):
             data = json.loads(res.read().decode("utf-8"))
         assert data["ok"] is True
         assert data["results"][0]["label"] == "西湖"
-        assert calls == [("西湖", "amap")]
+        assert calls == [("西湖", "amap", None)]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_geocode_endpoint_passes_view_center(photo_dir, tmp_path):
+    """前端会把当前视野中心传过来：同名地点要按它排优先级。"""
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+    calls = []
+
+    def fake_search_all(query, limit=5, engine=None, near=None):
+        calls.append((query, engine, near))
+        return [{"label": "断桥", "detail": "", "lat": 30.26, "lon": 120.14, "source": "photon"}]
+
+    server.geocoder.search_all = fake_search_all
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        url = base + "/api/geocode?q=%E6%96%AD%E6%A1%A5&engine=amap&lat=30.2465&lon=120.1477"
+        with urllib.request.urlopen(url) as res:
+            data = json.loads(res.read().decode("utf-8"))
+        assert data["ok"] is True
+        assert calls == [("断桥", "amap", (30.2465, 120.1477))]
     finally:
         server.shutdown()
         server.server_close()

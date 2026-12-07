@@ -10,38 +10,50 @@ def test_baidu_mercator_converts_to_hangzhou():
     assert lon == pytest.approx(120.13, abs=0.5)
 
 
-def test_engine_sources_amap_falls_back_to_baidu(monkeypatch):
+def test_engine_sources_amap_uses_osm_without_key(monkeypatch):
+    """高德没配 key 时不该再指望百度网页搜索（它要人机验证）。"""
     geocoder = geocode.Geocoder()
     order = []
-    monkeypatch.setattr(geocoder, "_baidu_web", lambda q, n: order.append("baidu") or [])
-    monkeypatch.setattr(geocoder, "_nominatim", lambda q, n: order.append("nominatim") or [])
-    monkeypatch.setattr(geocoder, "_photon", lambda q, n: order.append("photon") or [])
+    monkeypatch.setattr(geocoder, "_baidu_web", lambda q, n, near=None: order.append("baidu") or [])
+    monkeypatch.setattr(geocoder, "_nominatim", lambda q, n, near=None: order.append("nominatim") or [])
+    monkeypatch.setattr(geocoder, "_photon", lambda q, n, near=None: order.append("photon") or [])
 
     geocoder.search("西湖", engine="amap")
-    assert order == ["baidu", "nominatim", "photon"]
+    assert order == ["nominatim", "photon"]
 
 
 def test_engine_sources_leaflet_uses_osm(monkeypatch):
     geocoder = geocode.Geocoder()
     order = []
-    monkeypatch.setattr(geocoder, "_baidu_web", lambda q, n: order.append("baidu") or [])
-    monkeypatch.setattr(geocoder, "_nominatim", lambda q, n: order.append("nominatim") or [])
-    monkeypatch.setattr(geocoder, "_photon", lambda q, n: order.append("photon") or [])
+    monkeypatch.setattr(geocoder, "_baidu_web", lambda q, n, near=None: order.append("baidu") or [])
+    monkeypatch.setattr(geocoder, "_nominatim", lambda q, n, near=None: order.append("nominatim") or [])
+    monkeypatch.setattr(geocoder, "_photon", lambda q, n, near=None: order.append("photon") or [])
 
     geocoder.search("西湖", engine="leaflet")
     assert order == ["nominatim", "photon"]
 
 
+def test_engine_sources_baidu_tries_baidu_first(monkeypatch):
+    geocoder = geocode.Geocoder()
+    order = []
+    monkeypatch.setattr(geocoder, "_baidu_web", lambda q, n, near=None: order.append("baidu") or [])
+    monkeypatch.setattr(geocoder, "_nominatim", lambda q, n, near=None: order.append("nominatim") or [])
+    monkeypatch.setattr(geocoder, "_photon", lambda q, n, near=None: order.append("photon") or [])
+
+    geocoder.search("西湖", engine="baidu")
+    assert order == ["baidu", "nominatim", "photon"]
+
+
 def test_amap_key_is_used_first_when_configured(monkeypatch):
     geocoder = geocode.Geocoder(amap_key="key")
     order = []
-    monkeypatch.setattr(geocoder, "_amap", lambda q, n: order.append("amap") or [])
-    monkeypatch.setattr(geocoder, "_baidu_web", lambda q, n: order.append("baidu") or [])
-    monkeypatch.setattr(geocoder, "_nominatim", lambda q, n: order.append("nominatim") or [])
-    monkeypatch.setattr(geocoder, "_photon", lambda q, n: order.append("photon") or [])
+    monkeypatch.setattr(geocoder, "_amap", lambda q, n, near=None: order.append("amap") or [])
+    monkeypatch.setattr(geocoder, "_baidu_web", lambda q, n, near=None: order.append("baidu") or [])
+    monkeypatch.setattr(geocoder, "_nominatim", lambda q, n, near=None: order.append("nominatim") or [])
+    monkeypatch.setattr(geocoder, "_photon", lambda q, n, near=None: order.append("photon") or [])
 
     geocoder.search("西湖", engine="amap")
-    assert order == ["amap", "baidu", "nominatim", "photon"]
+    assert order == ["amap", "nominatim", "photon"]
 
 
 def test_place_label_prefers_district_then_city():
@@ -79,16 +91,156 @@ def test_cache_is_per_engine(monkeypatch):
     geocoder = geocode.Geocoder()
     hits = []
 
-    def fake_baidu(q, n):
+    def fake_baidu(q, n, near=None):
         hits.append("baidu")
         return [{"label": "百度", "detail": "", "lat": 30.0, "lon": 120.0, "source": "baidu"}]
 
     monkeypatch.setattr(geocoder, "_baidu_web", fake_baidu)
-    monkeypatch.setattr(geocoder, "_nominatim", lambda q, n: [])
-    monkeypatch.setattr(geocoder, "_photon", lambda q, n: [])
+    monkeypatch.setattr(geocoder, "_nominatim", lambda q, n, near=None: [])
+    monkeypatch.setattr(geocoder, "_photon", lambda q, n, near=None: [])
 
-    first = geocoder.search("西湖", engine="amap")
+    first = geocoder.search("西湖", engine="baidu")
     second = geocoder.search("西湖", engine="leaflet")
     assert first and first[0]["source"] == "baidu"
     assert second == []
     assert hits == ["baidu"]
+
+
+# -- 视图偏置（near）----------------------------------------------------
+
+
+def test_search_sorts_by_distance_to_near():
+    """同名地点（「断桥」全国好几个）要按离视野中心的远近排序。"""
+    geocoder = geocode.Geocoder()
+    results = [
+        {"label": "榆林断桥", "detail": "", "lat": 38.49, "lon": 110.00, "source": "osm"},
+        {"label": "杭州断桥", "detail": "", "lat": 30.26, "lon": 120.14, "source": "osm"},
+        {"label": "大同断桥", "detail": "", "lat": 39.67, "lon": 113.43, "source": "osm"},
+    ]
+    ordered = geocode._sort_by_distance(results, (30.26, 120.14))
+    assert ordered[0]["label"] == "杭州断桥"
+    # 榆林（110.0°E）比大同（113.4°E）离杭州更远，排在最后
+    assert ordered[-1]["label"] == "榆林断桥"
+
+
+def test_sort_by_distance_keeps_order_without_near():
+    results = [{"label": "a", "lat": 1.0, "lon": 1.0}, {"label": "b", "lat": 2.0, "lon": 2.0}]
+    assert geocode._sort_by_distance(results, None) == results
+
+
+def test_merge_results_dedupes_same_point():
+    merged = geocode._merge_results([
+        {"label": "断桥", "lat": 30.2609009, "lon": 120.1470304, "source": "nominatim"},
+        {"label": "断桥", "lat": 30.2609009, "lon": 120.1470304, "source": "photon"},
+        {"label": "西湖", "lat": 30.2459837, "lon": 120.1431317, "source": "photon"},
+    ])
+    assert len(merged) == 2
+    assert merged[0]["source"] == "nominatim"
+
+
+def test_search_all_merges_sources(monkeypatch):
+    """一个源失败不能拖垮整体：慢源挂了，快源的结果照样要用。"""
+    geocoder = geocode.Geocoder()
+    monkeypatch.setattr(
+        geocoder, "_nominatim",
+        lambda q, n, near=None: (_ for _ in ()).throw(RuntimeError("超时")),
+    )
+    monkeypatch.setattr(
+        geocoder, "_photon",
+        lambda q, n, near=None: [
+            {"label": "断桥", "detail": "", "lat": 30.26, "lon": 120.14, "source": "photon"}
+        ],
+    )
+    results = geocoder.search_all("断桥", engine="leaflet")
+    assert len(results) == 1
+    assert results[0]["source"] == "photon"
+
+
+def test_search_all_dedupes_across_sources(monkeypatch):
+    geocoder = geocode.Geocoder()
+    monkeypatch.setattr(
+        geocoder, "_nominatim",
+        lambda q, n, near=None: [
+            {"label": "断桥", "detail": "", "lat": 30.2609, "lon": 120.1470, "source": "nominatim"}
+        ],
+    )
+    monkeypatch.setattr(
+        geocoder, "_photon",
+        lambda q, n, near=None: [
+            {"label": "断桥", "detail": "", "lat": 30.2609, "lon": 120.1470, "source": "photon"},
+            {"label": "西湖", "detail": "", "lat": 30.2459, "lon": 120.1431, "source": "photon"},
+        ],
+    )
+    results = geocoder.search_all("断桥", engine="leaflet")
+    assert len(results) == 2
+
+
+# -- 数据源的具体修法 ----------------------------------------------------
+
+
+def test_photon_lang_is_supported():
+    """Photon 只接受 default/de/en/fr，传 zh 会直接 400。"""
+    assert geocode.PHOTON_LANG in ("default", "de", "en", "fr")
+    assert geocode.PHOTON_LANG != "zh"
+
+
+def test_baidu_web_returns_empty_on_captcha(monkeypatch):
+    """百度的 content 是 [[]] 空壳 + need_recaptcha 时，当作这一源失败。"""
+    geocoder = geocode.Geocoder()
+    monkeypatch.setattr(
+        geocoder, "_get_json",
+        lambda *a, **k: {
+            "content": [[]],
+            "result": {"anti_session": {"need_recaptcha": True}},
+        },
+    )
+    assert geocoder._baidu_web("断桥", 5) == []
+
+
+def test_baidu_web_parses_normal_payload(monkeypatch):
+    geocoder = geocode.Geocoder()
+    monkeypatch.setattr(
+        geocoder, "_get_json",
+        lambda *a, **k: {
+            "content": [
+                {"name": "断桥", "addr": "杭州市西湖区", "x": 13372712.44, "y": 3511297.99}
+            ],
+            "result": {},
+        },
+    )
+    results = geocoder._baidu_web("断桥", 5)
+    assert len(results) == 1
+    assert results[0]["lat"] == pytest.approx(30.25, abs=0.3)
+    assert results[0]["lon"] == pytest.approx(120.13, abs=0.5)
+
+
+def test_nominatim_sends_viewbox_when_near_given(monkeypatch):
+    """有视野中心时要把 viewbox 发过去，同名地点才有优先权。"""
+    geocoder = geocode.Geocoder()
+    seen = {}
+
+    def fake_get_json(url, *a, **k):
+        seen["url"] = url
+        return []
+
+    monkeypatch.setattr(geocoder, "_get_json", fake_get_json)
+    geocoder._nominatim("断桥", 5, near=(30.2465, 120.1477))
+    assert "viewbox=" in seen["url"]
+
+    seen.clear()
+    geocoder._nominatim("断桥", 5, near=None)
+    assert "viewbox=" not in seen["url"]
+
+
+def test_photon_sends_bbox_when_near_given(monkeypatch):
+    geocoder = geocode.Geocoder()
+    seen = {}
+
+    def fake_get_json(url, *a, **k):
+        seen["url"] = url
+        return {"features": []}
+
+    monkeypatch.setattr(geocoder, "_get_json", fake_get_json)
+    geocoder._photon("断桥", 5, near=(30.2465, 120.1477))
+    assert "bbox=" in seen["url"]
+    assert "lang=default" in seen["url"]

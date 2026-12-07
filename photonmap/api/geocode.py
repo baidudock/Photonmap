@@ -13,6 +13,18 @@ from .common import ENGINES
 log = logging.getLogger("photonmap.server")
 
 
+def _parse_near(lat_text: str, lon_text: str) -> tuple[float, float] | None:
+    """解析前端传来的视野中心（WGS-84）；不合法就当没有。"""
+    try:
+        lat = float(lat_text)
+        lon = float(lon_text)
+    except (TypeError, ValueError):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    return lat, lon
+
+
 class GeocodeApi:
     """地理编码：地名搜索与逆地理。"""
 
@@ -21,19 +33,26 @@ class GeocodeApi:
 
     def _geocode_payload(self, parsed) -> dict:
         """地址搜索。坐标一律 WGS-84，由前端按当前底图的基准换算。"""
-        query = parse_qs(parsed.query).get("q", [""])[0].strip()
+        params = parse_qs(parsed.query)
+        query = params.get("q", [""])[0].strip()
         if not query:
             return {"ok": False, "error": "缺少搜索词"}
-        limit = parse_qs(parsed.query).get("limit", ["5"])[0]
+        limit = params.get("limit", ["5"])[0]
         try:
             limit = max(1, min(10, int(limit)))
         except (TypeError, ValueError):
             limit = 5
         # 搜索跟着当前选中的地图引擎走：高德/百度用国内 POI，其余用 OSM
-        engine = parse_qs(parsed.query).get("engine", [""])[0].strip().lower()
+        engine = params.get("engine", [""])[0].strip().lower()
         if engine not in ENGINES:
             engine = None
-        results = self.server.geocoder.search(query, limit, engine=engine)
+        # 当前视野中心（WGS-84）：同名地点用来排优先级
+        near = _parse_near(params.get("lat", [""])[0], params.get("lon", [""])[0])
+        # 用 search_all：各源并发取、合并去重。Nominatim 偶尔超时，
+        # 但 Photon 的结果照样能用 —— 「一个源失败就整个搜不到」太脆。
+        results = self.server.geocoder.search_all(
+            query, limit, engine=engine, near=near
+        )
         return {
             "ok": True,
             "query": query,

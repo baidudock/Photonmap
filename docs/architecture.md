@@ -28,7 +28,7 @@
 | `api/` | 按资源域拆开的处理器：`photos.py` / `locate.py` / `geofiles.py` / `trash.py` / `geocode.py`；`common.py` 放共用常量与 `encode_full_image` |
 | `_deps.py` | `server_dep(name)`：运行时从 `photonmap.server` 取协作者（测试的 monkeypatch 点）。**只有这一处实现** |
 | `server.py` | 入口：把 `library` / `live` / `api.common` 的**公开名**再导出一次（私有名不导） |
-| `geocode.py` | 地址搜索，数据源跟随引擎，坐标折回 WGS-84 |
+| `geocode.py` | 地址搜索，数据源跟随引擎，坐标折回 WGS-84（见「地址搜索」一节） |
 | `ai.py` | 可选：AI 识别地名（只出地名，不出坐标） |
 | `launcher.py` | tkinter 启动器（exe 入口） |
 | `folder_picker.py` | 自绘的文件夹选择窗口（列盘符、记上次位置）；系统 `askdirectory` 不列盘符 |
@@ -154,6 +154,49 @@
    不用系统自带的 `filedialog.askdirectory()`——它左侧只有「快速访问」，**不列盘符**，
    想选 D 盘得先点开「此电脑」，用户找不到就以为只能选 C 盘。
    位置记在 `%LOCALAPPDATA%\photonmap\last-dir.txt`，下次打开停在上次那儿。
+
+## 地址搜索（地理编码）
+
+`/api/geocode?q=…&engine=…&lat=…&lon=…` → `Geocoder.search_all()` →
+按引擎排好的数据源并发取 → 合并去重 → 按距离排序。坐标一律 WGS-84。
+
+### 各数据源的真实脾气（踩过的坑）
+
+| 源 | 要密钥 | 坐标 | 现在的状态 |
+|---|---|---|---|
+| 高德 `restapi.amap.com` | 要 | GCJ-02 | 有 key 才用，折回 WGS-84 |
+| 百度网页版 `map.baidu.com/?qt=s` | 不要 | BD-09 墨卡托 | **要人机验证**，拿不到就当失败 |
+| Nominatim | 不要 | WGS-84 | 支持中文，但每秒限 1 次 |
+| Photon | 不要 | WGS-84 | **只支持 default/de/en/fr** |
+
+- **Photon 传 `lang=zh` 会直接 400**（`Supported are: default, de, en, fr`）——
+  搜索和反查都中招，表现为「这一源没结果」。现在统一走常量 `PHOTON_LANG`。
+  别再手写 `lang=zh`。
+- **百度网页搜索现在挂人机验证**：不挂浏览器 Cookie 时 `content` 里只回
+  `[[]]` 空壳，`result.anti_session.need_recaptcha` 为 true。
+  所以它**不能当兜底主源**——高德没配 key 时直接用 OSM。
+  用户选了百度引擎时仍然先试它（命中就用，它对国内 POI 最准）。
+- **同名地点遍地都是**：「断桥」在杭州、榆林、大同、福州都有好几个。
+  各家搜索服务按自己的相关性排序，第一条往往不是用户要去的那一个。
+  所以：前端把**当前视野中心**（WGS-84）一起传上来 → 服务端用它排序
+  （`_sort_by_distance`），Nominatim 额外发 `viewbox`、Photon 额外发
+  `bbox` + `lat`/`lon` 让框内的排前面。
+
+### 「一个源失败就整个搜不到」太脆
+
+原来的 `search()` 是「按顺序试，第一个有结果的源就用」。
+Nominatim 经代理经常超时（实测 urllib 走代理必挂、curl 走同一代理正常），
+于是搜索经常空着返回。
+
+现在改成 `search_all()`：**各源并发去取，合并去重**。
+一个源挂掉不影响其他源，Photon 的结果照样能用。
+去重按坐标取 6 位小数（约 10cm）——同一个 OSM way 在两个源里坐标略有差别。
+
+### 前端别再盲取第一条
+
+定位浮层里搜地名，以前是直接取第一条结果落点。现在把候选列出来
+（`#locate-hits`）让用户挑，点哪条落哪条，只有一条时才直接落点。
+列表里的地名要过 `PhotoMap.esc()`——地名里带 `<` `&` 是常事。
 
 ## 坐标系
 

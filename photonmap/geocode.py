@@ -5,7 +5,7 @@
 - 限流和缓存只有放在服务端才管得住；
 - 可选的高德 key 不能进浏览器。
 
-回退顺序：高德（有 key 时）→ Nominatim → Photon。
+回退顺序：高德（有 key 时）→ 百度网页版 → Nominatim → Photon。
 高德返回的是 GCJ-02，要折回 WGS-84；Nominatim 与 Photon 本来就是 WGS-84。
 """
 
@@ -42,6 +42,12 @@ CACHE_TTL = 600.0
 CACHE_MAX = 256
 # Nominatim 的使用政策：每秒最多一次请求
 MIN_INTERVAL = 1.1
+
+# Photon 只支持 default/de/en/fr 四种语言，传中文会直接 400。
+# 传 "zh" 的整条链路（搜索与反查）都会静默失败，所以统一走常量。
+PHOTON_LANG = "default"
+# Nominatim 支持中文（accept-language=zh-CN），不用改。
+NOMINATIM_LANG = "zh-CN"
 
 # 百度墨卡托 → 经纬度的分段拟合系数（百度 JS 里那一套，原样搬过来）
 _BD_MC_BANDS = [12890594.86, 8362377.87, 5591021, 3481989.83, 1678043.12, 0]
@@ -105,6 +111,54 @@ def _place_label(address: dict, detail: str) -> str:
     return ""
 
 
+def _merge_results(results: list[dict]) -> list[dict]:
+    """合并多个源的搜索结果，按坐标去重。
+
+    同一个地点 Nominatim 叫「断桥」、Photon 也叫「断桥」，坐标却略有差别
+    （OSM 里是同一个 way，差别来自取点精度）。按 6 位小数（约 10cm）归一化
+    当作同一个点，只保留先出现的那条。
+    """
+    merged: list[dict] = []
+    seen: set[tuple] = set()
+    for item in results:
+        lat = item.get("lat")
+        lon = item.get("lon")
+        if lat is None or lon is None:
+            continue
+        key = (round(float(lat), 6), round(float(lon), 6))
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(item)
+    return merged
+
+
+def _sort_by_distance(
+    results: list[dict], near: tuple[float, float] | None
+) -> list[dict]:
+    """把离 near 最近的排到前面。
+
+    同名地点全国遍地都是（「断桥」「西湖」都有好几个），
+    搜索服务各自的排序对用户毫无意义 —— 只有离当前视野近的那个才对。
+    near 为空时保持原样（各源自己的相关性排序）。
+    """
+    if not near or not results:
+        return results
+    lat0, lon0 = near
+
+    def distance(item: dict) -> float:
+        lat = item.get("lat")
+        lon = item.get("lon")
+        if lat is None or lon is None:
+            return float("inf")
+        # 等距圆柱近似：几十公里量级够用，只用来排序
+        dlat = (float(lat) - lat0) * 111.0
+        dlon = (float(lon) - lon0) * 111.0 * 0.83
+        return dlat * dlat + dlon * dlon
+
+    return sorted(results, key=distance)
+
+
 class Geocoder:
     """地名 → WGS-84 坐标。线程安全。"""
 
@@ -117,11 +171,19 @@ class Geocoder:
 
     # -- 对外 -------------------------------------------------------------
 
-    def search(self, query: str, limit: int = 5, engine: str | None = None) -> list[dict]:
+    def search(
+        self,
+        query: str,
+        limit: int = 5,
+        engine: str | None = None,
+        near: tuple[float, float] | None = None,
+    ) -> list[dict]:
         """解析地名。
 
         engine 决定优先用哪套数据：amap → 高德（有 key 时）或百度兜底；
         baidu → 百度；其余（leaflet / google）→ OSM。
+        near 是当前地图视野中心（WGS-84），用来把同名结果排到前面 ——
+        「断桥」全国有十几个，不给位置就只会按字母序瞎排。
         返回 [{label, detail, lat, lon, source}]，坐标一律 WGS-84。
         全部源都失败时返回空列表（调用方据此提示"没找到"）。
         """
@@ -130,21 +192,82 @@ class Geocoder:
             return []
 
         engine = (engine or "").strip().lower() or None
-        cache_key = (engine, self.amap_key is not None, query, limit)
+        near_key = (
+            (round(near[0], 1), round(near[1], 1)) if near else None
+        )
+        cache_key = (engine, self.amap_key is not None, query, limit, near_key)
         hit = self._cache_get(cache_key)
         if hit is not None:
             return hit
 
         for name, fetch in self._sources(engine):
             try:
-                results = fetch(query, limit)
+                results = fetch(query, limit, near)
             except Exception as exc:  # 网络问题、返回格式不对……都当这一源失败
                 log.info("地理编码源 %s 失败: %s", name, exc)
                 continue
             if results:
+                results = _sort_by_distance(results, near)
                 self._cache_put(cache_key, results)
                 return results
         return []
+
+    def search_all(
+        self,
+        query: str,
+        limit: int = 5,
+        engine: str | None = None,
+        near: tuple[float, float] | None = None,
+    ) -> list[dict]:
+        """把所有数据源的结果合并起来（去重后按距离排）。
+
+        和 :meth:`search` 的区别是「一个源失败不拖垮整体」：
+        Nominatim 偶尔会超时（它对代理尤其敏感），这时 Photon 的结果
+        照样能用。两边的源并发去取，谁先回来算谁的，最后合并。
+        """
+        query = (query or "").strip()
+        if not query:
+            return []
+
+        engine = (engine or "").strip().lower() or None
+        near_key = (round(near[0], 1), round(near[1], 1)) if near else None
+        cache_key = ("all", engine, self.amap_key is not None, query, limit, near_key)
+        hit = self._cache_get(cache_key)
+        if hit is not None:
+            return hit
+
+        sources = self._sources(engine)
+        results: list[dict] = []
+        errors: list[str] = []
+
+        def run(name: str, fetch) -> None:
+            try:
+                found = fetch(query, limit, near)
+            except Exception as exc:
+                errors.append(f"{name}: {exc}")
+                return
+            if found:
+                results.extend(found)
+
+        # 并发取：慢源（Nominatim）超时也不耽误快源（Photon）的结果
+        threads = [
+            threading.Thread(target=run, args=(name, fetch), daemon=True)
+            for name, fetch in sources
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=self.timeout + 2)
+
+        if errors:
+            log.info("地理编码源失败：%s", "；".join(errors))
+        if not results:
+            return []
+
+        merged = _merge_results(results)
+        merged = _sort_by_distance(merged, near)[:limit]
+        self._cache_put(cache_key, merged)
+        return merged
 
     def reverse(self, lat: float, lon: float, engine: str | None = None) -> dict | None:
         """坐标 → 地名。返回 ``{label, detail, source}``，全失败返回 None。
@@ -192,7 +315,7 @@ class Geocoder:
         self._throttle("nominatim")
         params = urllib.parse.urlencode({
             "format": "jsonv2", "lat": lat, "lon": lon,
-            "zoom": 12, "addressdetails": 1, "accept-language": "zh-CN",
+            "zoom": 12, "addressdetails": 1, "accept-language": NOMINATIM_LANG,
         })
         payload = self._get_json(f"{NOMINATIM_REVERSE_URL}?{params}")
         if not isinstance(payload, dict) or payload.get("error"):
@@ -206,7 +329,9 @@ class Geocoder:
 
     def _reverse_photon(self, lat: float, lon: float) -> dict | None:
         self._throttle("photon")
-        params = urllib.parse.urlencode({"lat": lat, "lon": lon, "lang": "zh", "limit": 1})
+        params = urllib.parse.urlencode(
+            {"lat": lat, "lon": lon, "lang": PHOTON_LANG, "limit": 1}
+        )
         payload = self._get_json(f"{PHOTON_REVERSE_URL}?{params}")
         features = (payload.get("features") or []) if isinstance(payload, dict) else []
         if not features:
@@ -241,7 +366,11 @@ class Geocoder:
         return {"label": label, "detail": detail, "source": "amap"}
 
     def _reverse_baidu(self, lat: float, lon: float) -> dict | None:
-        """百度网页版反查，免密钥。返回 BD-09 附近信息，这里只取地址文字。"""
+        """百度网页版反查，免密钥。返回 BD-09 附近信息，这里只取地址文字。
+
+        同一个端点也有人机验证（content 是 [[]] 空壳），跟搜索一样处理：
+        拿不到就当这一源失败，交给后面的 Nominatim / Photon。
+        """
         self._throttle("baidu")
         wgs = coords.convert(lat, lon, coords.BD09)
         params = urllib.parse.urlencode({
@@ -251,8 +380,14 @@ class Geocoder:
             f"{BAIDU_SEARCH_URL}?{params}",
             referer="https://map.baidu.com/", user_agent=BROWSER_UA,
         )
+        if not isinstance(payload, dict):
+            return None
+        anti = (payload.get("result") or {}).get("anti_session") or {}
+        if anti.get("need_recaptcha"):
+            log.info("百度网页反查要求人机验证，改用后面的数据源")
+            return None
         content = payload.get("content") or []
-        if not content:
+        if not content or not isinstance(content[0], dict):
             return None
         name = content[0].get("name")
         if not name:
@@ -264,12 +399,14 @@ class Geocoder:
         osm = [("nominatim", self._nominatim), ("photon", self._photon)]
         if engine in ("amap", "amap-js"):
             # 高德没有免密钥的搜索接口：配了 key 就用高德官方，
-            # 没有就用百度网页搜索兜底（国内覆盖比 OSM 好得多）。
+            # 没有就用 OSM（百度网页搜索现在要人机验证，等于没有）。
             chain: list[tuple[str, object]] = []
             if self.amap_key:
                 chain.append(("amap", self._amap))
-            return chain + [("baidu", self._baidu_web)] + osm
+            return chain + osm
         if engine == "baidu":
+            # 百度端点虽然常被验证码挡住，但用户既然选了百度引擎，
+            # 还是先试一下（命中就用它，它对国内 POI 最准）。
             return [("baidu", self._baidu_web)] + osm
         if engine is None:
             # 老调用方不指定引擎：有高德 key 就先用高德，其余退回 OSM
@@ -279,7 +416,7 @@ class Geocoder:
 
     # -- 各数据源 ---------------------------------------------------------
 
-    def _amap(self, query: str, limit: int) -> list[dict]:
+    def _amap(self, query: str, limit: int, near=None) -> list[dict]:
         """高德地理编码。境内效果最好，但需要 key。返回的是 GCJ-02。"""
         self._throttle("amap")
         params = urllib.parse.urlencode(
@@ -309,8 +446,14 @@ class Geocoder:
             )
         return results
 
-    def _baidu_web(self, query: str, limit: int) -> list[dict]:
-        """百度网页版的 POI 搜索，免密钥。返回的是 BD-09 墨卡托坐标。"""
+    def _baidu_web(self, query: str, limit: int, near=None) -> list[dict]:
+        """百度网页版的 POI 搜索，免密钥。返回的是 BD-09 墨卡托坐标。
+
+        百度现在给这个端点挂了「人机验证」：不挂浏览器 Cookie 时
+        ``content`` 里只回一个空壳，``result.anti_session.need_recaptcha``
+        为 true。所以这里不用它当主源 —— 拿不到东西就当这一源失败，
+        让后面的 Nominatim / Photon 顶上。
+        """
         self._throttle("baidu")
         params = urllib.parse.urlencode(
             {"qt": "s", "wd": query, "rn": limit, "ie": "utf-8"}
@@ -320,8 +463,17 @@ class Geocoder:
             referer="https://map.baidu.com/",
             user_agent=BROWSER_UA,
         )
+        if not isinstance(payload, dict):
+            return []
+        # 人机验证：content 是 [[]] 这种空壳，当作失败
+        anti = (payload.get("result") or {}).get("anti_session") or {}
+        if anti.get("need_recaptcha"):
+            log.info("百度网页搜索要求人机验证，改用后面的数据源")
+            return []
         results = []
         for item in (payload.get("content") or [])[:limit]:
+            if not isinstance(item, dict):
+                continue
             name = item.get("name")
             x, y = item.get("x"), item.get("y")
             if not name or x is None or y is None:
@@ -345,18 +497,32 @@ class Geocoder:
             )
         return results
 
-    def _nominatim(self, query: str, limit: int) -> list[dict]:
-        """OpenStreetMap 的 Nominatim。免密钥，WGS-84。"""
+    def _nominatim(
+        self, query: str, limit: int, near: tuple[float, float] | None = None
+    ) -> list[dict]:
+        """OpenStreetMap 的 Nominatim。免密钥，WGS-84。
+
+        有 near 时加 viewbox：Nominatim 会优先返回框内的同名地点，
+        「断桥」在榆林、大同、福州都有，没框就只有靠事后排序。
+        """
         self._throttle("nominatim")
-        params = urllib.parse.urlencode(
-            {
-                "format": "jsonv2",
-                "q": query,
-                "limit": limit,
-                "accept-language": "zh-CN",
-            }
+        params: dict[str, object] = {
+            "format": "jsonv2",
+            "q": query,
+            # 多取一些，最后按距离筛到 limit
+            "limit": max(limit, 10) if near else limit,
+            "accept-language": NOMINATIM_LANG,
+        }
+        if near:
+            # viewbox 是 left,top,right,bottom（纬度 top > bottom）
+            lat, lon = near
+            span = 0.5
+            params["viewbox"] = (
+                f"{lon - span},{lat + span},{lon + span},{lat - span}"
+            )
+        payload = self._get_json(
+            f"{NOMINATIM_URL}?{urllib.parse.urlencode(params)}"
         )
-        payload = self._get_json(f"{NOMINATIM_URL}?{params}")
         results = []
         for item in payload if isinstance(payload, list) else []:
             try:
@@ -375,11 +541,30 @@ class Geocoder:
             )
         return results
 
-    def _photon(self, query: str, limit: int) -> list[dict]:
-        """Photon（OSM 的另一套搜索服务）。免密钥，WGS-84。"""
+    def _photon(
+        self, query: str, limit: int, near: tuple[float, float] | None = None
+    ) -> list[dict]:
+        """Photon（OSM 的另一套搜索服务）。免密钥，WGS-84。
+
+        注意：Photon 只接受 default/de/en/fr，传 zh 会直接 400。
+        有 near 时加 lat/lon 让它优先返回附近的同名地点。
+        """
         self._throttle("photon")
-        params = urllib.parse.urlencode({"q": query, "limit": limit, "lang": "zh"})
-        payload = self._get_json(f"{PHOTON_URL}?{params}")
+        params: dict[str, object] = {
+            "q": query,
+            # 有 near 时多取一些，最后按距离排到前面（同名地点常有好几个）
+            "limit": max(limit, 10) if near else limit,
+            "lang": PHOTON_LANG,
+        }
+        if near:
+            params["lat"] = near[0]
+            params["lon"] = near[1]
+            # bbox 让框内的结果排前面：长中文查询（"杭州市西湖区断桥"）
+            # 光靠 lat/lon 偏置不够，Photon 会返回一堆同名的无关 POI
+            lat, lon = near
+            span = 0.3
+            params["bbox"] = f"{lon - span},{lat - span},{lon + span},{lat + span}"
+        payload = self._get_json(f"{PHOTON_URL}?{urllib.parse.urlencode(params)}")
         results = []
         for feature in (payload.get("features") or [])[:limit]:
             coords_ = feature.get("geometry") or {}
@@ -449,6 +634,11 @@ class Geocoder:
             self._cache[key] = (time.monotonic(), results)
 
 
-def search(query: str, limit: int = 5, amap_key: str | None = None) -> list[dict]:
+def search(
+    query: str,
+    limit: int = 5,
+    amap_key: str | None = None,
+    near: tuple[float, float] | None = None,
+) -> list[dict]:
     """一次性查询（不保留缓存）。"""
-    return Geocoder(amap_key=amap_key).search(query, limit)
+    return Geocoder(amap_key=amap_key).search(query, limit, near=near)
