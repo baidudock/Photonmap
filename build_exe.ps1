@@ -17,6 +17,13 @@ try {
     & $python -m pip install -q "imageio-ffmpeg"
     if ($LASTEXITCODE -ne 0) { throw "安装 imageio-ffmpeg 失败" }
 
+    # piexif 同理：spec 里列了 hiddenimports=["piexif", ...]，
+    # 但缺了它 PyInstaller 只在 warn 文件里留一行「not found」，打包照样成功 ——
+    # 打出来的程序少了「把定位写回照片」功能，却没有任何报错提示。
+    # 所以这里显式装上，别指望开发机的 venv 里碰巧已经有了。
+    & $python -m pip install -q "piexif>=1.1.3"
+    if ($LASTEXITCODE -ne 0) { throw "安装 piexif 失败" }
+
     # 正在运行的 PhotonMap.exe 会锁住 dist\PhotonMap 里的 .pyd 等文件，
     # PyInstaller 删旧产物时只会报一句「拒绝访问」，看不出是谁锁的
     $running = Get-Process -Name PhotonMap -ErrorAction SilentlyContinue

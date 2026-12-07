@@ -473,4 +473,23 @@ GPSInfo）——是被导出或后期处理过的图（PNG 截图、Adobe Photos
     6.7.4 → `is-6_7_4`）。
   - 下载用 `curl.exe -L --retry 3` 而不是 `Invoke-WebRequest`：后者跟随 GitHub
     跨域重定向时偶发「连接被意外关闭」。
+  - **签名校验以「发布者 Subject 匹配官方」为硬门槛，不以 `Status == Valid` 为门槛**：
+    CI runner 上吊销列表（CRL/OCSP）经常连不上，`Get-AuthenticodeSignature` 会返回
+    `UnknownError`/`NotTrusted`，把官方文件判成假的 —— 这种失败没法区分「被篡改」
+    和「查不到」。真正的防篡改保证是写死的 SHA-256，所以签名只用来确认
+    「签名者确实是 Pyrsys / JR Software」；吊销状态查不到时降级为警告并继续。
+- **绿色版 zip 单独一条脚本**：`tools/build_portable_zip.ps1` 把 `dist\PhotonMap\`
+  压成 `dist\PhotonMap-<版本>-win32-x64-portable.zip`（顶层目录固定叫 `PhotonMap`，
+  解压后直接就是程序目录）。发版脚本 `release_sync.py` 的 `ASSET_TEMPLATES`
+  按这个名字找资产 —— 少这一步，下载页上的绿色版链接会静默 404。
+- **「打包成功」不等于「包是好的」**：PyInstaller 遇到缺失的 hiddenimport
+  只在 `warn-*.txt` 里留一行，**打包照样成功**，于是打出来的程序少一个功能
+  却没有任何报错。典型例子是 `piexif`（「把定位写回照片」靠它）—— 它一度只在
+  `dev` extras 里，打包环境不装它，`locate.py` 里 `import piexif` 失败只在日志里
+  留一句 warning，功能悄悄没了。现在：
+  - `piexif` 在 `build` extras 里（`pyproject.toml`），`build_exe.ps1` 也显式装一次；
+  - `tools/verify_package.py` 打开 exe 里的 PYZ 归档，断言 `piexif` / `PIL` /
+    `pillow_heif` / `jinja2` / `imageio_ffmpeg` 都在，另外查 `_internal` 里
+    有没有 ffmpeg 二进制。
+  - CI 的 `windows-package` job 把这条校验当硬门槛。
 

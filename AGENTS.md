@@ -13,6 +13,8 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   命令行程序没有子命令时会直接退出，双击就是「一闪而过」，所以打包入口检测到无参数就转菜单）
 - 云相册（一刻相册）：`... -m photonmap.cli yike --list-albums --cookie-file cookie.txt`
 - Build: `.\build_exe.ps1` → `dist/PhotonMap/`（onedir，含 ffmpeg）
+- 绿色版 zip：`.\tools\build_portable_zip.ps1` → `dist/PhotonMap-<版本>-win32-x64-portable.zip`
+  （发布页要和安装包一起给用户；发版脚本 `release_sync.py` 按这个名字找资产）
 - 安装包: `.\tools\build_installer_portable.ps1`（**推荐，不需要管理员权限**；
   版本号只认 `packaging/photonmap.iss` 的 `MyAppVersion`，脚本从那里读，别在别处再写一份）
   - 它下载官方 Inno Setup 安装器 → 校验 SHA-256 + Authenticode 签名 → 用
@@ -58,9 +60,11 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
     顶层 `let`/`const`，属于全局词法绑定、**不在 `window` 上**，只能靠
     `iframe.contentWindow.eval('PHOTOS')` 取到。
 - **没有 lint / format 配置** —— 不要臆造 `ruff` / `black` 命令。
-- **CI 在 `.github/workflows/ci.yml`**：push / PR 到 `main` 时跑四组 job ——
+- **CI 在 `.github/workflows/ci.yml`**：push / PR 到 `main` 时跑五组 job ——
   `test`（pytest，Windows × Python 3.10/3.12/3.14）、`frontend`（`node --test` + 模板渲染校验）、
-  `package`（构建 wheel/sdist，校验静态资源与 LICENSE 都进了包）、`security`（自写脚本扫工作树 + Git 历史密钥）。
+  `package`（构建 wheel/sdist，校验静态资源与 LICENSE 都进了包）、
+  `windows-package`（Windows 上真打安装包：PyInstaller → 便携 Inno Setup → 静默安装 → 逐字节比对模板）、
+  `security`（自写脚本扫工作树 + Git 历史密钥）。
   **没有 lint，但有 CI**。
   - **pytest 只在 Windows 上跑**：这个项目的运行形态是 Windows 桌面工具（PowerShell 打包脚本、
     Inno Setup 安装包、自绘的盘符选择器），有一批测试直接断言 Windows 路径分隔符与

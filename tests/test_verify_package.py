@@ -1,0 +1,144 @@
+# -*- coding: utf-8 -*-
+"""tools/verify_package.py 的单测。
+
+这个脚本是 CI 的硬门槛：打包产物缺关键依赖就报错。
+它本身也得有测试 —— 否则「校验脚本失效」和「包真的坏了」一样不会有人发现。
+
+全部离线：不联网、不碰真实 dist/，用临时目录造假产物。
+"""
+from __future__ import annotations
+
+import importlib.util
+import marshal
+import struct
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "tools" / "verify_package.py"
+
+spec = importlib.util.spec_from_file_location("verify_package", SCRIPT)
+vp = importlib.util.module_from_spec(spec)
+sys.modules["verify_package"] = vp
+spec.loader.exec_module(vp)
+
+# PyInstaller 的 CArchive 格式（见 PyInstaller/archive/readers.py）：
+#   cookie: magic[8] + pkg_length + toc_offset + toc_length + pyvers + pylibname[64]
+#   TOC entry: entry_length + offset + length + uncompressed_length + flag + typecode + name
+_COOKIE_MAGIC = b"MEI\014\013\012\013\016"
+_COOKIE_FORMAT = "!8sIIII64s"
+_TOC_ENTRY_FORMAT = "!IIIIBc"
+
+
+def _make_carchive(entries: dict[str, bytes]) -> bytes:
+    """造一个最小但**结构合法**的 CArchive。
+
+    格式照抄 PyInstaller 的 readers.py：
+      - body 放各条目的数据，TOC 记下每条的偏移与长度
+      - 末尾是 cookie，magic 必须是 MEI\\014\\013\\012\\013\\016
+
+    内嵌的 PYZ 也得合法：PYZ 的头是 magic(4) + python magic(4) + TOC 偏移(4)，
+    TOC 是 marshal 序列化出来的 dict（模块名 → (类型码, 偏移, 长度)）。
+    """
+    # ---- 造 PYZ 内部（模块名 TOC）----
+    toc_inner = marshal.dumps({m: (1, 0, 0) for m in entries.get("__modules__", [])})
+    pyz_body = b"PYZ\0" + b"\x00\x00\x00\x00" + struct.pack("!i", 12) + toc_inner
+
+    # ---- 组装 CArchive 的 body 与 TOC ----
+    body = b""
+    toc = b""
+    name = b"PYZ.pyz"
+    entry_length = struct.calcsize(_TOC_ENTRY_FORMAT) + len(name)
+    toc += struct.pack(_TOC_ENTRY_FORMAT, entry_length, len(body), len(pyz_body), len(pyz_body), 0, b"z")
+    toc += name
+    body += pyz_body
+
+    # ---- cookie ----
+    # pkg_length 是从归档起点（_start_offset）到 cookie 末尾的总长度，
+    # 少了 TOC 那段就会算偏，读取时读到垃圾。
+    cookie = struct.pack(
+        _COOKIE_FORMAT,
+        _COOKIE_MAGIC,
+        len(body) + len(toc) + struct.calcsize(_COOKIE_FORMAT),
+        len(body),
+        len(toc),
+        313,
+        b"python312".ljust(64, b"\0"),
+    )
+    return body + toc + cookie
+
+
+def _make_dist(tmp_path: Path, modules: list[str], binaries: list[str] | None = None) -> Path:
+    """造一个假的 dist 目录：exe 带指定模块，_internal 里放指定二进制。"""
+    dist = tmp_path / "dist"
+    app = dist / "PhotonMap"
+    app.mkdir(parents=True)
+    (app / "PhotonMapCli.exe").write_bytes(_make_carchive({"__modules__": modules}))
+
+    internal = app / "_internal"
+    internal.mkdir()
+    for name in binaries or []:
+        (internal / name).write_bytes(b"x")
+    return dist
+
+
+def test_缺产物时报错退出码为1(tmp_path):
+    dist = tmp_path / "dist"
+    assert vp.main(["--dist", str(dist)]) == 1
+
+
+def test_模块与二进制齐全时通过(tmp_path):
+    dist = _make_dist(
+        tmp_path,
+        modules=list(vp.REQUIRED_MODULES),
+        binaries=["ffmpeg-win-x86_64-v9.0.2.exe"],
+    )
+    assert vp.main(["--dist", str(dist)]) == 0
+
+
+def test_缺模块时报错并指出缺哪个(tmp_path, capsys):
+    modules = [m for m in vp.REQUIRED_MODULES if m != "piexif"]
+    dist = _make_dist(tmp_path, modules=modules, binaries=["ffmpeg-x.exe"])
+    assert vp.main(["--dist", str(dist)]) == 1
+    err = capsys.readouterr().err
+    assert "piexif" in err
+
+
+def test_缺ffmpeg二进制时报错(tmp_path, capsys):
+    dist = _make_dist(tmp_path, modules=list(vp.REQUIRED_MODULES), binaries=[])
+    assert vp.main(["--dist", str(dist)]) == 1
+    err = capsys.readouterr().err
+    assert "ffmpeg" in err
+
+
+def test_不是合法归档时给出一句人话而不是traceback(tmp_path, capsys):
+    """打包中断会留下半个 exe。这里不能抛 PyInstaller 的 traceback，
+    CI 日志里得能一眼看懂。"""
+    dist = tmp_path / "dist"
+    app = dist / "PhotonMap"
+    app.mkdir(parents=True)
+    (app / "PhotonMapCli.exe").write_bytes(b"not a pyinstaller archive")
+    (app / "_internal").mkdir()
+
+    assert vp.main(["--dist", str(dist)]) == 1
+    err = capsys.readouterr().err
+    assert "读不出" in err
+
+
+def test_必检模块清单包含piexif():
+    """piexif 是「把定位写回照片」的依赖，漏检等于漏掉一个功能。
+
+    它一度只在 dev extras 里，打包环境不装它，功能悄悄没了。
+    """
+    assert "piexif" in vp.REQUIRED_MODULES
+
+
+def test_必检模块清单包含pillow_heif():
+    """缺 pillow_heif 时 HEIC/LIVP 解不了，灯箱大图直接 500。"""
+    assert "pillow_heif" in vp.REQUIRED_MODULES
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

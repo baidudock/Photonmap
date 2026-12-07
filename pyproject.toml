@@ -58,7 +58,14 @@ video = ["imageio-ffmpeg>=0.5"]
 # 可选：用视觉模型猜地名（AI 辅助定位）。核心功能不需要它。
 ai = ["anthropic>=0.40"]
 # 可选：打包单文件 exe 用（.\build_exe.ps1）
-build = ["pyinstaller>=6.22"]
+#
+# piexif 必须在这里，不能只放在 dev 里：
+#   打包出的 exe 要能「把定位写回原照片」（photonmap\locate.py），
+#   那个功能直接 import piexif，没有它只在日志里留一句 warning 就失败。
+#   PyInstaller 遇到缺失的 hiddenimport 只警告不报错，打包照样「成功」，
+#   于是打出来的程序少一个功能，却没有任何报错能提醒你。
+#   dev 里也留着它：测试要靠它造带 GPS 的夹具照片。
+build = ["pyinstaller>=6.22", "piexif>=1.1.3"]
 
 [project.scripts]
 photonmap = "photonmap.cli:main"

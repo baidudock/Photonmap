@@ -142,6 +142,100 @@ jobs:
           print('wheel 内容完整：' + str(len(names)) + ' 个文件')
           PY
 
+  windows-package:
+    name: Windows 安装包（PyInstaller + Inno Setup）
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          # 3.12：pillow-heif 与 Pillow 的新版本都要求 >= 3.11，
+          # 老版本会退回去装旧版 Pillow，打出来的包行为不一样。
+          python-version: "3.12"
+
+      # build_exe.ps1 硬编码 .venv\Scripts\python.exe，所以 venv 必须叫这个名字、
+      # 必须建在仓库根 —— 换路径脚本就找不到解释器。
+      - name: 建虚拟环境
+        run: |
+          python -m venv .venv
+          .venv\Scripts\python.exe -m pip install --upgrade pip
+          .venv\Scripts\python.exe -m pip install -e ".[build,video]"
+
+      # 产目录版程序（dist\PhotonMap\）。ffmpeg 由 imageio-ffmpeg 带进来。
+      - name: 构建目录版程序
+        run: .\build_exe.ps1
+
+      # 绿色版 zip：发布页上要和安装包一起给用户，
+      # release_sync.py 的 ASSET_TEMPLATES 里也列着这个文件名。
+      # 少了这一步，产物会静默缺失 —— 只有真去下载页点链接才会发现。
+      - name: 打包绿色版
+        run: .\tools\build_portable_zip.ps1 -Force
+
+      # 确认关键依赖真的进了包，而不是「打包成功」就算完：
+      #   piexif      —— 「把定位写回照片」靠它，缺了只记一条 warning 就失败
+      #   pillow_heif —— HEIC/LIVP 解码，缺了灯箱大图直接 500
+      #   ffmpeg      —— HEVC 动图转码，二进制没进去等于没这个功能
+      # PyInstaller 遇到缺失的 hiddenimport 只警告不报错，所以必须显式断言。
+      - name: 校验关键依赖已进包
+        run: .venv\Scripts\python.exe tools\verify_package.py --dist dist
+
+      # 用便携版 Inno Setup 编译安装包：不需要管理员权限、不装进系统。
+      # 官方安装器由脚本自己下载并校验 SHA-256 + Authenticode 签名。
+      - name: 构建安装包
+        run: .\tools\build_installer_portable.ps1
+
+      # 只编译成功不代表装得起来 —— 静默装到临时目录，把关键文件与
+      # 源码模板逐字节比对。模板漏进包、路径写错这类问题只有真装一次才暴露。
+      - name: 验证安装包可安装且内容完整
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP "pm_install_check"
+          $setup = (Get-ChildItem dist\PhotonMap_Setup_*.exe | Select-Object -First 1).FullName
+          if (-not $setup) { throw "没找到安装包" }
+          $p = Start-Process -FilePath $setup `
+              -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER","/DIR=`"$dest`"" `
+              -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "静默安装失败，退出码 $($p.ExitCode)" }
+          foreach ($f in @("PhotonMap.exe", "PhotonMapCli.exe", "app.ico")) {
+              if (-not (Test-Path (Join-Path $dest $f))) { throw "安装后缺少 $f" }
+          }
+          # 模板逐字节比对：装出来的要和源码一模一样。
+          # .md 一律不比对 —— packaging\photonmap.spec 里明确把 *.md 过滤掉了
+          # （开发者文档不参与运行），规则要跟 spec 一致，否则会误报"缺失"。
+          $src = "photonmap\templates"
+          $dst = Join-Path $dest "_internal\photonmap\templates"
+          $mismatch = @()
+          Get-ChildItem $src -Recurse -File | ForEach-Object {
+              $rel = $_.FullName.Substring((Resolve-Path $src).Path.Length + 1)
+              if ($_.Extension -eq ".md") { return }   # 不入包，不比对
+              $target = Join-Path $dst $rel
+              if (-not (Test-Path $target)) { $mismatch += "$rel（缺失）" }
+              elseif ((Get-FileHash $_.FullName).Hash -ne (Get-FileHash $target).Hash) {
+                  $mismatch += "$rel（内容不同）"
+              }
+          }
+          if ($mismatch.Count) { throw "安装后的模板与源码不一致：" + ($mismatch -join ", ") }
+          Write-Host "安装包验证通过：模板逐字节一致"
+
+      # 装出来的 exe 能不能跑？--version 走 CLI 入口，不碰用户数据。
+      - name: 冒烟测试安装后的程序
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP "pm_install_check"
+          & (Join-Path $dest "PhotonMapCli.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "PhotonMapCli.exe --version 退出码 $LASTEXITCODE" }
+
+      # 产物留档：下载页直接用
+      - name: 上传安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: photonmap-windows-installer
+          path: |
+            dist/PhotonMap_Setup_*.exe
+            dist/PhotonMap-*-win32-x64-portable.zip
+          if-no-files-found: error
+          retention-days: 14
+
   security:
     name: 打包安全检查
     runs-on: ubuntu-latest

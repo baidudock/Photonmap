@@ -60,8 +60,9 @@ python -m photonmap.cli locate <照片目录> --clear --all --dry-run
 python -m photonmap.launcher [照片目录]
 
 # 打包成 Windows 可执行文件（需要 PyInstaller）
-./build_exe.ps1                  # 产出 dist/PhotonMap/（onedir 目录版）
-.\packaging\build_installer.ps1  # 再打包成安装包（需 Inno Setup 6）
+./build_exe.ps1                       # 产出 dist/PhotonMap/（onedir 目录版）
+.\tools\build_portable_zip.ps1        # 再打成绿色版 zip（解压即用）
+.\tools\build_installer_portable.ps1  # 再打包成安装包（便携版 Inno Setup，不需要管理员权限）
 ```
 
 ## 使用小贴士
@@ -96,6 +97,7 @@ photonmap/templates 前端页面（壳页面 + 四套地图模板 + Leaflet vend
 tests/              pytest 测试
 packaging/          PyInstaller 打包配置
 build_exe.ps1       Windows 一键打包脚本
+tools/              打包、校验与发版辅助脚本
 ```
 
 ## 测试
