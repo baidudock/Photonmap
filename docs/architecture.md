@@ -507,3 +507,19 @@ GPSInfo）——是被导出或后期处理过的图（PNG 截图、Adobe Photos
   真跑这些用例的是装了 `[build,video]` 的 `windows-package` job（它单独
   `pip install pytest` 后跑一遍）。
 
+
+## 网络与代理（发版时的坑）
+
+- **推 GitHub 走 SSH 更稳**：`git push git@github.com:baidudock/Photonmap.git main`。
+  本地 HTTPS 代理（全局 `http.proxy`）偶尔对 `github.com` 主站返回
+  `502 CONNECT tunnel failed`，而 `api.github.com` 同时是 200 ——
+  看起来像"代理坏了"，其实是节点的分流策略波动。
+  **遇到 502 先复测一次再下结论**：同一天晚些时候复测，全部通道都正常。
+- **别为了让推送成功去改全局代理配置**：全局 `http.proxy` 影响你所有仓库，
+  而代理端口每个会话都会变（WorkBuddy 环境变量里的端口每轮不同），
+  硬编码任何端口到配置里都是错的。SSH 绕过即可，不需要动配置。
+- **Gitee 走 SSH remote**（`git@gitee.com:gastation/Photonmap.git`）直推，
+  不受上述代理波动影响。
+- **查 CI 日志用 `gh` CLI**：`gh run view <run-id> --log-failed` 能读到失败步骤
+  的完整输出；REST 的 `/actions/jobs/<id>/logs` 反而要求 admin 权限（403）。
+  本地装了 `gh` 且已认证时，这是最快的定位手段。

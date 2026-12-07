@@ -37,6 +37,11 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   再只翻转 `prerelease`，否则报 400 —— 见 `Gitee.set_prerelease()`。
   Gitee 走 `gitee` SSH remote（`git@gitee.com:gastation/Photonmap.git`）与 OpenAPI
   `attach_files`；令牌只从环境变量读，绝不写进仓库、命令行参数或日志。
+  **推 GitHub 建议走 SSH**（`git push git@github.com:baidudock/Photonmap.git main`）：
+  本地 HTTPS 代理偶尔会对 `github.com` 主站返回 502 CONNECT tunnel failed
+  （`api.github.com` 却正常），SSH 更稳。**遇到 502 先复测一次再下结论** ——
+  那通常是代理节点的临时策略波动，不是配置坏了；别去改全局 `http.proxy`
+  （会影响你所有仓库）。代理端口每个会话都会变，别硬编码任何端口。
   **推荐入口是 `tools/run_release_sync.ps1`**（用户在自己终端跑）；令牌自动发现，
   顺序：环境变量 → `tmp/.gitee_token` → **Windows 凭据管理器** → 用户级注册表
   `HKCU\Environment`。另有 `-SyncSource`（只快进 gitee 源码，不碰资产）与
