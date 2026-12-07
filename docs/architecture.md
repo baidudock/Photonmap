@@ -537,9 +537,21 @@ GPSInfo）——是被导出或后期处理过的图（PNG 截图、Adobe Photos
    探针页用 `getImageData` 统计非零 alpha 像素（实测 800×760 画布
    6016 个、maxAlpha 255），确认 canvas 真被绘制，而不只是 class 变了。
 
-   浏览器自动化的两个坑：DOM 快照通常不列 canvas 这类非交互元素；
-   按节点点击可能超时，改用坐标点击更稳；截图偶发取不到帧时，
-   把量化结果写进 `document.title` 再读取比依赖截图可靠。
+   视图变化也要验：`onZoomChange` / `onMove` → `_schedule()` → 一帧后
+   `redraw()`。实测 zoom 4→6 热力从 8448 个非零像素变 5120 个；
+   `panBy([220,120])` 后密度质心正好位移 x−220 / y−120，
+   说明是按新投影重算，不是残留图像。
+
+   浏览器自动化的几个坑：
+   - DOM 快照通常不列 canvas 这类非交互元素；按节点点击可能超时，
+     改用坐标点击更稳；截图偶发取不到帧时，把量化结果写进
+     `document.title` 再读取比依赖截图可靠。
+   - **后台标签的 `requestAnimationFrame` 会被浏览器暂停**：热力重绘
+     调度走 rAF，于是 `zoomend` / `move` 都触发了、canvas 却一直不更新，
+     极易误判成「重绘坏了」。验证时让标签保持前台，或在探针页把
+     iframe 的 rAF 换成 `setTimeout(cb, 16)`；`setZoom` / `panBy`
+     一律加 `{animate:false}`，否则 iframe 里的默认动画可能卡住、
+     连 `zoomend` 都不触发。
 
 
 ## 网络与代理（发版时的坑）
