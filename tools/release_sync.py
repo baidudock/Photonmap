@@ -553,6 +553,33 @@ class Gitee:
         result = self._request("GET", self._path(f"/releases/{release_id}/attach_files"))
         return result if isinstance(result, list) else []
 
+    def update_target(
+        self,
+        release_id: int,
+        tag: str,
+        name: str,
+        body: str,
+        commit: str,
+    ) -> dict:
+        """把 Release 的目标提交改到指定 commit。
+
+        tag 被移动过（比如发版后又补了一个修复、重新打了包）时，
+        Gitee 上 Release 的 ``target_commitish`` 还指着旧提交 ——
+        资产是新的、指向却是旧的，看着像发错了版本。
+        Gitee 的 PATCH 是整体更新，字段都得带上。
+        """
+        return self._request(
+            "PATCH",
+            self._path(f"/releases/{release_id}"),
+            form={
+                "tag_name": tag,
+                "name": name,
+                "body": body,
+                "target_commitish": commit,
+                "prerelease": "false",
+            },
+        )
+
     def delete_attachment(self, release_id: int, attachment_id: int) -> None:
         self._request(
             "DELETE",
@@ -685,6 +712,26 @@ def sync_gitee(
     else:
         release_id = current["id"]
         runner.skip(f"Gitee Release {tag} 已存在（id {release_id}）")
+        # tag 被移动过时（补了修复重新发版），Gitee 的 target_commitish
+        # 还指着旧提交 —— 资产是新的、指向却是旧的，看着像发错了版本。
+        current_target = (current.get("target_commitish") or "").strip()
+        if current_target and commit and not current_target.startswith(commit):
+            if runner.dry_run:
+                runner.plan(
+                    f"更新 Gitee Release {tag} 的目标提交：{current_target[:12]} → {commit[:12]}"
+                )
+            else:
+                api.update_target(
+                    release_id,
+                    tag=tag,
+                    name=current.get("name") or f"PhotonMap {tag}",
+                    body=current.get("body") or notes,
+                    commit=commit,
+                )
+                runner.ok(
+                    f"Gitee Release {tag} 的目标提交已更新："
+                    f"{current_target[:12]} → {commit[:12]}"
+                )
         if current.get("prerelease"):
             if cfg.fix_gitee_prerelease:
                 api.set_prerelease(

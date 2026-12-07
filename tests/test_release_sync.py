@@ -314,6 +314,80 @@ def test_sync_gitee_only_reminds_without_flag(tmp_path, monkeypatch, capsys):
     assert "[提醒]" in capsys.readouterr().out
 
 
+def test_sync_gitee_updates_target_commit_when_tag_moved(tmp_path, monkeypatch, capsys):
+    """tag 被移动过（补了修复重新发版）时，要把 Release 的指向一起更新。
+
+    不更新的后果：附件是新的、target_commitish 还指着旧提交，
+    看着像发错了版本。
+    """
+    assets = make_assets(tmp_path)
+    state = {"updated": []}
+
+    class FakeApi:
+        def releases(self):
+            return [{
+                "id": 7, "tag_name": "v9.9.9", "name": "PhotonMap v9.9.9",
+                "body": "说明", "target_commitish": "oldcommit123",
+                "prerelease": False,
+            }]
+
+        def update_target(self, release_id, *, tag, name, body, commit):
+            state["updated"].append((release_id, tag, name, body, commit))
+
+        def attachments(self, release_id):
+            return [
+                {"id": i + 10, "name": p.name, "size": p.stat().st_size}
+                for i, p in enumerate(assets)
+            ]
+
+        def upload_asset(self, release_id, path):
+            return {"id": 1, "name": path.name, "size": path.stat().st_size}
+
+    monkeypatch.setattr(rs, "Gitee", lambda *args, **kwargs: FakeApi())
+    rs.sync_gitee(
+        rs.Runner(False, FAKE_TOKEN), make_cfg(),
+        "9.9.9", assets, "说明", "newcommit456",
+    )
+    assert len(state["updated"]) == 1
+    assert state["updated"][0][0] == 7
+    assert state["updated"][0][1] == "v9.9.9"
+    assert state["updated"][0][4] == "newcommit456"
+    assert "目标提交已更新" in capsys.readouterr().out
+
+
+def test_sync_gitee_keeps_target_when_commit_unchanged(tmp_path, monkeypatch):
+    """指向本来就对时不要多发一次 PATCH。"""
+    assets = make_assets(tmp_path)
+    state = {"updated": []}
+
+    class FakeApi:
+        def releases(self):
+            return [{
+                "id": 7, "tag_name": "v9.9.9", "name": "PhotonMap v9.9.9",
+                "body": "说明", "target_commitish": "abc123def456",
+                "prerelease": False,
+            }]
+
+        def update_target(self, *args, **kwargs):
+            state["updated"].append(kwargs)
+
+        def attachments(self, release_id):
+            return [
+                {"id": i + 10, "name": p.name, "size": p.stat().st_size}
+                for i, p in enumerate(assets)
+            ]
+
+        def upload_asset(self, release_id, path):
+            return {"id": 1, "name": path.name, "size": path.stat().st_size}
+
+    monkeypatch.setattr(rs, "Gitee", lambda *args, **kwargs: FakeApi())
+    rs.sync_gitee(
+        rs.Runner(False, FAKE_TOKEN), make_cfg(),
+        "9.9.9", assets, "说明", "abc123def456",
+    )
+    assert state["updated"] == []
+
+
 def test_upload_asset_builds_multipart(tmp_path, monkeypatch):
     captured = {}
     asset = tmp_path / "PhotonMap-9.9.9-win32-x64-portable.zip"
