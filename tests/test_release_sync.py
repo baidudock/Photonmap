@@ -762,3 +762,237 @@ def test_dry_run_does_not_touch_credential_manager(monkeypatch):
 
     monkeypatch.setattr(rs, "subprocess", FakeSubprocess)
     assert rs.main(["--version", "9.9.9", "--dry-run"]) == 0
+
+
+# --------------------------------------------------------------------------
+# --delete-gitee-asset：清理误传附件
+# --------------------------------------------------------------------------
+
+class FakeDeleteApi:
+    """替身：给删附件用的假 Gitee API，记录所有 DELETE 调用。"""
+
+    def __init__(self, release_id=1412482, attachments=None, gone_after_delete=True):
+        self.release_id = release_id
+        self._attachments = list(attachments or [])
+        self._gone = gone_after_delete
+        self.deleted: list[int] = []
+        self.queries: list[str] = []
+
+    def release_by_tag(self, tag):
+        self.queries.append(tag)
+        return {"id": self.release_id, "tag_name": tag}
+
+    def attachments(self, _release_id):
+        return list(self._attachments)
+
+    def delete_attachment(self, _release_id, attachment_id):
+        self.deleted.append(attachment_id)
+        if self._gone:
+            self._attachments = [
+                a for a in self._attachments if a["id"] != attachment_id
+            ]
+
+
+def _patch_delete_api(monkeypatch, fake):
+    monkeypatch.setattr(rs, "Gitee", lambda *_a, **_k: fake)
+
+
+def test_删附件_默认只预览不发DELETE(monkeypatch, capsys):
+    fake = FakeDeleteApi(attachments=[{"id": 3998739, "name": "误传.kml", "size": 4178}])
+    _patch_delete_api(monkeypatch, fake)
+
+    rc = rs.delete_gitee_asset("0.2.1", "误传.kml", "owner/repo", FAKE_TOKEN, confirm=False)
+
+    assert rc == 0
+    assert fake.deleted == []
+    out = capsys.readouterr().out
+    assert "仅预览" in out and "3998739" in out
+
+
+def test_删附件_确认后发DELETE并复查(monkeypatch, capsys):
+    fake = FakeDeleteApi(attachments=[{"id": 3998739, "name": "误传.kml", "size": 4178}])
+    _patch_delete_api(monkeypatch, fake)
+
+    rc = rs.delete_gitee_asset("0.2.1", "误传.kml", "owner/repo", FAKE_TOKEN, confirm=True)
+
+    assert rc == 0
+    assert fake.deleted == [3998739]
+    assert "复查通过" in capsys.readouterr().out
+
+
+def test_删附件_拒绝删除正式发布资产(monkeypatch, capsys):
+    """护栏：不能把 Setup.exe / portable.zip 误当成清理对象删掉。"""
+    fake = FakeDeleteApi()
+    _patch_delete_api(monkeypatch, fake)
+
+    official = "PhotonMap_Setup_0.2.1.exe"
+    rc = rs.delete_gitee_asset("0.2.1", official, "owner/repo", FAKE_TOKEN, confirm=True)
+
+    assert rc == 1
+    assert fake.deleted == []
+    assert "拒绝删除" in capsys.readouterr().err
+
+
+def test_删附件_同名多个时拒绝避免误删(monkeypatch, capsys):
+    fake = FakeDeleteApi(attachments=[
+        {"id": 1, "name": "误传.kml", "size": 4178},
+        {"id": 2, "name": "误传.kml", "size": 4178},
+    ])
+    _patch_delete_api(monkeypatch, fake)
+
+    rc = rs.delete_gitee_asset("0.2.1", "误传.kml", "owner/repo", FAKE_TOKEN, confirm=True)
+
+    assert rc == 1
+    assert fake.deleted == []
+    assert "同名" in capsys.readouterr().err
+
+
+def test_删附件_按tag直接查不走分页列表(monkeypatch):
+    """releases() 只返回第一页，老版本查不到 —— 必须用 tags 接口。"""
+    assert hasattr(rs.Gitee, "release_by_tag")
+    fake = FakeDeleteApi(attachments=[{"id": 7, "name": "误传.kml", "size": 1}])
+    _patch_delete_api(monkeypatch, fake)
+
+    rs.delete_gitee_asset("0.2.1", "误传.kml", "owner/repo", FAKE_TOKEN, confirm=False)
+
+    assert fake.queries == ["v0.2.1"]
+
+
+def test_删附件_删除后仍能查到则报错(monkeypatch):
+    fake = FakeDeleteApi(
+        attachments=[{"id": 7, "name": "误传.kml", "size": 1}],
+        gone_after_delete=False,
+    )
+    _patch_delete_api(monkeypatch, fake)
+
+    rc = rs.delete_gitee_asset("0.2.1", "误传.kml", "owner/repo", FAKE_TOKEN, confirm=True)
+
+    assert rc == 1
+    assert fake.deleted == [7]
+
+
+def test_删附件_缺令牌直接失败(monkeypatch, capsys):
+    fake = FakeDeleteApi()
+    _patch_delete_api(monkeypatch, fake)
+
+    rc = rs.delete_gitee_asset("0.2.1", "误传.kml", "owner/repo", "", confirm=True)
+
+    assert rc == 1
+    assert fake.deleted == []
+
+
+# --------------------------------------------------------------------------
+# --delete-gitee-asset：清理误传附件
+# --------------------------------------------------------------------------
+
+class FakeDeleteApi:
+    """替身：给删附件用的假 Gitee API，记录所有 DELETE 调用。"""
+
+    def __init__(self, release_id=1412482, attachments=None, gone_after_delete=True):
+        self.release_id = release_id
+        self._attachments = list(attachments or [])
+        self._gone = gone_after_delete
+        self.deleted: list[int] = []
+        self.queries: list[str] = []
+
+    def release_by_tag(self, tag):
+        self.queries.append(tag)
+        return {"id": self.release_id, "tag_name": tag}
+
+    def attachments(self, _release_id):
+        return list(self._attachments)
+
+    def delete_attachment(self, _release_id, attachment_id):
+        self.deleted.append(attachment_id)
+        if self._gone:
+            self._attachments = [
+                a for a in self._attachments if a["id"] != attachment_id
+            ]
+
+
+def _patch_delete_api(monkeypatch, fake):
+    monkeypatch.setattr(rs, "Gitee", lambda *_a, **_k: fake)
+
+
+def test_删附件_默认只预览不发DELETE(monkeypatch, capsys):
+    fake = FakeDeleteApi(attachments=[{"id": 3998739, "name": "误传.kml", "size": 4178}])
+    _patch_delete_api(monkeypatch, fake)
+
+    rc = rs.delete_gitee_asset("0.2.1", "误传.kml", "owner/repo", FAKE_TOKEN, confirm=False)
+
+    assert rc == 0
+    assert fake.deleted == []
+    out = capsys.readouterr().out
+    assert "仅预览" in out and "3998739" in out
+
+
+def test_删附件_确认后发DELETE并复查(monkeypatch, capsys):
+    fake = FakeDeleteApi(attachments=[{"id": 3998739, "name": "误传.kml", "size": 4178}])
+    _patch_delete_api(monkeypatch, fake)
+
+    rc = rs.delete_gitee_asset("0.2.1", "误传.kml", "owner/repo", FAKE_TOKEN, confirm=True)
+
+    assert rc == 0
+    assert fake.deleted == [3998739]
+    assert "复查通过" in capsys.readouterr().out
+
+
+def test_删附件_拒绝删除正式发布资产(monkeypatch, capsys):
+    """护栏：不能把 Setup.exe / portable.zip 误当成清理对象删掉。"""
+    fake = FakeDeleteApi()
+    _patch_delete_api(monkeypatch, fake)
+
+    official = "PhotonMap_Setup_0.2.1.exe"
+    rc = rs.delete_gitee_asset("0.2.1", official, "owner/repo", FAKE_TOKEN, confirm=True)
+
+    assert rc == 1
+    assert fake.deleted == []
+    assert "拒绝删除" in capsys.readouterr().err
+
+
+def test_删附件_同名多个时拒绝避免误删(monkeypatch, capsys):
+    fake = FakeDeleteApi(attachments=[
+        {"id": 1, "name": "误传.kml", "size": 4178},
+        {"id": 2, "name": "误传.kml", "size": 4178},
+    ])
+    _patch_delete_api(monkeypatch, fake)
+
+    rc = rs.delete_gitee_asset("0.2.1", "误传.kml", "owner/repo", FAKE_TOKEN, confirm=True)
+
+    assert rc == 1
+    assert fake.deleted == []
+    assert "同名" in capsys.readouterr().err
+
+
+def test_删附件_按tag直接查不走分页列表(monkeypatch):
+    """releases() 只返回第一页，老版本查不到 —— 必须用 tags 接口。"""
+    assert hasattr(rs.Gitee, "release_by_tag")
+    fake = FakeDeleteApi(attachments=[{"id": 7, "name": "误传.kml", "size": 1}])
+    _patch_delete_api(monkeypatch, fake)
+
+    rs.delete_gitee_asset("0.2.1", "误传.kml", "owner/repo", FAKE_TOKEN, confirm=False)
+
+    assert fake.queries == ["v0.2.1"]
+
+
+def test_删附件_删除后仍能查到则报错(monkeypatch):
+    fake = FakeDeleteApi(
+        attachments=[{"id": 7, "name": "误传.kml", "size": 1}],
+        gone_after_delete=False,
+    )
+    _patch_delete_api(monkeypatch, fake)
+
+    rc = rs.delete_gitee_asset("0.2.1", "误传.kml", "owner/repo", FAKE_TOKEN, confirm=True)
+
+    assert rc == 1
+    assert fake.deleted == [7]
+
+
+def test_删附件_缺令牌直接失败(monkeypatch, capsys):
+    fake = FakeDeleteApi()
+    _patch_delete_api(monkeypatch, fake)
+
+    rc = rs.delete_gitee_asset("0.2.1", "误传.kml", "owner/repo", "", confirm=True)
+
+    assert rc == 1
+    assert fake.deleted == []

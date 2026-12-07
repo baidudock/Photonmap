@@ -499,6 +499,15 @@ class Gitee:
         result = self._request("GET", self._path("/releases"))
         return result if isinstance(result, list) else []
 
+    def release_by_tag(self, tag: str) -> dict | None:
+        """按 tag 精确查一个 Release。
+
+        不能用 releases() 再过滤：那个接口**只返回第一页**，版本一多，
+        老 Release 就查不到 —— 清理历史误传附件时正好会踩到。
+        """
+        result = self._request("GET", self._path(f"/releases/tags/{urllib.parse.quote(tag, safe='')}"))
+        return result if isinstance(result, dict) else None
+
     def create_release(self, tag: str, title: str, body: str, commit: str):
         return self._request(
             "POST", self._path("/releases"),
@@ -783,7 +792,85 @@ def build_parser() -> argparse.ArgumentParser:
         "--store-token", action="store_true",
         help="把环境变量 PM_TOKEN_TO_STORE 里的令牌写进 Windows 凭据管理器",
     )
+    parser.add_argument(
+        "--delete-gitee-asset", metavar="NAME",
+        help="删除 Gitee 上某个 Release 的指定附件（按精确文件名匹配）。"
+             "必须同时给 --version；默认只预览，加 --confirm-delete 才真删",
+    )
+    parser.add_argument(
+        "--confirm-delete", action="store_true",
+        help="与 --delete-gitee-asset 配合：确认执行删除（不加则只预览）",
+    )
     return parser
+
+
+def delete_gitee_asset(
+    version: str, name: str, repo_gitee: str, token: str, confirm: bool
+) -> int:
+    """删 Gitee 某个 Release 里的一个附件。
+
+    为什么要单独做一个入口：手工误传的文件（比如测试用的 .kml）不在
+    ASSET_TEMPLATES 里，正常发版流程永远不会碰它，只能靠专门清理。
+
+    安全约束：
+      - 按 tag + **精确文件名**匹配，不做模糊匹配、不批量删；
+      - 绝不删 ASSET_TEMPLATES 里的正式资产（防误操作把发布包删了）；
+      - 默认只预览（列出 release id / 附件 id / 大小），必须显式
+        --confirm-delete 才发 DELETE 请求。
+    """
+    tag = f"v{version}"
+    official = {t.format(version=version) for t in ASSET_TEMPLATES}
+    if name in official:
+        print(f"拒绝删除：{name} 是正式发布资产，本入口只用于清理误传附件。", file=sys.stderr)
+        return 1
+    if not token:
+        print("未找到 Gitee 令牌（用 --show-token-source 排查来源）。", file=sys.stderr)
+        return 1
+
+    # 这里不能用 dry_run Runner：预览也要真去 Gitee 读 Release 和附件列表，
+    # 否则查不到东西。dry_run 会拦掉所有请求（包括 GET），那是发版流程的语义，
+    # 不是「只读预览」的语义。是否发 DELETE 完全由 confirm 控制。
+    runner = Runner(dry_run=False, token=token)
+    api = Gitee(token, repo_gitee, runner)
+
+    # 按 tag 直接查，不能用 releases() 再过滤 —— 那个接口只给第一页，
+    # 老版本（正是要清理的目标）会查不到。
+    current = api.release_by_tag(tag)
+    if not current or not current.get("id"):
+        print(f"Gitee 上没有 Release {tag}，无可删除的附件。", file=sys.stderr)
+        return 1
+    release_id = current["id"]
+
+    matches = [a for a in api.attachments(release_id) if a.get("name") == name]
+    if not matches:
+        print(f"Release {tag}（id {release_id}）下没有名为 {name} 的附件，无需删除。")
+        return 0
+    if len(matches) > 1:
+        print(f"发现 {len(matches)} 个同名附件，为避免误删请人工处理：", file=sys.stderr)
+        for a in matches:
+            print(f"  id={a['id']} size={a.get('size')}", file=sys.stderr)
+        return 1
+
+    target = matches[0]
+    print(f"待删除附件：Release {tag}（id {release_id}）")
+    print(f"  name = {target['name']}")
+    print(f"  id   = {target['id']}")
+    print(f"  size = {target.get('size')} B")
+
+    if not confirm:
+        print("仅预览，未做任何改动。确认无误后加 --confirm-delete 执行删除。")
+        return 0
+
+    api.delete_attachment(release_id, target["id"])
+    print(f"已删除附件 {name}（id {target['id']}）。")
+
+    # 复查：删完还在就说明 API 没生效，别假装成功
+    left = [a for a in api.attachments(release_id) if a.get("name") == name]
+    if left:
+        print("删除后仍能查到同名附件，删除可能未生效，请人工核查。", file=sys.stderr)
+        return 1
+    print("复查通过：该附件已不在列表中。")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -811,6 +898,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {label}")
         print("用 tools/setup_gitee_token.ps1 存一次，之后所有进程都能自动取到。")
         return 1
+
+    # 清理误传附件是独立动作：不影响正常发版流程，也不跑 preflight。
+    # 默认只预览，--confirm-delete 才发 DELETE。
+    if args.delete_gitee_asset:
+        if not args.version:
+            print("删附件必须显式给 --version，避免删错 Release。", file=sys.stderr)
+            return 1
+        token, _ = discover_token()
+        return delete_gitee_asset(
+            version=args.version,
+            name=args.delete_gitee_asset,
+            repo_gitee=args.repo_gitee,
+            token=token,
+            confirm=args.confirm_delete,
+        )
 
     # dry-run 必须完全离线：不碰凭据管理器、不发任何网络请求。
     # 令牌在 dry-run 里没用（只打印计划），所以这里只读环境变量 ——
