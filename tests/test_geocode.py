@@ -128,6 +128,37 @@ def test_sort_by_distance_keeps_order_without_near():
     assert geocode._sort_by_distance(results, None) == results
 
 
+def test_exact_name_match_wins_over_closer_one():
+    """搜「天安门」要的是天安门，不是离得更近的地铁站「天安门东」。"""
+    results = [
+        {"label": "天安门东", "lat": 39.9063, "lon": 116.3949},
+        {"label": "天安门", "lat": 39.9073, "lon": 116.3912},
+        {"label": "天安门广场", "lat": 39.9027, "lon": 116.3914},
+    ]
+    ordered = geocode._sort_by_relevance(results, "天安门", (39.9087, 116.3975))
+    assert ordered[0]["label"] == "天安门"
+
+
+def test_exact_match_first_then_by_distance():
+    """完全匹配的有多个时，之间再按距离排。"""
+    results = [
+        # 离杭州更远的那条（纬度更高）
+        {"label": "断桥", "lat": 30.2705, "lon": 120.1465},
+        {"label": "断桥", "lat": 30.2609, "lon": 120.1470},
+    ]
+    ordered = geocode._sort_by_relevance(results, "断桥", (30.2465, 120.1477))
+    assert ordered[0]["lon"] == 120.1470
+
+
+def test_relevance_sort_without_near_keeps_exact_first():
+    results = [
+        {"label": "西湖东", "lat": 30.3, "lon": 120.2},
+        {"label": "西湖", "lat": 30.1, "lon": 120.1},
+    ]
+    ordered = geocode._sort_by_relevance(results, "西湖", None)
+    assert ordered[0]["label"] == "西湖"
+
+
 def test_merge_results_dedupes_same_point():
     merged = geocode._merge_results([
         {"label": "断桥", "lat": 30.2609009, "lon": 120.1470304, "source": "nominatim"},

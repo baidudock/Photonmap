@@ -159,6 +159,31 @@ def _sort_by_distance(
     return sorted(results, key=distance)
 
 
+def _sort_by_relevance(
+    results: list[dict], query: str, near: tuple[float, float] | None
+) -> list[dict]:
+    """排序：名称完全匹配的优先，其次按离视野中心的远近。
+
+    只按距离排会有问题：搜「天安门」，离得最近的可能是三条「天安门东」
+    （地铁站），完全匹配的「天安门」反而被挤到后面 —— 但用户搜
+    「天安门」要的多半是「天安门」本身，不是地铁站。
+
+    排序键是 (名称完全匹配, 距离)：完全匹配的先，同为完全匹配的再按距离。
+    """
+    query = (query or "").strip()
+    if not results:
+        return results
+
+    def exact(item: dict) -> int:
+        label = str(item.get("label") or "").strip()
+        return 0 if label == query else 1
+
+    ordered = _sort_by_distance(results, near)
+    # 稳定排序：距离相同时保持原顺序
+    return sorted(ordered, key=exact)
+
+
+
 class Geocoder:
     """地名 → WGS-84 坐标。线程安全。"""
 
@@ -207,7 +232,7 @@ class Geocoder:
                 log.info("地理编码源 %s 失败: %s", name, exc)
                 continue
             if results:
-                results = _sort_by_distance(results, near)
+                results = _sort_by_relevance(results, query, near)
                 self._cache_put(cache_key, results)
                 return results
         return []
@@ -265,7 +290,7 @@ class Geocoder:
             return []
 
         merged = _merge_results(results)
-        merged = _sort_by_distance(merged, near)[:limit]
+        merged = _sort_by_relevance(merged, query, near)[:limit]
         self._cache_put(cache_key, merged)
         return merged
 
