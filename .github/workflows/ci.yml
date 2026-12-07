@@ -244,8 +244,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "PhotonMapCli.exe --version 退出码 $LASTEXITCODE" }
 
       # 产物留档：下载页直接用
+      # v6 起跑 Node 24（v4 仍指向 Node 20，runner 会告警）。
+      # v6 只改了运行时，name/path/if-no-files-found/retention-days 都照旧；
+      # v7 新增的 archive:false 直传我们没启用，不受多文件限制影响。
       - name: 上传安装包
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: photonmap-windows-installer
           path: |
