@@ -52,7 +52,7 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   - 凭据条目用专属 host `gitee-token.photonmap.local`，**不用 `gitee.com`**：
     那个 host 下有用户自己的账号密码条目，共用会互相覆盖。
 - Test: `.venv/Scripts/python.exe -m pytest -q`
-- JS 测试: `node --test tests/js/*.test.mjs`（10 个脚本；端到端用 `node tools/run_e2e.mjs`）
+- JS 测试: `node --test tests/js/*.test.mjs`（11 个脚本；端到端用 `node tools/run_e2e.mjs`，同为 11 个）
   - 端到端脚本放在 `tools/e2e_*.mjs`，`run_e2e.mjs` **按目录自动发现**，
     新增脚本不用改 CI 配置（`frontend` job 跑的就是它）。
   - 写 e2e 时注意两条：地图在 iframe 里，取 iframe 内的元素/像素要用

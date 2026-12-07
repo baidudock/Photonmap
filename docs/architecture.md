@@ -492,4 +492,18 @@ GPSInfo）——是被导出或后期处理过的图（PNG 截图、Adobe Photos
     `pillow_heif` / `jinja2` / `imageio_ffmpeg` 都在，另外查 `_internal` 里
     有没有 ffmpeg 二进制。
   - CI 的 `windows-package` job 把这条校验当硬门槛。
+- **CI 的 Windows runner 默认编码是 cp1252，中文输出会炸**：
+  `print("模块齐备：…")` 在 CI 上抛 `UnicodeEncodeError`，而本地中文 Windows
+  是 UTF-8，**永远复现不出来**；subprocess 读中文输出还会
+  `UnicodeDecodeError`。`PYTHONUTF8=1` 不够（`PYTHONIOENCODING` 优先级更高），
+  必须显式设 `PYTHONIOENCODING=utf-8`（CI 顶层 `env` 已加）。
+  光靠环境变量也不够稳 —— `tools/verify_package.py` 导入时就调
+  `sys.stdout.reconfigure(encoding="utf-8", errors="replace")` 自己兜住，
+  换到任何编码环境都能跑。
+- **跨 job 的测试要标清依赖**：`tests/test_verify_package.py` 里读 exe 归档的
+  用例需要 PyInstaller，而 `test` job 只装 `[dev]`，跑不了。
+  用 `needs_pyinstaller` 标记**逐个**跳过，别用整文件的 `pytestmark` ——
+  否则清单检查、编码回归这些纯逻辑用例会被连带跳过，等于没测。
+  真跑这些用例的是装了 `[build,video]` 的 `windows-package` job（它单独
+  `pip install pytest` 后跑一遍）。
 

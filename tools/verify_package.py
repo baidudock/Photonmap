@@ -25,6 +25,27 @@ import argparse
 import sys
 from pathlib import Path
 
+
+def _ensure_utf8_stdio() -> None:
+    """强制 stdout/stderr 用 UTF-8，别让 CI 的 cp1252 把中文输出打死。
+
+    GitHub Actions 的 Windows runner 默认 locale 是 cp1252，
+    `print("模块齐备：…")` 会直接抛 UnicodeEncodeError —— 脚本逻辑明明是对的，
+    却因为一行提示信息整个挂掉。本地（中文 Windows / UTF-8）永远复现不出来，
+    所以不能靠"换个环境就好了"，得在脚本里自己兜住。
+
+    reconfigure 从 Python 3.7 起可用；万一拿不到（被重定向成不支持的对象），
+    就退回 errors="replace"，至少不会抛异常。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
+
+
+_ensure_utf8_stdio()
+
 # 必须在包里的模块。缺一个都是功能缺失，不是"锦上添花"：
 #   piexif      —— 把定位写回照片（locate.py）
 #   PIL         —— 所有图片处理的基础

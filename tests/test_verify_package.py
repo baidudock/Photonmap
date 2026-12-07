@@ -5,6 +5,11 @@
 它本身也得有测试 —— 否则「校验脚本失效」和「包真的坏了」一样不会有人发现。
 
 全部离线：不联网、不碰真实 dist/，用临时目录造假产物。
+
+注意：读 exe 归档要用到 PyInstaller 的 archive reader，
+而 pytest 那个 job 只装 `.[dev]`（没有 PyInstaller）——
+所以这里在缺 PyInstaller 时**整份跳过**，而不是让 job 变红。
+装 PyInstaller 的那个 job（windows-package）反而会真正跑这些用例。
 """
 from __future__ import annotations
 
@@ -23,6 +28,16 @@ spec = importlib.util.spec_from_file_location("verify_package", SCRIPT)
 vp = importlib.util.module_from_spec(spec)
 sys.modules["verify_package"] = vp
 spec.loader.exec_module(vp)
+
+# 没有 PyInstaller 就没法读 exe 归档 —— 需要读归档的用例跳过。
+# pytest job 装的是 [dev]，里面没有 PyInstaller；装了 [build,video] 的
+# windows-package job 会真正跑这些用例。
+# 注意：只给「确实要读归档」的用例打标记，纯逻辑用例（清单、编码）照常跑，
+# 否则它们会被连带跳过，等于没测。
+needs_pyinstaller = pytest.mark.skipif(
+    importlib.util.find_spec("PyInstaller") is None,
+    reason="没装 PyInstaller，读不了 exe 归档（pytest job 只装 [dev]）",
+)
 
 # PyInstaller 的 CArchive 格式（见 PyInstaller/archive/readers.py）：
 #   cookie: magic[8] + pkg_length + toc_offset + toc_length + pyvers + pylibname[64]
@@ -89,6 +104,7 @@ def test_缺产物时报错退出码为1(tmp_path):
     assert vp.main(["--dist", str(dist)]) == 1
 
 
+@needs_pyinstaller
 def test_模块与二进制齐全时通过(tmp_path):
     dist = _make_dist(
         tmp_path,
@@ -98,6 +114,7 @@ def test_模块与二进制齐全时通过(tmp_path):
     assert vp.main(["--dist", str(dist)]) == 0
 
 
+@needs_pyinstaller
 def test_缺模块时报错并指出缺哪个(tmp_path, capsys):
     modules = [m for m in vp.REQUIRED_MODULES if m != "piexif"]
     dist = _make_dist(tmp_path, modules=modules, binaries=["ffmpeg-x.exe"])
@@ -106,6 +123,7 @@ def test_缺模块时报错并指出缺哪个(tmp_path, capsys):
     assert "piexif" in err
 
 
+@needs_pyinstaller
 def test_缺ffmpeg二进制时报错(tmp_path, capsys):
     dist = _make_dist(tmp_path, modules=list(vp.REQUIRED_MODULES), binaries=[])
     assert vp.main(["--dist", str(dist)]) == 1
@@ -113,6 +131,7 @@ def test_缺ffmpeg二进制时报错(tmp_path, capsys):
     assert "ffmpeg" in err
 
 
+@needs_pyinstaller
 def test_不是合法归档时给出一句人话而不是traceback(tmp_path, capsys):
     """打包中断会留下半个 exe。这里不能抛 PyInstaller 的 traceback，
     CI 日志里得能一眼看懂。"""
@@ -138,6 +157,30 @@ def test_必检模块清单包含piexif():
 def test_必检模块清单包含pillow_heif():
     """缺 pillow_heif 时 HEIC/LIVP 解不了，灯箱大图直接 500。"""
     assert "pillow_heif" in vp.REQUIRED_MODULES
+
+
+def test_脚本强制UTF8输出_不受CI的cp1252影响():
+    """GitHub Actions Windows runner 默认 cp1252，`print("模块齐备：…")`
+    会抛 UnicodeEncodeError —— 逻辑明明对，却因一行提示整个挂掉。
+    脚本导入时就得把 stdout/stderr 钉成 UTF-8，不能靠 CI 环境变量兜。
+    """
+    assert callable(vp._ensure_utf8_stdio)
+
+    # 直接在当前进程里验证：把 stdout 临时换成 cp1252 再调一次
+    import io
+    import contextlib
+
+    original = sys.stdout
+    try:
+        sys.stdout = io.TextIOWrapper(
+            io.BytesIO(), encoding="cp1252", errors="strict"
+        )
+        vp._ensure_utf8_stdio()
+        # 不抛异常就说明 reconfigure 生效了
+        sys.stdout.write("模块齐备：中文测试\n")
+        sys.stdout.flush()
+    finally:
+        sys.stdout = original
 
 
 if __name__ == "__main__":

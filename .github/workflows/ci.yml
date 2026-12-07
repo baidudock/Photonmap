@@ -8,6 +8,15 @@ on:
   # 手动触发：本地改完想跑一遍完整检查时用
   workflow_dispatch:
 
+# Windows runner 的默认 locale 是 cp1252，Python 的 stdout/stderr 会跟着用
+# cp1252：脚本 print 中文直接 UnicodeEncodeError，subprocess 读中文输出
+# 又会 UnicodeDecodeError。本地中文 Windows 是 UTF-8，永远复现不出来。
+# 统一钉成 UTF-8 —— 注意 PYTHONUTF8=1 不够（PYTHONIOENCODING 优先级更高，
+# 且 runner 上未必没设），必须显式给 PYTHONIOENCODING。
+env:
+  PYTHONIOENCODING: utf-8
+  PYTHONUTF8: "1"
+
 # 同一个 PR 上的后续提交取消上一轮，避免堆积
 concurrency:
   group: ci-${{ github.ref }}
@@ -162,6 +171,15 @@ jobs:
           python -m venv .venv
           .venv\Scripts\python.exe -m pip install --upgrade pip
           .venv\Scripts\python.exe -m pip install -e ".[build,video]"
+
+      # 校验脚本的单元测试要读 exe 归档，得有 PyInstaller 才行。
+      # pytest 那个 job 只装 [dev]，跑不了这些用例（会跳过），
+      # 所以在这里补跑一遍 —— 否则它只是一份永远不会被执行的测试。
+      # pytest 本身不在 build extras 里（那是打包用的，不是测试用的），单独装。
+      - name: 校验脚本的单测
+        run: |
+          .venv\Scripts\python.exe -m pip install --quiet "pytest>=8.0"
+          .venv\Scripts\python.exe -m pytest tests\test_verify_package.py -q
 
       # 产目录版程序（dist\PhotonMap\）。ffmpeg 由 imageio-ffmpeg 带进来。
       - name: 构建目录版程序
