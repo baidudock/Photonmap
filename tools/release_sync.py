@@ -715,23 +715,50 @@ def sync_gitee(
         # tag 被移动过时（补了修复重新发版），Gitee 的 target_commitish
         # 还指着旧提交 —— 资产是新的、指向却是旧的，看着像发错了版本。
         current_target = (current.get("target_commitish") or "").strip()
-        if current_target and commit and not current_target.startswith(commit):
+        target_stale = bool(
+            current_target and commit and not current_target.startswith(commit)
+        )
+        # 说明也要跟着最新的一份走：补了修复重新发版时，
+        # 说明里可能多写了几条「修了什么」。
+        # 远端说明为空时不当作「旧了」—— 那更可能是接口没返回这个字段，
+        # 不该为此多发一次 PATCH。
+        existing_body = (current.get("body") or "").strip()
+        body_stale = bool(existing_body) and existing_body != notes
+        if target_stale:
             if runner.dry_run:
                 runner.plan(
-                    f"更新 Gitee Release {tag} 的目标提交：{current_target[:12]} → {commit[:12]}"
+                    f"更新 Gitee Release {tag} 的目标提交："
+                    f"{current_target[:12]} → {commit[:12]}"
                 )
+                if body_stale:
+                    runner.plan(f"更新 Gitee Release {tag} 的说明")
             else:
                 api.update_target(
                     release_id,
                     tag=tag,
                     name=current.get("name") or f"PhotonMap {tag}",
-                    body=current.get("body") or notes,
+                    body=notes,
                     commit=commit,
                 )
                 runner.ok(
                     f"Gitee Release {tag} 的目标提交已更新："
                     f"{current_target[:12]} → {commit[:12]}"
                 )
+                if body_stale:
+                    runner.ok(f"Gitee Release {tag} 的说明已更新")
+        elif body_stale:
+            # 指向没变、只是说明旧了：也 PATCH 一次（Gitee 的 PATCH 是整体更新）
+            if runner.dry_run:
+                runner.plan(f"更新 Gitee Release {tag} 的说明")
+            else:
+                api.update_target(
+                    release_id,
+                    tag=tag,
+                    name=current.get("name") or f"PhotonMap {tag}",
+                    body=notes,
+                    commit=current_target or commit,
+                )
+                runner.ok(f"Gitee Release {tag} 的说明已更新")
         if current.get("prerelease"):
             if cfg.fix_gitee_prerelease:
                 api.set_prerelease(

@@ -255,11 +255,16 @@ def test_sync_gitee_fixes_prerelease_when_flag_set(tmp_path, monkeypatch, capsys
         def releases(self):
             return [{
                 "id": 7, "tag_name": "v9.9.9", "name": "PhotonMap v9.9.9",
-                "body": "旧说明", "target_commitish": "abc123", "prerelease": True,
+                # 说明与传入的一致：这个用例只关心预发布标记的修正，
+                # 说明不一致会额外触发一次 update_target。
+                "body": "说明", "target_commitish": "abc123", "prerelease": True,
             }]
 
         def set_prerelease(self, release_id, *, tag, name, body, commit, prerelease):
             state["fixed"].append((release_id, prerelease, name, body, commit))
+
+        def update_target(self, release_id, *, tag, name, body, commit):
+            state["fixed"].append((release_id, False, name, body, commit))
 
         def attachments(self, release_id):
             return [
@@ -281,7 +286,7 @@ def test_sync_gitee_fixes_prerelease_when_flag_set(tmp_path, monkeypatch, capsys
     assert state["fixed"][0][1] is False
     # 回填的是 Release 现有说明/指向，不用调用方参数覆盖。
     assert state["fixed"][0][2] == "PhotonMap v9.9.9"
-    assert state["fixed"][0][3] == "旧说明"
+    assert state["fixed"][0][3] == "说明"
     assert state["fixed"][0][4] == "abc123"
     assert "已从预发布改为正式发布" in capsys.readouterr().out
 
@@ -296,6 +301,9 @@ def test_sync_gitee_only_reminds_without_flag(tmp_path, monkeypatch, capsys):
             return [{"id": 7, "tag_name": "v9.9.9", "prerelease": True}]
 
         def set_prerelease(self, *args, **kwargs):
+            called.append(True)
+
+        def update_target(self, *args, **kwargs):
             called.append(True)
 
         def attachments(self, release_id):
@@ -386,6 +394,43 @@ def test_sync_gitee_keeps_target_when_commit_unchanged(tmp_path, monkeypatch):
         "9.9.9", assets, "说明", "abc123def456",
     )
     assert state["updated"] == []
+
+
+def test_sync_gitee_updates_body_when_notes_changed(tmp_path, monkeypatch, capsys):
+    """说明变了也要更新：补了修复重新发版，说明里可能多写了几条。"""
+    assets = make_assets(tmp_path)
+    state = {"updated": []}
+
+    class FakeApi:
+        def releases(self):
+            return [{
+                "id": 7, "tag_name": "v9.9.9", "name": "PhotonMap v9.9.9",
+                "body": "旧说明", "target_commitish": "abc123def456",
+                "prerelease": False,
+            }]
+
+        def update_target(self, release_id, *, tag, name, body, commit):
+            state["updated"].append((release_id, body, commit))
+
+        def attachments(self, release_id):
+            return [
+                {"id": i + 10, "name": p.name, "size": p.stat().st_size}
+                for i, p in enumerate(assets)
+            ]
+
+        def upload_asset(self, release_id, path):
+            return {"id": 1, "name": path.name, "size": path.stat().st_size}
+
+    monkeypatch.setattr(rs, "Gitee", lambda *args, **kwargs: FakeApi())
+    rs.sync_gitee(
+        rs.Runner(False, FAKE_TOKEN), make_cfg(),
+        "9.9.9", assets, "新说明", "abc123def456",
+    )
+    assert len(state["updated"]) == 1
+    assert state["updated"][0][1] == "新说明"
+    # 指向没变，回填的还是原来的 commit
+    assert state["updated"][0][2] == "abc123def456"
+    assert "说明已更新" in capsys.readouterr().out
 
 
 def test_upload_asset_builds_multipart(tmp_path, monkeypatch):
