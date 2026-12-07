@@ -221,6 +221,12 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   `files/photo_map.js` 再跑 `node --test`；② 真实浏览器打开导出页实点「热力」按钮，
   确认按钮状态与 canvas 像素都变化。只验「文件在不在」不够，
   细节见 `docs/architecture.md` 的「导出页热力图的验证要分两层」
+- **地址搜索（`photonmap/geocode.py`）的三个坑**：
+  ① Photon 传 `lang=zh` 直接 400（只支持 default/de/en/fr），走常量 `PHOTON_LANG`；
+  ② 百度网页搜索挂了人机验证（`content` 是 `[[]]` 空壳），不能当兜底主源；
+  ③ 同名地点遍地都是（「断桥」全国十几个），前端要把**当前视野中心**传上来，
+  服务端按距离排序。别再盲取第一条结果落点 ——
+  细节见 `docs/architecture.md` 的「地址搜索（地理编码）」一节
 
 ## PR & commit conventions
 

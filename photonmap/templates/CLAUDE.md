@@ -124,6 +124,15 @@
 - **静态导出模式没有服务端**，`mount()` 的 `opts.persist` 为假时按钮就地解析文件、临时画在地图上（`persist: true` 由四个 serve 模板传入 —— 以前 google_maps.html 漏传，Google 引擎下的导入只临时生效，这一轮补上了）。
 - **改了 `templates/` 后要重启 serve 才生效**：`install_static_files()` 在启动时把资源复制到工作目录，运行中的服务不会自动同步。
 - **静态资源清单只有一份**：`exporters/html_base.STATIC_ASSETS` 与 `live.install_static_files()` 共用同一个常量，加新前端资源时只改这一处。
+- **地址搜索的候选列表**（`#locate-hits`，2026-12-08 加）：定位浮层里搜地名**不要盲取第一条** ——
+  「断桥」全国有十几个（杭州、榆林、大同、福州），各搜索服务按自己的相关性排序，
+  第一条往往不是用户要去的那一个。现在把候选列出来让用户挑，点哪条落哪条，
+  只有一条结果时才直接落点。列表里的地名要过 `PhotoMap.esc()`（地名里带 `<` `&` 是常事）。
+  - 搜索请求要带上**当前视野中心**（`lat` / `lon`，WGS-84）——服务端靠它给同名地点排序，
+    Nominatim 还会多发 `viewbox`、Photon 多发 `bbox` + `lat`/`lon`。
+  - 侧栏的地址搜索（`geoSearch()`）同样带上视野中心，但那里一直是列结果让用户点，不用改。
+  - 单测：`tests/js/locate_search.test.mjs`；端到端：`tools/e2e_locate_search.mjs`
+    （用 CDP 拦截 `/api/geocode` 返回固定数据，**不依赖外网**，CI 上才稳）。
 - **壳页面的脚本在 `shell.js` 里，不在 `shell.html` 里**（2026-12-04 搬出来的）：三千多行内联
   在 HTML 里，改代码要在模板里翻、也没法单测。现在：
   - `shell.html` 只剩结构 + 一个 `<script type="application/json" id="pm-config">` 配置块；
