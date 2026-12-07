@@ -539,7 +539,9 @@ class Geocoder:
             "accept-language": NOMINATIM_LANG,
         }
         if near:
-            # viewbox 是 left,top,right,bottom（纬度 top > bottom）
+            # viewbox 是 left,top,right,bottom（纬度 top > bottom）。
+            # Nominatim 的 viewbox 默认只是「偏置」不是过滤（bounded 不传），
+            # 框内的排前面、框外的照样返回 —— 跨城搜索也能搜到。
             lat, lon = near
             span = 0.5
             params["viewbox"] = (
@@ -584,11 +586,11 @@ class Geocoder:
         if near:
             params["lat"] = near[0]
             params["lon"] = near[1]
-            # bbox 让框内的结果排前面：长中文查询（"杭州市西湖区断桥"）
-            # 光靠 lat/lon 偏置不够，Photon 会返回一堆同名的无关 POI
-            lat, lon = near
-            span = 0.3
-            params["bbox"] = f"{lon - span},{lat - span},{lon + span},{lat + span}"
+            # **不要加 bbox**：Photon 的 bbox 是硬过滤（只返回框内的），
+            # 加了在杭州搜「故宫」直接 0 条 —— 用户搜外地景点是常事。
+            # 只用 lat/lon 偏置（软偏置，框外的照样返回）就够了，
+            # 同名地点的先后由服务端的 _sort_by_relevance 按距离排。
+            # 光靠 lat/lon 偏置对长中文查询召回一般，但跨城能搜到更重要。
         payload = self._get_json(f"{PHOTON_URL}?{urllib.parse.urlencode(params)}")
         results = []
         for feature in (payload.get("features") or [])[:limit]:

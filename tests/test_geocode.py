@@ -263,7 +263,11 @@ def test_nominatim_sends_viewbox_when_near_given(monkeypatch):
     assert "viewbox=" not in seen["url"]
 
 
-def test_photon_sends_bbox_when_near_given(monkeypatch):
+def test_photon_does_not_send_bbox(monkeypatch):
+    """Photon 的 bbox 是硬过滤：加了以后在杭州搜「故宫」直接 0 条。
+
+    搜外地景点是常事，只用 lat/lon 软偏置即可。
+    """
     geocoder = geocode.Geocoder()
     seen = {}
 
@@ -272,6 +276,23 @@ def test_photon_sends_bbox_when_near_given(monkeypatch):
         return {"features": []}
 
     monkeypatch.setattr(geocoder, "_get_json", fake_get_json)
-    geocoder._photon("断桥", 5, near=(30.2465, 120.1477))
-    assert "bbox=" in seen["url"]
+    geocoder._photon("故宫", 5, near=(30.2465, 120.1477))
+    assert "bbox=" not in seen["url"]
+    assert "lat=30.2465" in seen["url"]
     assert "lang=default" in seen["url"]
+
+
+def test_nominatim_viewbox_is_bias_not_filter(monkeypatch):
+    """Nominatim 的 viewbox 默认只是偏置，不加 bounded 就是软过滤。"""
+    geocoder = geocode.Geocoder()
+    seen = {}
+
+    def fake_get_json(url, *a, **k):
+        seen["url"] = url
+        return []
+
+    monkeypatch.setattr(geocoder, "_get_json", fake_get_json)
+    geocoder._nominatim("故宫", 5, near=(30.2465, 120.1477))
+    assert "viewbox=" in seen["url"]
+    # 加了 bounded 就成了硬过滤，跨城就搜不到了
+    assert "bounded=" not in seen["url"]
