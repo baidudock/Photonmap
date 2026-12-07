@@ -213,6 +213,14 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   （`tests/` 不是包，相对导入会失败）
 - 写 DMS 时秒要 `round()` 取整写成有理数对，否则 1e-5 误差会让断言失败
 - 全部测试通过再开 PR（CI 也会跑一遍，本地先跑更快）
+- **CI 产物与本地 `dist/` 不要直接比 sha256**：行尾（`.gitattributes` 的 LF vs
+  本地 CRLF）与 Inno Setup 编译时间戳都会让摘要不同；归一化行尾后逐文件比内容。
+  另有「显式 SSH URL push 不更新 `origin/main`」导致的假未推送坑，
+  详见 `docs/architecture.md` 的「校验 CI 产物」一节
+- **导出页前端要验两层**：① 把 `tests/js/*.test.mjs` 的路径常量改指向导出产物里的
+  `files/photo_map.js` 再跑 `node --test`；② 真实浏览器打开导出页实点「热力」按钮，
+  确认按钮状态与 canvas 像素都变化。只验「文件在不在」不够，
+  细节见 `docs/architecture.md` 的「导出页热力图的验证要分两层」
 
 ## PR & commit conventions
 

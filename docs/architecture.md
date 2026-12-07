@@ -507,6 +507,40 @@ GPSInfo）——是被导出或后期处理过的图（PNG 截图、Adobe Photos
   真跑这些用例的是装了 `[build,video]` 的 `windows-package` job（它单独
   `pip install pytest` 后跑一遍）。
 
+### 校验 CI 产物：别拿 sha256 直接比
+
+- **CI artifact 与本地 `dist/` 的 sha256 必然不同，不代表产物坏了。**
+  `.gitattributes` 把 `*.html/js/css` 钉成 `eol=lf`，CI checkout 得到 LF；
+  本地 `core.autocrlf=true` 工作区是 CRLF（`git ls-files --eol` 显示
+  `i/lf w/crlf attr/text eol=lf`）。另外 Inno Setup 每次编译都带新的时间戳。
+  要核对就把 `\r\n` 归一化成 `\n` 后**逐文件比内容**（实测 14 个模板
+  0 处真实差异、0 处缺失），不要直接比安装包 / 绿色版 zip 的摘要。
+- **`git push git@github.com:... main`（显式 URL）不会更新 `origin/main`
+  远程跟踪引用**，`git log origin/main..HEAD` 会假报「有未推送提交」。
+  用 `git ls-remote <远端> refs/heads/main` 核对真实 HEAD；需要时
+  `git fetch origin main` 同步引用即可。
+- `gh run download` 必须在 git 仓库目录内跑（它从 remote 推断 repo）；
+  用 `gh api .../artifacts/<id>/zip > file` 经 git-bash 重定向会被截断。
+
+### 导出页热力图的验证要分两层
+
+打进安装包的前端代码（`files/photo_map.js`）不能只看「文件在不在」，分两层验：
+
+1. **算法层**：把 `tests/js/heatmap.test.mjs` 里的 `PHOTO_MAP_JS` 常量改指向
+   **导出产物**里的 `files/photo_map.js`，再 `node --test`。既复用沙箱桩，
+   又证明随包发布的那份代码本身是对的（11 项全通过，上海密集区密度
+   0.999 > 分散区 0.243、像素已绘制）。
+2. **交互层**：真实浏览器打开导出的 `leaflet.html`（本地起 http 服务托管，
+   别用 `file://`），**实点**工具列「热力」按钮：title 在
+   「显示照片密度热力图」↔「隐藏热力图」切换、class 加 / 去 `pm-tool-on`、
+   `canvas.pm-heatmap` 的 display 在 `''` / `none` 之间切换。再做一个同源
+   探针页用 `getImageData` 统计非零 alpha 像素（实测 800×760 画布
+   6016 个、maxAlpha 255），确认 canvas 真被绘制，而不只是 class 变了。
+
+   浏览器自动化的两个坑：DOM 快照通常不列 canvas 这类非交互元素；
+   按节点点击可能超时，改用坐标点击更稳；截图偶发取不到帧时，
+   把量化结果写进 `document.title` 再读取比依赖截图可靠。
+
 
 ## 网络与代理（发版时的坑）
 
