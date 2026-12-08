@@ -170,13 +170,32 @@ try {
     $cli = Join-Path $actualDir "PhotonMapCli.exe"
 
     # ---------------------------------------------------------------- 3. 模板比对
-    Step "模板逐字节比对"
+    Step "模板内容比对"
     $src = Join-Path $root "photonmap\templates"
     $dst = Join-Path $actualDir "_internal\photonmap\templates"
     if (-not (Test-Path $dst)) { Fail "安装后没有模板目录 $dst" }
     $srcRoot = (Resolve-Path $src).Path
     $mismatch = @()
     $compared = 0
+
+    # 比对的是**内容**，不是原始字节。
+    # 为什么：Git 在 Windows 上默认把 .js/.html 检出成 CRLF，装出来的副本也是 CRLF，
+    # 但源码可能刚被改成 LF（或反过来）。行尾不一致不是「装错了」，
+    # 是版本控制的正常现象 —— 逐字节比会误报。
+    # 2026-12-08 就被这个坑过一次：shell.js 源码是 LF、装出来是 CRLF，
+    # 脚本报「内容不同」，实际上两边的文字一模一样。
+    function Get-NormalizedHash([string]$path) {
+        $bytes = [System.IO.File]::ReadAllBytes($path)
+        # CRLF → LF，只动行尾，不动其它字节
+        $text = [System.Text.Encoding]::UTF8.GetString($bytes)
+        $text = $text -replace "`r`n", "`n"
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($text))
+            return [System.BitConverter]::ToString($hash).Replace("-", "")
+        } finally { $sha.Dispose() }
+    }
+
     Get-ChildItem $src -Recurse -File | ForEach-Object {
         $rel = $_.FullName.Substring($srcRoot.Length + 1)
         # .md 一律不比对 —— packaging\photonmap.spec 里明确过滤掉了 *.md
@@ -185,12 +204,12 @@ try {
         $compared++
         $target = Join-Path $dst $rel
         if (-not (Test-Path $target)) { $mismatch += "$rel（缺失）" }
-        elseif ((Get-FileHash $_.FullName).Hash -ne (Get-FileHash $target).Hash) {
+        elseif ((Get-NormalizedHash $_.FullName) -ne (Get-NormalizedHash $target)) {
             $mismatch += "$rel（内容不同）"
         }
     }
     if ($mismatch.Count) { Fail "安装后的模板与源码不一致：" + ($mismatch -join ", ") }
-    Ok "$compared 个模板文件逐字节一致"
+    Ok "$compared 个模板文件内容一致"
 
     # ---------------------------------------------------------------- 4. CLI
     Step "CLI 冒烟"
