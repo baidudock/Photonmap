@@ -242,6 +242,40 @@ try {
     placeRows = n || 0;
     if (placeRows > 0) break;
   }
+  if (placeRows === 0) {
+    /* 诊断：地点行没出来，到底是 iframe 没加载、还是 iframe 没回报？
+       这两者的区别在 CI 上很关键 —— 本地一直过，CI 一直不过，
+       光看「rows=0」猜不出来是哪一环断的。 */
+    const diag = await evaluate(`(() => {
+      const f = document.getElementById('map-frame') || document.querySelector('iframe');
+      let inner = null;
+      try {
+        inner = f && f.contentWindow ? {
+          href: f.contentWindow.location.href,
+          ready: f.contentWindow.document.readyState,
+          geoApi: typeof f.contentWindow.GeoImport
+        } : null;
+      } catch (err) {
+        inner = { error: String(err) };
+      }
+      return {
+        frameExists: !!f,
+        frameSrc: f ? f.getAttribute('src') : null,
+        frameLoaded: f ? f.contentDocument && f.contentDocument.readyState : null,
+        inner: inner,
+        shellState: document.readyState,
+        geoPlaces: typeof window.GEO_PLACES !== 'undefined'
+          ? (window.GEO_PLACES || []).length : 'undefined',
+        geoFolders: typeof window.GEO_FOLDERS !== 'undefined'
+          ? (window.GEO_FOLDERS || []).length : 'undefined',
+        fingerprint: typeof window.GEO_FINGERPRINT !== 'undefined'
+          ? window.GEO_FINGERPRINT : 'undefined',
+        entries: typeof window.GEO_ENTRIES !== 'undefined'
+          ? (window.GEO_ENTRIES || []).length : 'undefined'
+      };
+    })()`);
+    console.log('  [诊断] 地点行没出来 ' + JSON.stringify(diag));
+  }
   check('刷新侧栏后地图回报了导入的地点', placeRows > 0, 'rows=' + placeRows);
 
   const hasRemoveBtn = await evaluate(`(() => {
