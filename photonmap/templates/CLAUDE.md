@@ -108,18 +108,18 @@
 ### 地理文件管理（持久化）
 
 - 服务端 `geofiles.py` 的 `GeoFileRegistry` 把条目写到工作目录的 `geofiles.json`。条目字段：`path`（磁盘路径）、`folder`（**分组标签**，可改）、`rel`（**导入时的相对路径，导入后不再改写**）、`source`（`import` = 服务端副本 / `disk` = 用户磁盘上的原文件）。
-- 两种来源：**导入副本**（`store()` 落成 `<workdir>/geofiles/<原文件夹>/<原文件名>`，移除时副本**移进回收站**（可撤销），**磁盘原文件一概不动**）与**磁盘登记**（`add()` 只记路径，不复制/不修改/不删除原文件）。
+- 两种来源：**导入副本**（`store()` 落成 `<workdir>/geofiles/<原文件夹>/<原文件名>`，移除时副本**移进回收站**（保留 30 天，可恢复），**磁盘原文件一概不动**）与**磁盘登记**（`add()` 只记路径，不复制/不修改/不删除原文件）。
 - **副本保留导入时的样子**：目录层级和文件名原样落盘，不再按内容哈希命名；同一份内容出现在两个路径下也是两条条目（按内容去重会让其中一个的名字凭空消失）；同一个相对路径再导入一次算**刷新**（覆盖副本、条目还是那一条）。早期按哈希命名的旧副本在同 rel 再导入时会被接管并清掉。
-- API：`GET /api/geofiles`（列表、分组与回收站批次）、`POST /api/geofiles`（`add`/`remove`/`move`/**`remove-folder`**/**`undo`**，需 session）、`POST /api/geofiles/upload`（浏览器导入的内容，base64）、`GET /api/geofiles/content?path=`（只放行注册过的路径，防任意文件读取）。`/api/browse` 带 `files=true` 时额外返回地理文件。
-- **删除是可撤销的**：副本不直接删，而是 `shutil.move` 进 `<workdir>/geofiles-trash/<批次号>/`（**移动不是复制**，撤销时能原样搬回来，字节一致），批次记录写在 `geofiles-trash.json`。`undo(token)` 把条目与副本搬回；副本在回收站里留 **7 天**（`TRASH_TTL_DAYS`），过期自动清理。磁盘登记的原文件（`source="disk"`）压根没被碰过，撤销只是把条目放回列表。
-- **前端撤销条**：删除后左下角弹一条「已删除「x」，可撤销（30 秒内）」，带「撤销」按钮；30 秒后自动收起，但**回收站里的东西还在** —— 刷新页面会重新给出撤销入口（`loadGeoFiles()` 读 `trash` 批次，提示条已在显示时不覆盖）。撤销条文案走 `textContent`（路径来自本地磁盘，不可信）。
+- API：`GET /api/geofiles`（列表、分组、回收站批次 `trash` 与逐条明细 `trash_items`）、`POST /api/geofiles`（`add`/`remove`/`move`/**`remove-folder`**/**`restore`**/**`purge`**/**`purge-all`**；`undo` 是 `restore` 的旧名字，保留兼容，需 session）、`POST /api/geofiles/upload`（浏览器导入的内容，base64）、`GET /api/geofiles/content?path=`（只放行注册过的路径，防任意文件读取）。`/api/browse` 带 `files=true` 时额外返回地理文件。
+- **删除进回收站**：副本不直接删，而是 `shutil.move` 进 `<workdir>/geofiles-trash/<批次号>/`（**移动不是复制**，恢复时能原样搬回来，字节一致），批次记录写在 `geofiles-trash.json`。`undo(token)` / `restore(token)` 把条目与副本搬回；副本在回收站里留 **30 天**（`TRASH_TTL_DAYS`），过期自动清理。磁盘登记的原文件（`source="disk"`）压根没被碰过，恢复只是把条目放回列表。
+- **界面上是常驻的「地点回收站」，没有撤销提示条**：设置面板里 `#geo-trash-head`（点标题展开/收起）+ `#geo-trash-list`，`renderGeoTrash(items)` 按批次分组渲染（同批次只挂一个「恢复」按钮），每条显示文件名与 `days_left`；`#geo-trash-purge-all` 清空。`days_left` 在服务端用 `_days_left()` **向上取整**（刚删显示 30 天，与「保留一个月」对齐）。**2026-12-08 之前是左下角一条 30 秒倒计时的提示条（`showUndoBar` / `#geo-undo`），用户反馈很烦且过期后找不到入口，已整条移除** —— 别再加回来。文件名一律走 `textContent`（路径来自本地磁盘，不可信）。
 - `add` 接受文件或文件夹：文件夹**递归**收其中全部地理文件，`rel` 记相对路径并**带上顶层目录名**（`旅行/2024/西湖.kml`），不然侧栏看不到最外层的文件夹。
 - `move` **只改 `folder` 这个分组标签**，`rel` 一个字不动 —— 归类是归类，不是重命名。
 - **侧栏显示路径由 `display_path(rel, folder)` 算出**：分组在最外层，导入时的目录层级与文件名原样保留。分组名与 `rel` 顶层目录名相同时不重复一遍（否则会出现 `旅行/旅行/西湖.kml`），不同时原目录名照旧留在里面（`归档/旅行/2024/西湖.kml`）。`list()` 给每条带上 `display`，前端直接用。
 - 页面启动时 shell 拉注册表并发 `photonmap:load-geofiles` 给 iframe；三个 serve 模板（leaflet / amap_maps / baidu_maps）调用 `geo.clear()` + `geo.loadEntries()` 恢复地图，`loadEntries` 走 `/api/geofiles/content` 取文件内容（**并发取，再按注册表顺序画**，逐个等的话几十个文件会像卡住）。KMZ 走二进制解 zip，不能按文本解析。
 - **给人看的文件名取 `rel` 末段**（`displayName()`）：副本落盘用原始文件名，不再是内容哈希。
 - **侧栏地点行显示文件名，不显示文件内部记的地名**：KML 的 `ExtendedData` 里存着导出时写的地名（「云和梯田.kml」里记的是「崇头镇」），那多半是用户改名前的旧名 —— 显示要跟着文件名走。`addPlace()` 给每条地点记 `name`（文件名去扩展名）供显示，`place` 字段仍留着旧地名，只在悬停提示里出现（「原记录地名：崇头镇」）。
-- 侧栏目录树：文件夹节点**可收起/展开**（状态存 localStorage，重绘后仍保持）、**可整个删除**（`remove-folder`，按显示路径匹配，导入副本移进回收站可撤销，磁盘原文件不动）；文件行带**归类下拉**与**移除**按钮。归类下拉要把当前分组补进选项：别处刚导入的分组此时还不在 `GEO_FOLDERS` 里，少了这一项浏览器会把选中值清空，看着像变成了「未分组」。
+- 侧栏目录树：文件夹节点**可收起/展开**（状态存 localStorage，重绘后仍保持）、**可整个删除**（`remove-folder`，按显示路径匹配，导入副本移进回收站可恢复，磁盘原文件不动）；文件行带**归类下拉**与**移除**按钮。归类下拉要把当前分组补进选项：别处刚导入的分组此时还不在 `GEO_FOLDERS` 里，少了这一项浏览器会把选中值清空，看着像变成了「未分组」。
 - 侧栏目录树的层级按**显示路径**（`group.display`）还原，不是按 `rel`：分组在最外层，内层目录与文件名原样保留。
 - **静态导出模式没有服务端**，`mount()` 的 `opts.persist` 为假时按钮就地解析文件、临时画在地图上（`persist: true` 由四个 serve 模板传入 —— 以前 google_maps.html 漏传，Google 引擎下的导入只临时生效，这一轮补上了）。
 - **改了 `templates/` 后要重启 serve 才生效**：`install_static_files()` 在启动时把资源复制到工作目录，运行中的服务不会自动同步。

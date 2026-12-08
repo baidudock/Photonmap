@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -45,8 +46,10 @@ CONFIG_NAME = "geofiles.json"
 # 撤销用的回收站：删除的副本先进这里，用户反悔时原样搬回去
 TRASH_CONFIG_NAME = "geofiles-trash.json"
 TRASH_DIR_NAME = "geofiles-trash"
-# 副本在回收站里最多留几天，过期自动清理（免得越攒越多）
-TRASH_TTL_DAYS = 7
+# 回收站保留 30 天。
+# 原来只有 7 天，用户反馈「删了的东西第二天就没了，找不回来」。
+# 一个月是「足够想起来去捞一次」的长度。
+TRASH_TTL_DAYS = 30
 # 与 geo_import.js 的导入格式保持一致
 ALLOWED_SUFFIXES = {".kml", ".kmz", ".gpx", ".geojson", ".json"}
 COPY_DIR_NAME = "geofiles"
@@ -115,6 +118,18 @@ def safe_rel(rel: str) -> str:
             segment = "_" + segment
         parts.append(segment)
     return "/".join(parts)
+
+
+def _days_left(deleted_at: float, now: float) -> int:
+    """回收站里还剩几天过期（向上取整，最少 0）。
+
+    用 ceil 而不是 floor：刚删的那一下就显示「30 天后过期」。
+    floor 会让用户看到「29 天」，与「保留一个月」的说法对不上。
+    """
+    remaining = float(deleted_at or 0) + TRASH_TTL_DAYS * 86400 - now
+    if remaining <= 0:
+        return 0
+    return max(0, math.ceil(remaining / 86400))
 
 
 class GeoFileRegistry:
@@ -351,16 +366,79 @@ class GeoFileRegistry:
         return restored
 
     def trash_batches(self) -> list[dict]:
-        """回收站里的删除批次（供页面提示可以撤销）。"""
-        return [
-            {
+        """回收站里的删除批次（供页面的回收站区展示与恢复）。"""
+        now = time.time()
+        batches = []
+        for batch in self._load_trash():
+            at = float(batch.get("at") or 0)
+            batches.append({
                 "token": batch.get("token", ""),
                 "label": batch.get("label", ""),
                 "count": len(batch.get("items", [])),
-                "at": batch.get("at", 0),
-            }
-            for batch in self._load_trash()
-        ]
+                "at": at,
+                # 剩余保留天数：让页面能显示「还有 N 天过期」
+                # 向上取整 —— 刚删的应显示「30 天后过期」，别一上来就 29。
+                "days_left": _days_left(at, now),
+            })
+        # 新的在前：回收站区从上往下看，最近删的排最上面
+        batches.sort(key=lambda b: b["at"], reverse=True)
+        return batches
+
+    def trash_items(self) -> list[dict]:
+        """回收站里的单条明细（每个文件一行）。
+
+        批次是「一次删除」的粒度，用户想找的是「我删的那个文件」。
+        """
+        items: list[dict] = []
+        for batch in self._load_trash():
+            token = str(batch.get("token") or "")
+            at = float(batch.get("at") or 0)
+            for record in batch.get("items", []):
+                if not isinstance(record, dict):
+                    continue
+                rel = str(record.get("rel") or "")
+                folder = str(record.get("folder") or "")
+                items.append({
+                    "token": token,
+                    "name": display_path(rel, folder) or Path(rel).name or "未命名",
+                    "rel": rel,
+                    "folder": folder,
+                    "source": str(record.get("source") or ""),
+                    "at": at,
+                    "days_left": _days_left(at, time.time()),
+                })
+        items.sort(key=lambda i: i["at"], reverse=True)
+        return items
+
+    def purge_trash(self, token: str) -> int:
+        """彻底删除回收站里的一个批次：副本与记录一起没，不恢复。
+
+        返回删掉的条目数。
+        """
+        key = str(token or "").strip()
+        if not key:
+            return 0
+        batch = self._find_trash_batch(key)
+        if batch is None:
+            return 0
+        count = len(batch.get("items", []))
+        self._drop_trash_batch(key)
+        return count
+
+    def purge_all_trash(self) -> int:
+        """清空回收站：所有批次一起没。返回删掉的条目总数。"""
+        batches = self._load_trash()
+        total = sum(len(b.get("items", [])) for b in batches)
+        if not batches:
+            return 0
+        self._save_trash([])
+        root = self.path.parent / TRASH_DIR_NAME
+        try:
+            if root.is_dir():
+                shutil.rmtree(root, ignore_errors=True)
+        except OSError as exc:
+            log.warning("清空回收站目录 %s 失败：%s", root, exc)
+        return total
 
     # -- 内部 -------------------------------------------------------------
 

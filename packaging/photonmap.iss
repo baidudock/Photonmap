@@ -19,7 +19,7 @@
 
 #define MyAppName "PhotonMap"
 #define MyAppDisplayName "PhotonMap 照片地图"
-#define MyAppVersion "0.2.4"
+#define MyAppVersion "0.2.5"
 #define MyAppPublisher "BaiduDock"
 #define MyAppExeName "PhotonMap.exe"
 #define MyAppIcon "app.ico"

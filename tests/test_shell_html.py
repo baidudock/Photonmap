@@ -110,24 +110,31 @@ def test_shell_html_shows_file_name_not_embedded_place_name():
     assert "原记录地名" in html, "旧地名没有降级为悬停提示"
 
 
-def test_shell_html_has_undo_bar_for_deleted_items():
-    """删错了得能捞回来：撤销条与它的按钮不能被后来的改动弄没了。"""
+def test_shell_html_has_no_undo_bar_for_deleted_items():
+    """删错了要能捞回来，但**不要再弹「可撤销」提示条**。
+
+    2026-12-08 用户反馈：删个地点就弹一条 30 秒倒计时的提示，很烦，
+    而且 30 秒后页面上再也找不到入口。改成常驻的「地点回收站」——
+    设置面板里能看见、能恢复，服务端保留 30 天。
+    """
     html = _shell_sources()
-    assert 'id="geo-undo"' in html, "缺少撤销条"
-    assert 'id="geo-undo-btn"' in html, "撤销条缺少撤销按钮"
-    assert "showUndoBar" in html, "删除后没有弹出撤销提示"
-    assert "'undo'" in html, "撤销动作没有发到服务端"
-    # 删除文件夹与移除文件都要接上撤销
-    assert html.count("showUndoBar(batch)") >= 2, \
-        "删除文件夹与移除文件应当都能撤销"
+    assert 'id="geo-undo"' not in html, "撤销条应当已经拿掉"
+    assert "showUndoBar" not in html, "不该再有弹提示条的逻辑"
+    assert "geo-undo-btn" not in html, "撤销按钮应当已经拿掉"
+
+    # 取而代之：设置面板里的地点回收站区，列表与「清空」都要在
+    assert 'id="geo-trash-head"' in html, "缺少地点回收站标题"
+    assert 'id="geo-trash-list"' in html, "缺少地点回收站列表容器"
+    assert 'id="geo-trash-purge-all"' in html, "缺少清空按钮"
+    assert "function renderGeoTrash(" in html, "没有渲染回收站的函数"
+    assert "'restore'" in html, "恢复动作没有发到服务端"
 
 
-def test_shell_html_undo_text_is_not_html_string():
-    """撤销条里的文件名来自本地磁盘，只能走 textContent。"""
+def test_geo_trash_names_are_not_html_strings():
+    """回收站里的文件名来自本地磁盘，只能走 textContent。"""
     html = _shell_sources()
-    # 不许用 innerHTML 拼文件名
-    assert "undoText.innerHTML" not in html, "撤销提示不能用 innerHTML 拼路径"
-    assert "undoText.textContent" in html, "撤销提示应当用 textContent 写文字"
+    assert "nm.innerHTML" not in html, "回收站不能用 innerHTML 拼路径"
+    assert "nm.textContent" in html, "回收站应当用 textContent 写文件名"
 
 
 def test_geo_section_lives_outside_settings_above_stats():

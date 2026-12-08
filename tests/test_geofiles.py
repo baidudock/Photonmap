@@ -1,6 +1,8 @@
 import json
+import time
 from pathlib import Path
 
+from photonmap import geofiles
 from photonmap.geofiles import GeoFileRegistry, display_path, safe_rel
 
 
@@ -393,3 +395,105 @@ def test_expired_trash_is_cleaned_up(tmp_path):
     again = GeoFileRegistry(work)
     assert again.trash_batches() == []
     assert list((work / "geofiles-trash").rglob("*.kml")) == []
+
+
+# -- 回收站保留期与展示 ---------------------------------------------------
+
+
+def test_trash_keeps_entries_for_a_month():
+    """保留 30 天：原来只有 7 天，用户反馈「第二天就没了，找不回来」。"""
+    assert geofiles.TRASH_TTL_DAYS == 30
+
+
+def test_trash_batch_reports_days_left(tmp_path):
+    """回收站要告诉用户还剩几天过期。"""
+    registry = GeoFileRegistry(tmp_path / "work")
+    registry.store("旅行/西湖.kml", b"<kml/>", "旅行")
+    registry.remove(registry.list()[0]["path"])
+
+    batches = registry.trash_batches()
+    assert len(batches) == 1
+    # 刚删的必须是整 30 天（向上取整）；用 floor 会显示 29，
+    # 与「保留一个月」的说法对不上。
+    assert batches[0]["days_left"] == 30
+
+
+def test_days_left_rounds_up_and_stops_at_zero(tmp_path):
+    """剩余天数的边界：差一点满一天算「1 天」，过期算「0 天」。"""
+    registry = GeoFileRegistry(tmp_path / "work")
+    registry.store("旅行/西湖.kml", b"<kml/>", "旅行")
+    registry.remove(registry.list()[0]["path"])
+
+    trash_file = tmp_path / "work" / "geofiles-trash.json"
+    data = json.loads(trash_file.read_text(encoding="utf-8"))
+
+    # 已过保留期 1 小时 → 0 天（不出现负数）
+    data["batches"][0]["at"] = time.time() - (30 * 86400 + 3600)
+    trash_file.write_text(json.dumps(data), encoding="utf-8")
+    items = GeoFileRegistry(tmp_path / "work").trash_items()
+    assert items == [] or all(i["days_left"] == 0 for i in items)
+
+    # 还剩不足一天 → 1 天
+    data["batches"][0]["at"] = time.time() - (30 * 86400 - 3600)
+    trash_file.write_text(json.dumps(data), encoding="utf-8")
+    items = GeoFileRegistry(tmp_path / "work").trash_items()
+    assert len(items) == 1
+    assert items[0]["days_left"] == 1
+
+
+def test_trash_items_lists_each_file(tmp_path):
+    """回收站区按文件逐条列出来，用户想找的是「我删的那个文件」。"""
+    registry = GeoFileRegistry(tmp_path / "work")
+    registry.store("旅行/西湖.kml", b"<kml/>", "旅行")
+    registry.store("旅行/灵隐寺.kml", b"<kml/>", "旅行")
+    for entry in registry.list():
+        registry.remove(entry["path"])
+
+    items = registry.trash_items()
+    assert len(items) == 2
+    names = {item["name"] for item in items}
+    assert names == {"旅行/西湖.kml", "旅行/灵隐寺.kml"}
+    assert all(item["token"] for item in items)
+    assert all(item["days_left"] >= 0 for item in items)
+
+
+def test_trash_items_are_newest_first(tmp_path):
+    """最近删的排最上面。"""
+    registry = GeoFileRegistry(tmp_path / "work")
+    registry.store("a.kml", b"<kml/>", "")
+    registry.remove(registry.list()[0]["path"])
+    registry.store("b.kml", b"<kml/>", "")
+    registry.remove(registry.list()[0]["path"])
+
+    items = registry.trash_items()
+    assert len(items) == 2
+    assert items[0]["at"] >= items[1]["at"]
+
+
+def test_purge_trash_deletes_copy_for_good(tmp_path):
+    """彻底删除：副本与记录一起没，不是恢复。"""
+    work = tmp_path / "work"
+    registry = GeoFileRegistry(work)
+    key = registry.store("旅行/西湖.kml", b"<kml/>", "旅行")
+    registry.remove(key)
+
+    token = registry.trash_batches()[0]["token"]
+    assert registry.purge_trash(token) == 1
+    assert registry.trash_batches() == []
+    assert registry.trash_items() == []
+    assert list((work / "geofiles-trash").rglob("*.kml")) == []
+
+
+def test_purge_all_trash_clears_everything(tmp_path):
+    """清空回收站：所有批次一起没。"""
+    work = tmp_path / "work"
+    registry = GeoFileRegistry(work)
+    registry.store("a.kml", b"<kml/>", "")
+    registry.remove(registry.list()[0]["path"])
+    registry.store("b.kml", b"<kml/>", "")
+    registry.remove(registry.list()[0]["path"])
+
+    assert registry.purge_all_trash() == 2
+    assert registry.trash_batches() == []
+    assert not (work / "geofiles-trash").exists()
+

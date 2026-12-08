@@ -29,6 +29,7 @@ class GeofilesApi:
             "entries": registry.list(),
             "folders": registry.folders(),
             "trash": registry.trash_batches(),
+            "trash_items": registry.trash_items(),
         }
 
     def _handle_geofiles(self) -> None:
@@ -57,7 +58,8 @@ class GeofilesApi:
                 return
             ok = registry.remove(path)
             self._send_json({"ok": ok, "entries": registry.list(),
-                             "trash": registry.trash_batches()})
+                             "trash": registry.trash_batches(),
+                             "trash_items": registry.trash_items()})
             return
         if action == "remove-folder":
             # 删整个文件夹：按侧栏目录树里的显示路径匹配，导入副本连副本
@@ -69,7 +71,8 @@ class GeofilesApi:
             removed = registry.remove_folder(folder)
             self._send_json({"ok": True, "removed": removed,
                              "entries": registry.list(),
-                             "trash": registry.trash_batches()})
+                             "trash": registry.trash_batches(),
+                             "trash_items": registry.trash_items()})
             return
         if action == "undo":
             # 撤销上一次删除：条目与副本原样搬回来
@@ -80,7 +83,40 @@ class GeofilesApi:
             restored = registry.undo(token)
             self._send_json({"ok": restored > 0, "restored": restored,
                              "entries": registry.list(),
-                             "trash": registry.trash_batches()})
+                             "trash": registry.trash_batches(),
+                             "trash_items": registry.trash_items()})
+            return
+        if action == "restore":
+            # 从回收站恢复某个批次：条目与副本原样搬回来
+            token = payload.get("token")
+            if not isinstance(token, str):
+                self.send_error(400, "Bad Request")
+                return
+            restored = registry.undo(token)
+            self._send_json({"ok": restored > 0, "restored": restored,
+                             "entries": registry.list(),
+                             "trash": registry.trash_batches(),
+                             "trash_items": registry.trash_items()})
+            return
+        if action == "purge":
+            # 彻底删除回收站里的某个批次（副本与记录一起没）
+            token = payload.get("token")
+            if not isinstance(token, str):
+                self.send_error(400, "Bad Request")
+                return
+            registry.purge_trash(token)
+            self._send_json({"ok": True,
+                             "entries": registry.list(),
+                             "trash": registry.trash_batches(),
+                             "trash_items": registry.trash_items()})
+            return
+        if action == "purge-all":
+            # 清空回收站
+            removed = registry.purge_all_trash()
+            self._send_json({"ok": True, "removed": removed,
+                             "entries": registry.list(),
+                             "trash": registry.trash_batches(),
+                             "trash_items": registry.trash_items()})
             return
         if action == "move":
             path = payload.get("path")

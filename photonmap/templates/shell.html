@@ -196,27 +196,6 @@
                border-radius: 3px; cursor: pointer; }
   .place-act:hover { color: #e8eaed; background: #262e37; }
 
-  /* 删除后的撤销条：贴着左下角，30 秒后自动收起（数据还在服务端，
-     随时能再撤）。删错了不用重导 —— 这是给「顺手点掉」兜底。 */
-  #geo-undo { position: fixed; left: 12px; bottom: 12px; z-index: 12000;
-              max-width: 340px; display: flex; align-items: center; gap: 10px;
-              padding: 9px 12px; font-size: 12px; color: #e8eaed;
-              background: #1d242b; border: 1px solid #3a4753; border-radius: 6px;
-              box-shadow: 0 6px 20px rgba(0, 0, 0, .45); }
-  #geo-undo[hidden] { display: none; }
-  #geo-undo .undo-text { flex: 1; min-width: 0; line-height: 1.45;
-                         overflow: hidden; text-overflow: ellipsis; }
-  #geo-undo .undo-text b { color: #f0c674; font-weight: 600; }
-  #geo-undo button { flex: none; padding: 4px 12px; font-size: 12px; font-family: inherit;
-                     color: #fff; background: #1d4e86; border: 1px solid #6ea8fe;
-                     border-radius: 4px; cursor: pointer; }
-  #geo-undo button:hover { background: #2a5f9e; }
-  #geo-undo button:disabled { opacity: .5; cursor: default; }
-  #geo-undo .undo-dismiss { flex: none; padding: 4px 8px; font-size: 12px;
-                            font-family: inherit; color: #9aa0a6; background: transparent;
-                            border: 1px solid #2f3740; border-radius: 4px; cursor: pointer; }
-  #geo-undo .undo-dismiss:hover { color: #e8eaed; background: #262e37; }
-
   /* 设置里的文件夹管理 */
   #folder-list .folder-row { display: flex; gap: 6px; align-items: center; padding: 3px 0; }
   #folder-list .folder-row .path { flex: none; max-width: 55%; font-size: 12px; color: #e8eaed;
@@ -430,6 +409,28 @@
   #trash-head .danger:hover:not(:disabled) { background: #2a2326; }
   #trash-head .danger:disabled { opacity: .5; cursor: not-allowed; }
 
+  /* 地点回收站：跟照片回收站同一套样式，位置在它下面 */
+  #geo-trash-head { cursor: pointer; user-select: none; }
+  #geo-trash-list { padding: 2px 16px 8px; }
+  #geo-trash-list .trash-row { display: flex; gap: 8px; align-items: center; padding: 5px 0;
+                               border-bottom: 1px solid #1b2026; }
+  #geo-trash-list .trash-row .meta { flex: 1; min-width: 0; }
+  #geo-trash-list .trash-row .nm { font-size: 12px; color: #e8eaed; overflow: hidden;
+                                   text-overflow: ellipsis; white-space: nowrap; }
+  #geo-trash-list .trash-row .hint { font-size: 11px; color: #9aa0a6; overflow: hidden;
+                                     text-overflow: ellipsis; white-space: nowrap; }
+  #geo-trash-list .trash-row .acts { flex: none; display: flex; gap: 4px; }
+  #geo-trash-list .trash-row button { padding: 3px 8px; font-size: 11px; font-family: inherit;
+                                      background: #1d242b; color: #c3c9d0; border: 1px solid #2f3740;
+                                      border-radius: 4px; cursor: pointer; }
+  #geo-trash-list .trash-row button:hover:not(:disabled) { background: #262e37; }
+  #geo-trash-list .trash-row button.danger { border-color: #7a3b3b; color: #f0a0a0; }
+  #geo-trash-head .danger { margin-left: 6px; padding: 2px 8px; font-size: 11px; font-family: inherit;
+                            background: #1d242b; color: #f0a0a0; border: 1px solid #7a3b3b;
+                            border-radius: 4px; cursor: pointer; }
+  #geo-trash-head .danger:hover:not(:disabled) { background: #2a2326; }
+  #geo-trash-head .danger:disabled { opacity: .5; cursor: not-allowed; }
+
   /* 定位确认浮层 */
   /* 定位浮层不再自带地图：直接在下面的主地图上拖动标记，这里只是底部工具栏 */
   #locate { position: fixed; left: 0; right: 0; bottom: 0; z-index: 9000;
@@ -513,12 +514,6 @@
     <button type="button" id="geo-search-go">搜索</button>
   </div>
   <div id="geo-results"></div>
-  <!-- 删除后的撤销条：手滑点错还能捞回来 -->
-  <div id="geo-undo" hidden>
-    <span class="undo-text" id="geo-undo-text"></span>
-    <button type="button" id="geo-undo-btn">撤销</button>
-    <button type="button" id="geo-undo-dismiss" title="关掉这条提示（东西还在回收站里）">✕</button>
-  </div>
   <!-- 设置面板放在「待确认定位 / 按时间分组」这些还没定位置的照片之前。
        面板里只放设置项，顺序是「从上到下」的使用顺序：回收站 → 密钥 → 开关 → 照片文件夹。
        已导入的「地点」不放在设置里：设置面板默认收起，地点得常驻在侧栏，
@@ -530,6 +525,14 @@
       <button type="button" id="trash-purge-all" class="danger" hidden>清空</button>
     </div>
     <div id="trash-list" hidden></div>
+
+    <!-- 被删除的地点（导入的地理文件）：跟照片一样进回收站，保留 30 天。
+         以前删除只弹一条「可撤销」提示条，30 秒后消失，东西在服务端放着
+         但页面上再也找不回来 —— 现在直接列在这里。 -->
+    <div class="section" id="geo-trash-head" title="点开看被删除的地点">地点回收站 <span id="geo-trash-count">0</span>
+      <button type="button" id="geo-trash-purge-all" class="danger" hidden>清空</button>
+    </div>
+    <div id="geo-trash-list" hidden></div>
 
     <label>百度地图 AK</label>
     <input id="key-baidu" type="password" placeholder="没有 AK 时无法使用百度地图" />

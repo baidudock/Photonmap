@@ -257,12 +257,9 @@ async function loadGeoFiles() {
     const data = await res.json();
     GEO_FOLDERS = data.folders || [];
     postToFrame({ type: 'photonmap:load-geofiles', entries: data.entries || [] });
-    /* 刷新后回收站里还有东西（比如刚才删完就关了页面）：给个撤销入口。
-       已经在显示的提示条不覆盖 —— 用户刚点的那个优先。 */
-    const trash = data.trash || [];
-    if (trash.length && undoBar.hidden) {
-      showUndoBar(trash[trash.length - 1], true);
-    }
+    /* 删除的地点进回收站区（保留 30 天）。以前这里弹「可撤销」提示条，
+       30 秒后消失、页面上再也找不回来 —— 现在直接列在设置里的回收站。 */
+    renderGeoTrash(data.trash_items || []);
   } catch (err) {
     /* 服务暂时不可用：下一轮轮询会再试 */
   }
@@ -281,67 +278,124 @@ async function geoAction(action, extra) {
   return data;
 }
 
-/* ---------------------------------------------------------------- 撤销
-   删除只是把条目与副本移进服务端回收站（磁盘原文件一律不动），所以
-   点错了能原样捞回来。提示条 30 秒后自动收起，但东西还在回收站里 ——
-   刷新页面还能再撤。 */
-const UNDO_BAR_MS = 30000;
-const undoBar = document.getElementById('geo-undo');
-const undoText = document.getElementById('geo-undo-text');
-const undoBtn = document.getElementById('geo-undo-btn');
-const undoDismiss = document.getElementById('geo-undo-dismiss');
-let undoToken = '';
-let undoTimer = null;
+/* ---------------------------------------------------------------- 地点回收站
+   删除地点（导入的地理文件）= 条目与副本移进服务端回收站，
+   磁盘原文件一律不动。回收站保留 30 天，页面上直接能看见、能恢复。
 
-function showUndoBar(batch, stale) {
-  if (!batch || !batch.token) return;
-  undoToken = batch.token;
-  const label = batch.label || '所选内容';
-  const count = batch.count || 1;
-  /* 文字走 textContent：路径来自本地磁盘，当不可信数据处理 */
-  undoText.textContent = '已删除「' + label + '」'
-    + (count > 1 ? ' 等 ' + count + ' 项' : '') + '，';
-  const strong = document.createElement('b');
-  strong.textContent = '可撤销';
-  undoText.appendChild(strong);
-  undoText.appendChild(document.createTextNode(stale ? '' : '（30 秒内）'));
-  undoBar.hidden = false;
-  undoBtn.disabled = false;
-  undoBtn.textContent = '撤销';
-  if (undoTimer) clearTimeout(undoTimer);
-  /* 页面刷新后捞回来的旧删除：不再限时，倒计时只对刚删的那次有意义 */
-  if (!stale) {
-    undoTimer = setTimeout(hideUndoBar, UNDO_BAR_MS);
-  } else {
-    undoTimer = null;
+   以前是弹一条「可撤销」提示条：30 秒后自动收起，页面上再也找不到入口，
+   用户反馈「老出现可撤销提示」很烦 —— 现在没有提示条了，回收站区是常驻的。 */
+const geoTrashHead = document.getElementById('geo-trash-head');
+const geoTrashCount = document.getElementById('geo-trash-count');
+const geoTrashList = document.getElementById('geo-trash-list');
+const geoTrashPurgeAll = document.getElementById('geo-trash-purge-all');
+
+/* 同一次删除可能是一个批次里的多个文件；恢复是按批次来的，
+   所以同一批次的行要归到一起，恢复按钮也只挂一个。 */
+function renderGeoTrash(items) {
+  const list = Array.isArray(items) ? items : [];
+  geoTrashCount.textContent = String(list.length);
+  geoTrashPurgeAll.hidden = !list.length;
+  geoTrashList.textContent = '';
+  if (!list.length) {
+    geoTrashList.hidden = true;
+    return;
   }
+
+  /* 按批次分组：同一批次的文件挨在一起，恢复按钮放在组标题上 */
+  const groups = new Map();
+  list.forEach(function (item) {
+    const token = item.token || '';
+    if (!groups.has(token)) groups.set(token, []);
+    groups.get(token).push(item);
+  });
+
+  const fragment = document.createDocumentFragment();
+  groups.forEach(function (rows, token) {
+    const head = document.createElement('div');
+    head.className = 'trash-row';
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const nm = document.createElement('div');
+    nm.className = 'nm';
+    /* 文字走 textContent：路径来自本地磁盘，当不可信数据处理 */
+    nm.textContent = rows.length === 1
+      ? (rows[0].name || '未命名')
+      : (rows[0].name || '未命名') + ' 等 ' + rows.length + ' 项';
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    const days = rows[0].days_left;
+    hint.textContent = days > 0
+      ? days + ' 天后过期'
+      : '即将过期';
+    meta.appendChild(nm);
+    meta.appendChild(hint);
+    head.appendChild(meta);
+
+    const acts = document.createElement('div');
+    acts.className = 'acts';
+    const restore = document.createElement('button');
+    restore.type = 'button';
+    restore.textContent = '恢复';
+    restore.title = '把这个地点放回地图（副本原样搬回）';
+    restore.addEventListener('click', async function () {
+      restore.disabled = true;
+      restore.textContent = '恢复中…';
+      try {
+        const data = await geoAction('restore', { token: token });
+        PhotoMap.toast(data.restored
+          ? '已恢复 ' + data.restored + ' 项'
+          : '没找到可恢复的内容');
+      } catch (err) {
+        restore.disabled = false;
+        restore.textContent = '恢复';
+        alert('恢复失败：' + err.message);
+      }
+    });
+    acts.appendChild(restore);
+    head.appendChild(acts);
+    fragment.appendChild(head);
+
+    /* 一批里有多个文件时，把名字逐条列出来 */
+    if (rows.length > 1) {
+      rows.slice(1).forEach(function (row) {
+        const line = document.createElement('div');
+        line.className = 'trash-row';
+        const lineMeta = document.createElement('div');
+        lineMeta.className = 'meta';
+        const lineNm = document.createElement('div');
+        lineNm.className = 'nm';
+        lineNm.textContent = row.name || '未命名';
+        lineMeta.appendChild(lineNm);
+        line.appendChild(lineMeta);
+        fragment.appendChild(line);
+      });
+    }
+  });
+
+  geoTrashList.appendChild(fragment);
+  geoTrashList.hidden = false;
 }
 
-function hideUndoBar() {
-  undoBar.hidden = true;
-  undoToken = '';
-  if (undoTimer) { clearTimeout(undoTimer); undoTimer = null; }
-}
-
-undoBtn.addEventListener('click', async function () {
-  if (!undoToken) return;
-  const token = undoToken;
-  undoBtn.disabled = true;
-  undoBtn.textContent = '撤销中…';
-  try {
-    const data = await geoAction('undo', { token: token });
-    hideUndoBar();
-    PhotoMap.toast(data.restored
-      ? '已撤销，' + data.restored + ' 项回来了'
-      : '没找到可撤销的内容');
-  } catch (err) {
-    undoBtn.disabled = false;
-    undoBtn.textContent = '撤销';
-    alert('撤销失败：' + err.message);
-  }
+geoTrashHead.addEventListener('click', async function (event) {
+  if (event.target && event.target.id === 'geo-trash-purge-all') return;
+  geoTrashList.hidden = !geoTrashList.hidden;
 });
 
-undoDismiss.addEventListener('click', hideUndoBar);
+geoTrashPurgeAll.addEventListener('click', async function (event) {
+  event.stopPropagation();
+  if (!confirm('清空地点回收站？\n里面的副本会彻底删除，找不回来。')) return;
+  geoTrashPurgeAll.disabled = true;
+  try {
+    const data = await geoAction('purge-all', {});
+    PhotoMap.toast(data.removed
+      ? '已清空，' + data.removed + ' 项被彻底删除'
+      : '回收站本来就是空的');
+  } catch (err) {
+    alert('清空失败：' + err.message);
+  } finally {
+    geoTrashPurgeAll.disabled = false;
+  }
+});
 
 /* 按文件聚合：一个文件可能有多个地点，操作按钮只挂一次 */
 function groupPlaces(list) {
@@ -453,24 +507,24 @@ function renderFolderRow(dir, depth, body) {
 }
 
 /* 删整个文件夹：导入副本连副本一起移走，磁盘上的原文件一概不动。
-   删完弹一条撤销提示 —— 顺手点错还能捞回来。 */
+   删掉的东西进回收站（保留 30 天），设置里的「地点回收站」能恢复。 */
 function renderRemoveFolderButton(dir) {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'place-act place-folder-act';
   button.textContent = '删除';
-  button.title = '删除这个文件夹及其中的文件（删了还能撤销）';
+  button.title = '删除这个文件夹及其中的文件（删了进回收站，30 天内可恢复）';
   button.addEventListener('click', async function (ev) {
     ev.stopPropagation();
     const total = countFiles(dir);
     const tip = '删除文件夹「' + dir.name + '」'
       + (total ? '及其中的 ' + total + ' 个文件' : '')
-      + '？\n导入的副本会被移走，磁盘上的原文件不受影响。\n（删完还能撤销）';
+      + '？\n导入的副本会被移走，磁盘上的原文件不受影响。\n'
+      + '（删掉的东西在回收站里保留 30 天，之后自动清除）';
     if (!confirm(tip)) return;
     try {
-      const data = await geoAction('remove-folder', { folder: dir.path });
-      const batch = (data.trash || [])[data.trash.length - 1];
-      showUndoBar(batch);
+      await geoAction('remove-folder', { folder: dir.path });
+      PhotoMap.toast('已移到回收站，30 天内可以恢复');
     } catch (err) {
       alert('删除失败：' + err.message);
     }
@@ -574,17 +628,17 @@ function renderRemoveButton(group) {
   button.type = 'button';
   button.className = 'place-act';
   button.textContent = '移除';
-  button.title = '从地图移除（移除后还能撤销）';
+  button.title = '从地图移除（移除后进回收站，30 天内可恢复）';
   button.addEventListener('click', async function () {
     const isCopy = group.source === 'import';
     const tip = isCopy
-      ? '从地图移除「' + group.file + '」？\n导入的副本会被移走，磁盘上的原文件不受影响。\n（移除后还能撤销）'
+      ? '从地图移除「' + group.file + '」？\n导入的副本会被移走，磁盘上的原文件不受影响。\n'
+        + '（移除的东西在回收站里保留 30 天，之后自动清除）'
       : '从地图移除「' + group.file + '」？磁盘文件不会删除。';
     if (!confirm(tip)) return;
     try {
-      const data = await geoAction('remove', { path: group.path });
-      const batch = (data.trash || [])[data.trash.length - 1];
-      showUndoBar(batch);
+      await geoAction('remove', { path: group.path });
+      PhotoMap.toast('已移到回收站，30 天内可以恢复');
     } catch (err) {
       alert('移除失败：' + err.message);
     }

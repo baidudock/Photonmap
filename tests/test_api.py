@@ -325,6 +325,125 @@ def test_geofiles_api_undo_requires_valid_token(photo_dir, tmp_path):
         server.server_close()
 
 
+def test_geofiles_api_lists_trash_items(photo_dir, tmp_path):
+    """回收站区要能列出被删掉的地点（含还剩几天过期）。"""
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+    origin = tmp_path / "西湖.geojson"
+    origin.write_text('{"type":"FeatureCollection","features":[]}', encoding="utf-8")
+    payload = base64.b64encode(origin.read_bytes()).decode("ascii")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        with _post_json(base, "/api/geofiles/upload", {
+            "session": server.session,
+            "files": [{
+                "name": "西湖.geojson",
+                "rel": "旅行/西湖.geojson",
+                "folder": "旅行",
+                "data": payload,
+            }],
+        }) as res:
+            json.loads(res.read().decode("utf-8"))
+
+        with _post_json(base, "/api/geofiles", {
+            "action": "remove-folder", "folder": "旅行", "session": server.session,
+        }) as res:
+            removed = json.loads(res.read().decode("utf-8"))
+        assert len(removed["trash_items"]) == 1
+        item = removed["trash_items"][0]
+        assert item["name"] == "旅行/西湖.geojson"
+        assert item["days_left"] == 30
+        assert item["token"]
+
+        # 刷新页面时 GET /api/geofiles 也要带上回收站明细
+        with urllib.request.urlopen(base + "/api/geofiles") as res:
+            listing = json.loads(res.read().decode("utf-8"))
+        assert len(listing["trash_items"]) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_geofiles_api_purge_deletes_copy_for_good(photo_dir, tmp_path):
+    """彻底删除：副本没了，条目也不会回来。"""
+    work = tmp_path / "work"
+    server = build_server(photo_dir, TILES, workdir=work, port=0)
+    origin = tmp_path / "西湖.geojson"
+    origin.write_text('{"type":"FeatureCollection","features":[]}', encoding="utf-8")
+    payload = base64.b64encode(origin.read_bytes()).decode("ascii")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        with _post_json(base, "/api/geofiles/upload", {
+            "session": server.session,
+            "files": [{
+                "name": "西湖.geojson",
+                "rel": "旅行/西湖.geojson",
+                "folder": "旅行",
+                "data": payload,
+            }],
+        }) as res:
+            json.loads(res.read().decode("utf-8"))
+
+        with _post_json(base, "/api/geofiles", {
+            "action": "remove-folder", "folder": "旅行", "session": server.session,
+        }) as res:
+            removed = json.loads(res.read().decode("utf-8"))
+        token = removed["trash"][0]["token"]
+
+        with _post_json(base, "/api/geofiles", {
+            "action": "purge", "token": token, "session": server.session,
+        }) as res:
+            purged = json.loads(res.read().decode("utf-8"))
+        assert purged["trash"] == []
+        assert purged["trash_items"] == []
+        assert purged["entries"] == []
+        assert not list((work / "geofiles-trash").rglob("*.geojson"))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_geofiles_api_purge_all(photo_dir, tmp_path):
+    """清空回收站。"""
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+    origin = tmp_path / "西湖.geojson"
+    origin.write_text('{"type":"FeatureCollection","features":[]}', encoding="utf-8")
+    payload = base64.b64encode(origin.read_bytes()).decode("ascii")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        with _post_json(base, "/api/geofiles/upload", {
+            "session": server.session,
+            "files": [{
+                "name": "西湖.geojson",
+                "rel": "旅行/西湖.geojson",
+                "folder": "旅行",
+                "data": payload,
+            }],
+        }) as res:
+            json.loads(res.read().decode("utf-8"))
+
+        with _post_json(base, "/api/geofiles", {
+            "action": "remove-folder", "folder": "旅行", "session": server.session,
+        }) as res:
+            json.loads(res.read().decode("utf-8"))
+
+        with _post_json(base, "/api/geofiles", {
+            "action": "purge-all", "session": server.session,
+        }) as res:
+            purged = json.loads(res.read().decode("utf-8"))
+        assert purged["removed"] == 1
+        assert purged["trash"] == []
+        assert purged["trash_items"] == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_geofiles_content_rejects_unregistered_path(photo_dir, tmp_path):
     server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
     other = tmp_path / "secret.geojson"
