@@ -221,3 +221,81 @@ def test_locate_prune_sidecars_keeps_mismatched(photo_dir):
     ])
     assert code == 0
     assert read_sidecar(photo_dir / "IMG_0001.jpg") is not None
+
+
+def test_中文输出不受cp1252控制台影响():
+    """GitHub Actions 的 Windows runner 控制台是 cp1252，中文编不进去。
+
+    程序里到处 print 中文（`serve` 的启动横幅、`scan` 的结果表……），
+    一行 print("照片地图服务已启动：…") 就会抛 UnicodeEncodeError ——
+    2026-12-08 的 CI 冒烟测试就是这么炸的，报错位置 0-9 正好是那 10 个字。
+
+    这个坑在中文 Windows 上永远复现不出来（控制台本来就是 UTF-8），
+    所以必须靠测试把它钉住：把 stdout 换成 cp1252 再调一次。
+    """
+    import io
+    import sys
+
+    from photonmap import cli
+
+    original = sys.stdout
+    try:
+        sys.stdout = io.TextIOWrapper(
+            io.BytesIO(), encoding="cp1252", errors="strict"
+        )
+        cli._ensure_utf8_stdio()
+        # 不抛异常就说明 reconfigure 生效了
+        sys.stdout.write("照片地图服务已启动：http://127.0.0.1:8765/\n")
+        sys.stdout.flush()
+    finally:
+        sys.stdout = original
+
+
+def test_ensure_utf8_stdio存在且可调用():
+    """入口脚本（packaging/cli_entry.py）靠它兜住非 UTF-8 控制台。
+
+    打包入口不再自己实现一份 —— 统一调 cli._ensure_utf8_stdio，
+    免得两处实现漂移。这里锁住「这个函数必须还在」。
+    """
+    from photonmap import cli
+
+    assert callable(cli._ensure_utf8_stdio)
+
+
+def test_中文输出不受cp1252控制台影响():
+    """GitHub Actions 的 Windows runner 控制台是 cp1252，中文编不进去。
+
+    程序里到处 print 中文（`serve` 的启动横幅、`scan` 的结果表……），
+    一行 print("照片地图服务已启动：…") 就会抛 UnicodeEncodeError ——
+    2026-12-08 的 CI 冒烟测试就是这么炸的，报错位置 0-9 正好是那 10 个字。
+
+    这个坑在中文 Windows 上永远复现不出来（控制台本来就是 UTF-8），
+    所以必须靠测试把它钉住：把 stdout 换成 cp1252 再调一次。
+    """
+    import io
+    import sys
+
+    from photonmap import cli
+
+    original = sys.stdout
+    try:
+        sys.stdout = io.TextIOWrapper(
+            io.BytesIO(), encoding="cp1252", errors="strict"
+        )
+        cli._ensure_utf8_stdio()
+        # 不抛异常就说明 reconfigure 生效了
+        sys.stdout.write("照片地图服务已启动：http://127.0.0.1:8765/\n")
+        sys.stdout.flush()
+    finally:
+        sys.stdout = original
+
+
+def test_ensure_utf8_stdio存在且可调用():
+    """入口脚本（packaging/cli_entry.py）靠它兜住非 UTF-8 控制台。
+
+    打包入口不再自己实现一份 —— 统一调 cli._ensure_utf8_stdio，
+    免得两处实现漂移。这里锁住「这个函数必须还在」。
+    """
+    from photonmap import cli
+
+    assert callable(cli._ensure_utf8_stdio)

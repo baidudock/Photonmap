@@ -306,6 +306,12 @@ def _open_gui(directory: str) -> bool:
 
 def run_interactive() -> int:
     """跑交互式主菜单，返回进程退出码。"""
+    # 菜单自己 print 中文（MENU 里的选项、提示语），
+    # 在 cp1252 控制台上一样会 UnicodeEncodeError。
+    # cli.main() 里已经有一份，这里再调一次 —— 交互式菜单不走 main()。
+    from .cli import _ensure_utf8_stdio
+
+    _ensure_utf8_stdio()
     _set_console_title("PhotonMap")
     print(f"PhotonMap {__version__}")
     while True:

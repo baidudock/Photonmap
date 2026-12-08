@@ -26,6 +26,8 @@ def _pause() -> None:
 
 
 if __name__ == "__main__":
+    # UTF-8 的保护放在 photonmap.cli.main() 里了（所有入口共用一份），
+    # 这里不用重复 —— 双击进交互式菜单时，run_interactive() 自己会调。
     argv = sys.argv[1:]
     if not argv:
         from photonmap.interactive import run_interactive

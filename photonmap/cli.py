@@ -27,6 +27,34 @@ log = logging.getLogger("photonmap")
 FORMATS = ("kml", "geojson", "leaflet", "google", "baidu", "amap")
 
 
+def _ensure_utf8_stdio() -> None:
+    """强制 stdout/stderr 用 UTF-8，别让非 UTF-8 控制台把中文输出打死。
+
+    Windows 控制台的代码页跟着系统 locale 走：英文版 / 区域设置非中文的机器
+    是 cp1252，中文根本编不进去。程序里到处 print 中文 ——
+    `serve` 的启动横幅（"照片地图服务已启动：…"）、`scan` 的结果表、
+    `locate` 的提示……于是一行 print 就抛 UnicodeEncodeError。
+
+    2026-12-08 的 CI 冒烟测试就是这么炸的：GitHub Actions 的 Windows runner
+    默认 cp1252，`serve` 子进程刚启动就 UnicodeEncodeError 退出（code 2），
+    报错位置 0-9 正好是那行 10 个字的横幅。
+
+    这个坑本地复现不出来 —— 中文 Windows 控制台本来就是 UTF-8。
+    所以不能靠「换个环境就好了」，得在程序里自己兜住。
+
+    放在 main() 里而不是各入口脚本里：这样 `python -m photonmap`、
+    打包后的 PhotonMapCli.exe、交互式菜单全都覆盖到，不会漏。
+
+    reconfigure 只改编码不改 errors；万一拿不到（被重定向成不支持的对象），
+    就退回 errors="replace"，至少不抛异常。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
+
+
 def _setup_logging(verbose: bool) -> None:
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
@@ -755,6 +783,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)
