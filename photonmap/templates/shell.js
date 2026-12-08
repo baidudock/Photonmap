@@ -253,6 +253,11 @@ let GEO_FOLDERS = [];
    但**只有内容真的变了才重发** —— 每次都发的话 iframe 会 clear + 重画，
    地图上的地点会肉眼可见地闪。 */
 let GEO_FINGERPRINT = null;
+/* 待确认的指纹：发出去了，等 iframe 回 ack */
+let GEO_PENDING_FINGERPRINT = null;
+/* 已经重试了几轮还没等到 ack。超过上限就不再每轮重发（内容变了会重置） */
+let GEO_ACK_ROUNDS = 0;
+const GEO_ACK_MAX_ROUNDS = 20;
 
 function geoFingerprint(entries, folders) {
   const list = Array.isArray(entries) ? entries : [];
@@ -276,16 +281,22 @@ async function loadGeoFiles(options) {
     GEO_FOLDERS = data.folders || [];
     const entries = data.entries || [];
     const fingerprint = geoFingerprint(entries, GEO_FOLDERS);
-    if (force || fingerprint !== GEO_FINGERPRINT) {
-      GEO_FINGERPRINT = fingerprint;
+    /* 内容变了要重发；内容没变但还没收到 iframe 的确认，也要重发 ——
+       那说明上一条消息没送到（iframe 当时没就绪）。
+       **指纹只在 iframe 回 ack 之后才记下来**（见上面的说明）。 */
+    const waitingAck = GEO_ACK_ROUNDS > 0 && GEO_ACK_ROUNDS <= GEO_ACK_MAX_ROUNDS;
+    if (force || fingerprint !== GEO_FINGERPRINT || waitingAck) {
       /* 单独 try：往 iframe 发消息失败（iframe 正在重载、contentWindow
          还没就绪）不能连累下面的回收站刷新 —— 两件事互不依赖。
          以前共用一个 try，结果 iframe 一抖回收站就不更新了。 */
       try {
         postToFrame({ type: 'photonmap:load-geofiles', entries: entries });
+        /* 记下「在等确认」，指纹等 ack 回来再写进 GEO_FINGERPRINT */
+        GEO_PENDING_FINGERPRINT = fingerprint;
+        GEO_ACK_ROUNDS += 1;
       } catch (err) {
-        /* 下一轮轮询会重发（指纹没变时靠 force 兜底：iframe load 会再调一次） */
-        GEO_FINGERPRINT = null;
+        /* 下一轮轮询会重发（靠 GEO_ACK_ROUNDS 兜底） */
+        GEO_ACK_ROUNDS += 1;
       }
     }
     /* 删除的地点进回收站区（保留 30 天）。以前这里弹「可撤销」提示条，
@@ -3053,6 +3064,16 @@ window.addEventListener('message', function (event) {
   /* 地图 iframe 导入地理文件后回报的地点列表 */
   if (data.type === 'photonmap:places') {
     renderPlaces(data.places);
+    return;
+  }
+  /* iframe 确认收到了地理文件快照：这时才把指纹记下来，
+     下一轮内容没变化就不用再发（见 loadGeoFiles 上面的说明）。 */
+  if (data.type === 'photonmap:geofiles-ack') {
+    if (GEO_PENDING_FINGERPRINT !== null) {
+      GEO_FINGERPRINT = GEO_PENDING_FINGERPRINT;
+      GEO_PENDING_FINGERPRINT = null;
+    }
+    GEO_ACK_ROUNDS = 0;
     return;
   }
   /* 地图左上角「导入」按钮选好的文件：入库交给这一侧 */

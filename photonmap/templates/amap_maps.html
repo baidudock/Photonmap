@@ -994,6 +994,10 @@ window.addEventListener('message', function (event) {
   if (data.type === 'photonmap:load-geofiles') {
     geo.clear();
     geo.loadEntries(data.entries || []);
+    /* 回一个确认：壳页面收到才算这条消息真的送到了。
+       以前壳页面「发出去就算数」，给还没就绪的 iframe 发消息会静默丢掉，
+       指纹却已经记上 —— 后面内容没变就再也不发，地点列表永远空着。 */
+    postToParent({ type: 'photonmap:geofiles-ack' });
     return;
   }
   /* 就地改位置：在主地图上放一个可拖动的标记 */
