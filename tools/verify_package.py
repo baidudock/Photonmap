@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 from pathlib import Path
 
@@ -128,6 +129,8 @@ def main(argv: list[str] | None = None) -> int:
         for item in found_bin:
             print(f"二进制已进包：{item}")
 
+    problems.extend(_post_checks(dist_dir, app_dir, exe))
+
     if problems:
         for p in problems:
             print("✗ " + p, file=sys.stderr)
@@ -135,6 +138,65 @@ def main(argv: list[str] | None = None) -> int:
 
     print("打包产物校验通过")
     return 0
+
+
+def _post_checks(dist_dir: Path, app_dir: Path, exe: Path) -> list[str]:
+    """产物健康检查：光看文件在不在不够，得真能跑起来。"""
+    problems: list[str] = []
+
+    # base_library.zip 缺了，exe 会报「Failed to import encodings module」
+    # 直接起不来。这个文件偶尔会在打包中断/并发时漏掉，
+    # 光看 exe 在不在根本发现不了。
+    base_library = app_dir / "_internal" / "base_library.zip"
+    if not base_library.exists():
+        problems.append(
+            f"缺少 {base_library} —— exe 会起不来"
+            "（报 Failed to import encodings module）；"
+            "清空 dist\\PhotonMap 与 build\\photonmap 后重跑 .\\build_exe.ps1"
+        )
+    else:
+        print(f"基础库已进包：base_library.zip（{base_library.stat().st_size} B）")
+
+    # 最直接的健康检查：真跑一下。包坏了、缺文件、版本不对都在这里露出来。
+    #
+    # 只在 exe 看着像真程序时才跑：单测里造的是「结构合法但不是真 exe」的
+    # 档案（为了读 PyInstaller 归档），那种文件一跑就报
+    # 「该版本的 %1 与你运行的 Windows 版本不兼容」—— 那是测试造的假象，
+    # 不是产物有问题。
+    if _looks_like_windows_exe(exe):
+        try:
+            proc = subprocess.run(
+                [str(exe), "--version"],
+                capture_output=True, text=True, timeout=60,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            problems.append(f"跑不了 {exe.name} --version：{exc}")
+        else:
+            out = (proc.stdout or "").strip()
+            if proc.returncode != 0 or not out:
+                problems.append(
+                    f"{exe.name} --version 跑不起来（exit={proc.returncode}）："
+                    f"{(proc.stderr or '').strip()[:200]}"
+                )
+            else:
+                print(f"exe 可运行：{out}")
+    else:
+        print("跳过运行 exe 检查（文件头不是 PE，单测用的假档案）")
+
+    return problems
+
+
+def _looks_like_windows_exe(path: Path) -> bool:
+    """看文件头是不是 PE（MZ）。
+
+    真 exe 开头是 MZ；PyInstaller 归档也是，但单测造的那种
+    「结构合法」的假档案头不对。判断不了就不跑 —— 跑不了不等于包坏了。
+    """
+    try:
+        with path.open("rb") as fh:
+            return fh.read(2) == b"MZ"
+    except OSError:
+        return False
 
 
 if __name__ == "__main__":

@@ -86,7 +86,11 @@ def _make_carchive(entries: dict[str, bytes]) -> bytes:
 
 
 def _make_dist(tmp_path: Path, modules: list[str], binaries: list[str] | None = None) -> Path:
-    """造一个假的 dist 目录：exe 带指定模块，_internal 里放指定二进制。"""
+    """造一个假的 dist 目录：exe 带指定模块，_internal 里放指定二进制。
+
+    默认也放上 base_library.zip —— 少了它 exe 起不来，
+    校验脚本会（正确地）报错。
+    """
     dist = tmp_path / "dist"
     app = dist / "PhotonMap"
     app.mkdir(parents=True)
@@ -94,6 +98,7 @@ def _make_dist(tmp_path: Path, modules: list[str], binaries: list[str] | None = 
 
     internal = app / "_internal"
     internal.mkdir()
+    (internal / "base_library.zip").write_bytes(b"PK\x03\x04")
     for name in binaries or []:
         (internal / name).write_bytes(b"x")
     return dist
@@ -157,6 +162,24 @@ def test_必检模块清单包含piexif():
 def test_必检模块清单包含pillow_heif():
     """缺 pillow_heif 时 HEIC/LIVP 解不了，灯箱大图直接 500。"""
     assert "pillow_heif" in vp.REQUIRED_MODULES
+
+
+@needs_pyinstaller
+def test_缺base_library时报错(tmp_path, capsys):
+    """base_library.zip 缺了，exe 会报「Failed to import encodings module」起不来。
+
+    这个文件偶尔在打包中断/并发时漏掉，光看 exe 在不在发现不了。
+    """
+    dist = _make_dist(
+        tmp_path,
+        modules=list(vp.REQUIRED_MODULES),
+        binaries=["ffmpeg-win-x86_64-v9.0.2.exe"],
+    )
+    (dist / "PhotonMap" / "_internal" / "base_library.zip").unlink()
+    assert vp.main(["--dist", str(dist)]) == 1
+    err = capsys.readouterr().err
+    assert "base_library.zip" in err
+    assert "encodings" in err
 
 
 def test_脚本强制UTF8输出_不受CI的cp1252影响():
