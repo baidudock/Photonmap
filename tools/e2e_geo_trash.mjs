@@ -81,29 +81,95 @@ async function evaluate(expression) {
   return out.result.value;
 }
 
+/* 轮询等待条件成立。全程不刷新页面（Page.reload 会触发 pagehide →
+   sendBeacon('/api/bye')，把服务端那边的会话状态搅乱），
+   而是靠侧栏自己的 2 秒轮询把界面刷到目标状态 ——
+   这也正好是真实用户的使用路径。 */
+async function waitUntil(expression, label, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  while (Date.now() < deadline) {
+    last = await evaluate(expression);
+    if (last) return last;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  throw new Error('等待超时：' + label + '（最后一次=' + JSON.stringify(last) + '）');
+}
+
 /* 页面里直接调 API 的小工具：session 从 #pm-config 读 */
 const PAGE_API = `
   const PM_SESSION = JSON.parse(
     document.getElementById('pm-config').textContent
   ).session || '';
+  /* 显式检查状态码与响应体：服务端出错时返回的是 HTML 错误页，
+     直接 res.json() 只会得到「Unexpected token '<'」，看不出真实原因。 */
+  const pmRead = async (res, label) => {
+    const text = await res.text();
+    if (!res.ok) {
+      throw new Error(label + ' → HTTP ' + res.status + '：' + text.slice(0, 160));
+    }
+    try {
+      return JSON.parse(text);
+    } catch (err) {
+      throw new Error(label + ' 返回的不是 JSON：' + text.slice(0, 160));
+    }
+  };
   const pmPost = (body) => fetch('/api/geofiles', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(Object.assign({ session: PM_SESSION }, body))
-  }).then((r) => r.json());
-  const pmList = () => fetch('/api/geofiles', { cache: 'no-store' }).then((r) => r.json());
+  }).then((r) => pmRead(r, 'POST ' + (body && body.action)));
+  const pmList = () => fetch('/api/geofiles', { cache: 'no-store' })
+    .then((r) => pmRead(r, 'GET /api/geofiles'));
 `;
 
-/* 造一个真的 KML：服务端要复制这个文件，路径必须真实存在 */
-const dir = mkdtempSync(join(tmpdir(), 'pm_trash_'));
-const kml = join(dir, '西湖.kml');
-writeFileSync(kml, `<?xml version="1.0" encoding="UTF-8"?>
+/* 造一个真的 KML：服务端要复制这个文件，路径必须真实存在 */const dir = mkdtempSync(join(tmpdir(), 'pm_trash_'));
+const makeKml = (name, lon, lat) => {
+  const file = join(dir, `${name}.kml`);
+  writeFileSync(file, `<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2"><Document>
-<Placemark><name>断桥</name><Point><coordinates>120.1477,30.2465,0</coordinates></Point></Placemark>
+<Placemark><name>${name}</name><Point><coordinates>${lon},${lat},0</coordinates></Point></Placemark>
 </Document></kml>
 `, 'utf8');
+  return file;
+};
+const kml = makeKml('西湖', 120.1477, 30.2465);
+const kml2 = makeKml('灵隐寺', 120.1021, 30.2408);
 
 try {
+  /* 0) 清场。所有 e2e 脚本共用同一个测试服务（同一个 workdir），前面的
+        脚本可能留下地理文件与回收站条目 —— 不清掉的话「空回收站」这类
+        断言会误报，而且本脚本自己也会把状态留给后面的脚本。 */
+  const cleaned = await evaluate(`(async () => {
+    ${PAGE_API}
+    const list = await pmList();
+    for (const entry of (list.entries || [])) {
+      await pmPost({ action: 'remove', path: entry.path });
+    }
+    await pmPost({ action: 'purge-all' });
+    const after = await pmList();
+    return {
+      entries: (after.entries || []).length,
+      items: (after.trash_items || []).length
+    };
+  })()`);
+  check('开场清场：服务端没有残留的地点与回收站条目',
+    cleaned.entries === 0 && cleaned.items === 0,
+    'entries=' + cleaned.entries + ' items=' + cleaned.items);
+
+  /* 清场后刷新一次页面：服务端已经是空的，刷新后侧栏与回收站都从零开始。
+     不刷新的话，上一个脚本留下的地点行还挂在界面上 —— 等轮询去清它
+     不可靠（iframe 收到空列表后不一定回报，侧栏就一直显示旧行）。 */
+  await send('Page.reload', {}, session);
+  await waitUntil(
+    `document.getElementById('geo-trash-count').textContent.trim() === '0'`
+    + ` && document.querySelectorAll('#places-list .place-file-row').length === 0`,
+    '刷新后界面回到干净状态',
+    30000
+  );
+  /* 刷新后 confirm 的覆盖会丢，重新设一次（后面要点删除/彻底删除） */
+  await evaluate('window.confirm = () => true');
+
   /* 1) 回收站区在设置面板里，初始为空、收起 */
   const initial = await evaluate(`(() => {
     const head = document.getElementById('geo-trash-head');
@@ -157,10 +223,18 @@ try {
 
   /* 3) 刷新页面，让侧栏把导入的文件列出来（geofiles 不参与 2 秒轮询，
         只在页面加载与 geoAction 之后拉取）。
-        地点列表要等地图 iframe 解析完 KML 再回报，所以这里轮询等，不写死等待时长。 */
+        地点列表要等地图 iframe 解析完 KML 再回报，所以这里轮询等，不写死等待时长。
+
+        轮询次数给到 60 次（≈48 秒）：这条链是
+        页面重载 → iframe 起来 → 解析 KML → postMessage 回来 → 渲染地点行，
+        五步串行，CI runner 上机器忙的时候 16 秒不够用。
+        2026-12-08 就因为这个超时把 CI 弄红过（本地连跑三次挂了两次），
+        而且挂的是「刷新侧栏后地图回报了导入的地点 rows=0」——
+        后面十几项全跟着塌，因为地点都没列出来。
+        多等一会儿不花钱，少一次假失败省事。 */
   await send('Page.reload', {}, session);
   let placeRows = 0;
-  for (let i = 0; i < 20; i += 1) {
+  for (let i = 0; i < 60; i += 1) {
     await new Promise((r) => setTimeout(r, 800));
     const n = await evaluate(
       `document.querySelectorAll('#places-list .place-file-row').length`
@@ -186,38 +260,52 @@ try {
   check('每个文件行都挂着「移除」按钮',
     hasRemoveBtn.found === true, 'rows=' + hasRemoveBtn.rows);
 
-  /* 点删除后 geoAction 内部会 loadGeoFiles → renderGeoTrash，稍等它跑完 */
-  await new Promise((r) => setTimeout(r, 1500));
-
-  const afterDelete = await evaluate(`(() => {
-    const panel = document.getElementById('settings');
-    const list = document.getElementById('geo-trash-list');
-    const count = document.getElementById('geo-trash-count');
-    const purge = document.getElementById('geo-trash-purge-all');
-    const rows = Array.from(list.querySelectorAll('.trash-row'));
-    const hint = list.querySelector('.trash-row .hint');
-    const btn = list.querySelector('.trash-row button');
-    const wasHidden = panel ? panel.hidden : null;
-    if (panel) panel.hidden = false;
-    const box = list.getBoundingClientRect();
-    const btnBox = btn ? btn.getBoundingClientRect() : null;
-    if (panel) panel.hidden = wasHidden;
-    return {
-      listHidden: list.hidden,
-      count: count.textContent.trim(),
-      purgeHidden: purge ? purge.hidden : null,
-      rows: rows.map((r) => r.textContent.replace(/\\s+/g, ' ').trim()),
-      hint: hint ? hint.textContent.trim() : '',
-      listWidth: box.width,
-      placeRows: document.querySelectorAll('#places-list .place-file-row').length,
-      undoBar: !!document.getElementById('geo-undo'),
-      btn: btn ? {
-        text: btn.textContent.trim(),
-        width: btnBox.width,
-        height: btnBox.height
-      } : null
-    };
-  })()`);
+  /* 点删除后 geoAction 内部会 loadGeoFiles → renderGeoTrash，稍等它跑完。
+     这里轮询等，不写死时长 —— 删除是「点击 → HTTP → 重新拉注册表 → 重画」，
+     一圈异步下来 1.5 秒不一定够（CI runner 忙的时候更不够）。
+     2026-12-08 就是这里超时，导致后面十几项一起塌。 */
+  let afterDelete = null;
+  for (let i = 0; i < 30; i += 1) {
+    await new Promise((r) => setTimeout(r, 400));
+    const snap = await evaluate(`(() => {
+      const panel = document.getElementById('settings');
+      const list = document.getElementById('geo-trash-list');
+      const count = document.getElementById('geo-trash-count');
+      const purge = document.getElementById('geo-trash-purge-all');
+      const rows = Array.from(list.querySelectorAll('.trash-row'));
+      const hint = list.querySelector('.trash-row .hint');
+      const btn = list.querySelector('.trash-row button');
+      const wasHidden = panel ? panel.hidden : null;
+      if (panel) panel.hidden = false;
+      const box = list.getBoundingClientRect();
+      const btnBox = btn ? btn.getBoundingClientRect() : null;
+      if (panel) panel.hidden = wasHidden;
+      return {
+        listHidden: list.hidden,
+        count: count.textContent.trim(),
+        purgeHidden: purge ? purge.hidden : null,
+        rows: rows.map((r) => r.textContent.replace(/\\s+/g, ' ').trim()),
+        hint: hint ? hint.textContent.trim() : '',
+        listWidth: box.width,
+        placeRows: document.querySelectorAll('#places-list .place-file-row').length,
+        undoBar: !!document.getElementById('geo-undo'),
+        btn: btn ? {
+          text: btn.textContent.trim(),
+          width: btnBox.width,
+          height: btnBox.height
+        } : null
+      };
+    })()`);
+    /* 回收站已经有条目、计数也对上了，且**地点列表已经空了**，才算这一圈跑完。
+       两个条件缺一不可：回收站更新与地点列表移除是两条独立的渲染路径，
+       只等其中一个会出现「回收站说删了、地点列表还留着」的中间态 ——
+       后面「点恢复」就会读到多余的条目（entries=2），再连锁塌好几项。 */
+    if (snap && snap.rows.length > 0 && snap.count === '1' && snap.placeRows === 0) {
+      afterDelete = snap;
+      break;
+    }
+    afterDelete = snap;
+  }
   check('点「移除」后地点列表空了', afterDelete.placeRows === 0,
     'rows=' + afterDelete.placeRows);
   check('删除后回收站区自动展开显示', afterDelete.listHidden === false);
@@ -239,7 +327,18 @@ try {
     const btn = document.querySelector('#geo-trash-list .trash-row button');
     if (!btn) return { error: '找不到恢复按钮' };
     btn.click();
-    await new Promise((r) => setTimeout(r, 1800));
+    /* 恢复也是「点击 → HTTP → 重新拉注册表 → 重画」，轮询等它落定。
+       固定等 1.8 秒在 CI runner 上不够 —— 2026-12-08 本地连跑三次，
+       有一次就是这里读到旧值 entries=2，后面几项跟着挂。
+       同样要等**地点列表重新列出来**：服务端 entries 回来了不等于
+       侧栏已经画上（渲染是另一条异步路径）。 */
+    for (let i = 0; i < 30; i += 1) {
+      await new Promise((r) => setTimeout(r, 400));
+      const list = await pmList();
+      const rows = document.querySelectorAll('#places-list .place-file-row').length;
+      if ((list.entries || []).length === 1 && (list.trash_items || []).length === 0
+          && rows === 1) break;
+    }
     const list = await pmList();
     return {
       entries: (list.entries || []).length,
@@ -256,6 +355,124 @@ try {
   check('恢复后列表重新收起', restored.listHidden === true);
   check('恢复后侧栏又列出这个文件', restored.placeRows === 1, 'rows=' + restored.placeRows);
   check('恢复过程中也没冒撤销提示条', restored.undoBar === false);
+
+  /* 5) 轮询同步：绕过 geoAction 直接改服务端，界面应当自己跟上。
+        这是本轮补的缺口 —— 以前 geofiles 只在页面加载与 geoAction 之后拉，
+        回收站里的条目过期、或别的标签页删了东西，本页面看不到。 */
+  await evaluate(`(async () => {
+    ${PAGE_API}
+    const list = await pmList();
+    const path = (list.entries || [])[0].path;
+    await pmPost({ action: 'remove', path: path });
+    return true;
+  })()`);
+  /* 轮询间隔 2 秒。但**不能只等固定时长**：浏览器对同一域最多 6 个并发
+     连接，侧栏正在批量取缩略图时 /api/geofiles 会排在后面，
+     4.5 秒经常不够（本地单跑能过、全量连跑就挂）。所以等条件成立。 */
+  const diag = await evaluate(`(async () => {
+    window.__pmCalls = { geo: 0, delta: 0 };
+    const orig = window.fetch;
+    window.fetch = function (u, o) {
+      const s = String(u);
+      if (s.indexOf('/api/geofiles') >= 0) window.__pmCalls.geo += 1;
+      if (s.indexOf('/api/photos/delta') >= 0) window.__pmCalls.delta += 1;
+      return orig.call(this, u, o);
+    };
+    await new Promise((r) => setTimeout(r, 6000));
+    return {
+      calls: window.__pmCalls,
+      count: document.getElementById('geo-trash-count').textContent.trim()
+    };
+  })()`);
+  console.log('  [诊断] 6 秒内请求数 ' + JSON.stringify(diag));
+
+  const polled = await waitUntil(`(() => {
+    const list = document.getElementById('geo-trash-list');
+    const count = document.getElementById('geo-trash-count').textContent.trim();
+    if (count !== '1' || list.hidden) return null;
+    return {
+      count: count,
+      listHidden: list.hidden,
+      rows: Array.from(list.querySelectorAll('.trash-row'))
+        .map((r) => r.textContent.replace(/\\s+/g, ' ').trim())
+    };
+  })()`, '轮询把外部删除同步到回收站');
+  check('外部改动经轮询自动同步到回收站区',
+    polled.count === '1' && polled.rows.some((t) => t.includes('西湖.kml')),
+    'count=' + polled.count + ' rows=' + JSON.stringify(polled.rows));
+  check('轮询同步后列表是展开的', polled.listHidden === false);
+
+  /* 6) 单条彻底删除：一次删整个文件夹会形成一个含多个文件的批次，
+        用户只想扔掉其中一个，不该为了它把整批都清了。 */
+  const twoInBatch = await evaluate(`(async () => {
+    ${PAGE_API}
+    /* 先把上一段留下的清理干净，再造一个「一批两个文件」的场景 */
+    await pmPost({ action: 'purge-all' });
+    await pmPost({
+      action: 'add',
+      paths: ${JSON.stringify([kml, kml2])},
+      folder: '批量'
+    });
+    const data = await pmPost({ action: 'remove-folder', folder: '批量' });
+    return {
+      entries: (data.entries || []).length,
+      items: (data.trash_items || []).length,
+      tokens: Array.from(new Set((data.trash_items || []).map((i) => i.token)))
+    };
+  })()`);
+  check('删整个文件夹形成一个含 2 条明细的批次',
+    twoInBatch.items === 2 && twoInBatch.tokens.length === 1,
+    'items=' + twoInBatch.items + ' batches=' + twoInBatch.tokens.length);
+
+  const beforePurge = await waitUntil(`(() => {
+    const rows = Array.from(
+      document.querySelectorAll('#geo-trash-list .trash-row')
+    );
+    const count = document.getElementById('geo-trash-count').textContent.trim();
+    const purgeBtns = Array.from(
+      document.querySelectorAll('#geo-trash-list .trash-row button.danger')
+    ).length;
+    if (count !== '2' || purgeBtns !== 2) return null;
+    return {
+      count: count,
+      rows: rows.map((r) => r.textContent.replace(/\\s+/g, ' ').trim()),
+      purgeBtns: purgeBtns
+    };
+  })()`, '界面列出同批次的两条文件');
+  check('界面列出了同一批次的两条文件、各有彻底删除',
+    beforePurge.count === '2' && beforePurge.purgeBtns === 2,
+    'count=' + beforePurge.count + ' purgeBtns=' + beforePurge.purgeBtns);
+
+  const afterPurge = await evaluate(`(async () => {
+    ${PAGE_API}
+    window.confirm = () => true;
+    const btns = Array.from(
+      document.querySelectorAll('#geo-trash-list .trash-row button.danger')
+    );
+    /* 点最后一条（「灵隐寺」那行）的彻底删除 */
+    const target = btns[btns.length - 1];
+    if (!target) return { error: '找不到彻底删除按钮' };
+    target.click();
+    /* 服务端落定 + 界面重画，等条件成立 */
+    for (let i = 0; i < 30; i += 1) {
+      await new Promise((r) => setTimeout(r, 400));
+      const snap = await pmList();
+      const count = document.getElementById('geo-trash-count').textContent.trim();
+      if ((snap.trash_items || []).length === 1 && count === '1') break;
+    }
+    const list = await pmList();
+    return {
+      items: (list.trash_items || []).length,
+      rels: (list.trash_items || []).map((i) => i.rel),
+      count: document.getElementById('geo-trash-count').textContent.trim()
+    };
+  })()`);
+  check('点「彻底删除」只删掉那一条',
+    afterPurge.items === 1, 'items=' + afterPurge.items + ' rels=' + JSON.stringify(afterPurge.rels));
+  check('同批次的另一个文件还在',
+    String(JSON.stringify(afterPurge.rels || [])).includes('西湖.kml'),
+    JSON.stringify(afterPurge.rels));
+  check('界面计数跟着变成 1', afterPurge.count === '1', 'got=' + afterPurge.count);
 
   /* 收尾：把导入的地点在服务端清掉，别把状态留给下一个脚本 */
   await evaluate(`(async () => {
