@@ -57,13 +57,22 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   - 凭据条目用专属 host `gitee-token.photonmap.local`，**不用 `gitee.com`**：
     那个 host 下有用户自己的账号密码条目，共用会互相覆盖。
 - Test: `.venv/Scripts/python.exe -m pytest -q`
-- JS 测试: `node --test tests/js/*.test.mjs`（11 个脚本；端到端用 `node tools/run_e2e.mjs`，同为 11 个）
+- JS 测试: `node --test tests/js/*.test.mjs`（14 个脚本；端到端用 `node tools/run_e2e.mjs`，13 个）
   - 端到端脚本放在 `tools/e2e_*.mjs`，`run_e2e.mjs` **按目录自动发现**，
     新增脚本不用改 CI 配置（`frontend` job 跑的就是它）。
   - 写 e2e 时注意两条：地图在 iframe 里，取 iframe 内的元素/像素要用
     `contentDocument` / `contentWindow`；`PHOTOS`、`adapter`、`map` 这些是
     顶层 `let`/`const`，属于全局词法绑定、**不在 `window` 上**，只能靠
     `iframe.contentWindow.eval('PHOTOS')` 取到。
+  - **测试服务必须是当前代码**：`serve_fixed.py` 在启动时把 `templates/` 复制到
+    工作目录，所以**端口上残留的旧进程提供的是旧前端**。2026-12-08 踩过：
+    上一轮跑批被杀留下孤儿服务占着 8799，新跑批的服务绑不上，runner 的
+    「等服务就绪」却连上了旧进程 —— 整套 e2e 静默地测着几小时前的代码，
+    报出来的失败与代码毫无关系，排查了大半天。现在两头都堵住了：
+    `serve_fixed.py` 发现端口被占就换系统分配的空闲端口并把真实 URL 打到 stdout，
+    `run_e2e.mjs` 以这个 URL 为准、并在开跑前**逐字节比对**服务提供的
+    `shell.js` / `photo_map.js` / `geo_import.js` / `photo_map.css` 与工作区模板，
+    不一致直接报错退出。
 - **没有 lint / format 配置** —— 不要臆造 `ruff` / `black` 命令。
 - **CI 在 `.github/workflows/ci.yml`**：push / PR 到 `main` 时跑五组 job ——
   `test`（pytest，Windows × Python 3.10/3.12/3.14）、`frontend`（`node --test` + 模板渲染校验）、
@@ -160,6 +169,20 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   逐条列出被删的文件与剩余天数，带「恢复」与「清空」。
   **2026-12-08 之前是左下角弹一条 30 秒倒计时的提示条** —— 用户明确反馈「老出现可撤销提示」
   很烦，且 30 秒后页面上再也找不到入口，所以整条去掉（不是藏起来），改成常驻列表。
+- **批次里可以逐条彻底删除**：删整个文件夹会产生一个含多条明细的批次，
+  用户往往只想扔掉其中一条。所以每个文件行都有「彻底删除」（`purge-item`），
+  删掉最后一条时整个批次才消失，批次的 `label`（「… 等 N 项」）随之重算。
+- **地理文件参与 2 秒轮询，但靠指纹挡住重画**：`poll()` 每轮都调 `loadGeoFiles()`，
+  这样回收站条目过期、别的标签页删了东西，本页面能自己跟上。
+  `loadGeoFiles` 内部用 `geoFingerprint(entries, folders)` 比对，没变就只刷回收站、
+  不重发 `postMessage`（否则每 2 秒让地图白重画一遍）。iframe 刚载入时必须
+  `loadGeoFiles({ force: true })` —— 指纹没变不代表新 iframe 手上有数据。
+  往 iframe 发消息要**单独 try**：iframe 正在重载时发不出去，不能连累回收站刷新。
+- **照片回收站同样保留 30 天**（`photonmap/trash.py` 的 `TRASH_TTL_DAYS`）：
+  以前是永久保留，`_load_locked()` 现在先跑 `_expire_locked()` 把过期条目连同原图、
+  旁车文件一起删掉；`deleted_at` 解析不了的一律**跳过不删**（宁可留着，别误删）。
+  前端 `PHOTO_TRASH_TTL_DAYS` 与之对应，行尾写「N 天后自动清理」。
+  两处常量改动必须同步 —— `tests/js/photo_trash_ttl.test.mjs` 会读 `trash.py` 校验。
 - **侧栏地点行显示文件名，不显示文件内部记的地名**：KML `ExtendedData` 里的地名是导出时写的
   （常是用户改名前的旧名），显示跟文件名走；`addPlace()` 的 `name` 字段供显示，
   `place` 只在悬停提示里出现。

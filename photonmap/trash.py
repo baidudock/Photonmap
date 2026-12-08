@@ -16,7 +16,7 @@ import hashlib
 import json
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .fsutil import copy_with_retry, discard, replace_with_retry, write_text_atomic
@@ -28,6 +28,10 @@ log = logging.getLogger(__name__)
 TRASH_DIR_NAME = "trash"
 INDEX_NAME = "index.json"
 _INDEX_VERSION = 1
+# 回收站保留期：超过这个天数的照片自动彻底删除。
+# 与地点回收站（geofiles.TRASH_TTL_DAYS）取同一个数，用户不用记两套规则。
+# 以前是永久保留 —— 删得多了磁盘会一直涨，而且没人会去清。
+TRASH_TTL_DAYS = 30
 
 _REQUIRED_FIELDS = ("id", "name", "origin", "asset", "size", "deleted_at")
 
@@ -86,7 +90,47 @@ class TrashStore:
                     items.append(entry)
         self._items = items
         self._prune_parts()
-        return items
+        self._expire_locked()
+        return self._items
+
+    def _expire_locked(self) -> None:
+        """清掉超过保留期的照片（原图与旁车文件一起没，不可恢复）。
+
+        只在索引第一次载入时跑一次 —— 每个被回收站页面、还原、清理触发的
+        载入都会走到这里，所以不需要额外的定时任务。
+
+        时间戳坏掉的条目**不删**：读不懂就留着，宁可占点地方，
+        也不能因为一条数据坏了就把用户的照片真删掉。
+        """
+        items = self._items or []
+        deadline = datetime.now(timezone.utc) - timedelta(days=TRASH_TTL_DAYS)
+        stale: list[str] = []
+        for entry in items:
+            raw = entry.get("deleted_at") or ""
+            try:
+                stamp = datetime.fromisoformat(str(raw))
+            except (TypeError, ValueError):
+                continue
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            if stamp < deadline:
+                item_id = entry.get("id")
+                if isinstance(item_id, str) and item_id:
+                    stale.append(item_id)
+        if not stale:
+            return
+        removed = 0
+        for item_id in stale:
+            try:
+                if self.purge(item_id):
+                    removed += 1
+            except KeyError:
+                # 索引在并发下变了，跳过就好
+                continue
+        if removed:
+            log.info(
+                "回收站自动清理了 %d 张超过 %d 天的照片", removed, TRASH_TTL_DAYS
+            )
 
     def _prune_parts(self) -> None:
         """清掉上次中断留下的半成品。"""

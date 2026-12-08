@@ -2,8 +2,8 @@
 # PyInstaller 版本资源：写入 PhotonMap.exe 的文件属性
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(0, 2, 5, 0),
-    prodvers=(0, 2, 5, 0),
+    filevers=(0, 2, 6, 0),
+    prodvers=(0, 2, 6, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -19,12 +19,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'BaiduDock'),
             StringStruct('FileDescription', 'PhotonMap 照片地图'),
-            StringStruct('FileVersion', '0.2.5'),
+            StringStruct('FileVersion', '0.2.6'),
             StringStruct('InternalName', 'PhotonMap'),
             StringStruct('LegalCopyright', 'Copyright (C) 2026 BaiduDock'),
             StringStruct('OriginalFilename', 'PhotonMap.exe'),
             StringStruct('ProductName', 'PhotonMap 照片地图'),
-            StringStruct('ProductVersion', '0.2.5'),
+            StringStruct('ProductVersion', '0.2.6'),
           ],
         )
       ]

@@ -249,16 +249,49 @@ const placesCount = document.getElementById('places-count');
 const placesList = document.getElementById('places-list');
 let GEO_PLACES = [];
 let GEO_FOLDERS = [];
+/* 上一次发给 iframe 的地理文件指纹。轮询每 2 秒拉一次注册表，
+   但**只有内容真的变了才重发** —— 每次都发的话 iframe 会 clear + 重画，
+   地图上的地点会肉眼可见地闪。 */
+let GEO_FINGERPRINT = null;
 
-/* 地理文件注册表：服务重启后据此恢复地图；增删移动都只改配置，不碰原文件。 */
-async function loadGeoFiles() {
+function geoFingerprint(entries, folders) {
+  const list = Array.isArray(entries) ? entries : [];
+  const rows = list.map(function (entry) {
+    if (!entry || typeof entry !== 'object') return '';
+    return [entry.rel || '', entry.folder || '', entry.source || ''].join('\u0001');
+  });
+  const groups = Array.isArray(folders) ? folders.join('\u0001') : '';
+  return rows.join('\u0002') + '\u0003' + groups;
+}
+
+/* 地理文件注册表：服务重启后据此恢复地图；增删移动都只改配置，不碰原文件。
+ *
+ * options.force：iframe 刚载入（首次打开、切引擎）时必须重发一次 ——
+ * 指纹没变不代表新 iframe 手上有数据。 */
+async function loadGeoFiles(options) {
+  const force = !!(options && options.force);
   try {
     const res = await fetch('/api/geofiles', { cache: 'no-store' });
     const data = await res.json();
     GEO_FOLDERS = data.folders || [];
-    postToFrame({ type: 'photonmap:load-geofiles', entries: data.entries || [] });
+    const entries = data.entries || [];
+    const fingerprint = geoFingerprint(entries, GEO_FOLDERS);
+    if (force || fingerprint !== GEO_FINGERPRINT) {
+      GEO_FINGERPRINT = fingerprint;
+      /* 单独 try：往 iframe 发消息失败（iframe 正在重载、contentWindow
+         还没就绪）不能连累下面的回收站刷新 —— 两件事互不依赖。
+         以前共用一个 try，结果 iframe 一抖回收站就不更新了。 */
+      try {
+        postToFrame({ type: 'photonmap:load-geofiles', entries: entries });
+      } catch (err) {
+        /* 下一轮轮询会重发（指纹没变时靠 force 兜底：iframe load 会再调一次） */
+        GEO_FINGERPRINT = null;
+      }
+    }
     /* 删除的地点进回收站区（保留 30 天）。以前这里弹「可撤销」提示条，
-       30 秒后消失、页面上再也找不回来 —— 现在直接列在设置里的回收站。 */
+       30 秒后消失、页面上再也找不回来 —— 现在直接列在设置里的回收站。
+       轮询也会走到这里：回收站里的条目过期、或在别的标签页被删掉，
+       界面能自己跟上，不用手动刷新。 */
     renderGeoTrash(data.trash_items || []);
   } catch (err) {
     /* 服务暂时不可用：下一轮轮询会再试 */
@@ -291,8 +324,41 @@ const geoTrashPurgeAll = document.getElementById('geo-trash-purge-all');
 
 /* 同一次删除可能是一个批次里的多个文件；恢复是按批次来的，
    所以同一批次的行要归到一起，恢复按钮也只挂一个。 */
+/* 上一次渲染的回收站数据。轮询每 2 秒调一次 renderGeoTrash，
+   数据没变就跳过重绘 —— 否则用户刚展开的列表会被反复重建。 */
+let GEO_TRASH_FINGERPRINT = null;
+
+/* 单条「彻底删除」按钮：一次删除可能带好几个文件（删整个文件夹），
+   用户往往只想扔掉其中一个，不必为了它把整批都清掉。 */
+function makeGeoTrashPurgeButton(token, rel, name) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'danger';
+  button.textContent = '彻底删除';
+  button.title = '从回收站里彻底删掉，找不回来';
+  button.addEventListener('click', async function () {
+    if (!confirm('彻底删除「' + (name || '这一项') + '」？\n'
+      + '回收站里的副本会被删掉，之后就找不回来了。')) return;
+    button.disabled = true;
+    button.textContent = '删除中…';
+    try {
+      const data = await geoAction('purge-item', { token: token, rel: rel });
+      PhotoMap.toast(data.removed ? '已彻底删除' : '没找到这一项');
+    } catch (err) {
+      button.disabled = false;
+      button.textContent = '彻底删除';
+      alert('删除失败：' + err.message);
+    }
+  });
+  return button;
+}
+
 function renderGeoTrash(items) {
   const list = Array.isArray(items) ? items : [];
+  const fingerprint = JSON.stringify(list);
+  if (fingerprint === GEO_TRASH_FINGERPRINT) return;
+  GEO_TRASH_FINGERPRINT = fingerprint;
+
   geoTrashCount.textContent = String(list.length);
   geoTrashPurgeAll.hidden = !list.length;
   geoTrashList.textContent = '';
@@ -352,10 +418,13 @@ function renderGeoTrash(items) {
       }
     });
     acts.appendChild(restore);
+    acts.appendChild(makeGeoTrashPurgeButton(
+      token, rows[0].rel || '', rows[0].name || ''
+    ));
     head.appendChild(acts);
     fragment.appendChild(head);
 
-    /* 一批里有多个文件时，把名字逐条列出来 */
+    /* 一批里有多个文件时，把名字逐条列出来（每条都能单独彻底删除） */
     if (rows.length > 1) {
       rows.slice(1).forEach(function (row) {
         const line = document.createElement('div');
@@ -367,6 +436,12 @@ function renderGeoTrash(items) {
         lineNm.textContent = row.name || '未命名';
         lineMeta.appendChild(lineNm);
         line.appendChild(lineMeta);
+        const lineActs = document.createElement('div');
+        lineActs.className = 'acts';
+        lineActs.appendChild(makeGeoTrashPurgeButton(
+          token, row.rel || '', row.name || ''
+        ));
+        line.appendChild(lineActs);
         fragment.appendChild(line);
       });
     }
@@ -3465,6 +3540,21 @@ document.getElementById('trash-purge-all').addEventListener('click', async funct
 });
 
 /* 列表折叠时只更新计数（一次轻量 GET），展开时才渲染条目 */
+/* 照片回收站的保留期，与服务端 photonmap/trash.py 的 TRASH_TTL_DAYS 对齐。
+   只用来给用户看「还剩几天」，真正的清理在服务端。 */
+const PHOTO_TRASH_TTL_DAYS = 30;
+
+/* 还剩几天过期。时间戳读不懂时返回 null —— 这一条就不显示期限，
+   不猜也不编。与服务端一致：向上取整，刚删显示 30 天。 */
+function trashDaysLeft(deletedAt) {
+  if (!deletedAt) return null;
+  const stamp = Date.parse(deletedAt);
+  if (!Number.isFinite(stamp)) return null;
+  const left = (stamp + PHOTO_TRASH_TTL_DAYS * 86400000 - Date.now()) / 86400000;
+  if (left <= 0) return 0;
+  return Math.ceil(left);
+}
+
 async function renderTrash() {
   let items = [];
   try {
@@ -3863,16 +3953,25 @@ async function poll() {
   } catch (err) {
     /* 服务暂时不可用，等下一轮 */
   }
+  /* 地理文件与地点回收站也一起刷：回收站里的条目像照片一样会自动过期，
+     别的标签页删了东西也该在本页面看到。loadGeoFiles 内部按指纹判断，
+     数据没变不会重画地图，开销就是一次本地 GET。 */
+  try {
+    await loadGeoFiles();
+  } catch (err) {
+    /* 同上，下一轮再试 */
+  }
   setTimeout(poll, POLL_MS);
 }
 
 buildTabs();
 frame.addEventListener('load', function () {
-  /* iframe 重新载入（首次打开、切引擎）后重放已注册的地理文件 */
-  loadGeoFiles();
+  /* iframe 重新载入（首次打开、切引擎）后重放已注册的地理文件。
+     这里必须 force：指纹没变不代表新 iframe 手上有数据。 */
+  loadGeoFiles({ force: true });
 });
 frame.src = engineSrc(currentEngine);
-loadGeoFiles();
+loadGeoFiles({ force: true });
 poll();
 
 /* 页面关闭 / 跳走时通知本地服务，启动器据此退出（刷新会立刻重连，不会误杀） */

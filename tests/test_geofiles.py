@@ -457,6 +457,58 @@ def test_trash_items_lists_each_file(tmp_path):
     assert all(item["days_left"] >= 0 for item in items)
 
 
+def test_purge_trash_item_removes_one_file(tmp_path):
+    """单条彻底删除：只扔掉其中一条，同批次里的其它文件还在。"""
+    registry = GeoFileRegistry(tmp_path / "work")
+    registry.store("旅行/西湖.kml", b"<kml-a/>", "旅行")
+    registry.store("旅行/灵隐寺.kml", b"<kml-b/>", "旅行")
+    assert registry.remove_folder("旅行") == 2
+
+    items = registry.trash_items()
+    assert len(items) == 2
+    token = items[0]["token"]
+    assert len({item["token"] for item in items}) == 1, "两个文件同属一个批次"
+
+    assert registry.purge_trash_item(token, "旅行/西湖.kml") == 1
+
+    left = registry.trash_items()
+    assert len(left) == 1
+    assert left[0]["rel"] == "旅行/灵隐寺.kml"
+    trash_root = tmp_path / "work" / "geofiles-trash"
+    assert not list(trash_root.rglob("西湖.kml")), "被删的那份副本应当真的没了"
+    assert list(trash_root.rglob("灵隐寺.kml")), "另一份副本不能跟着没"
+    # label 里带「等 N 项」，删掉一条就得重算
+    batches = registry.trash_batches()
+    assert len(batches) == 1
+    assert batches[0]["count"] == 1
+    assert "等 2 项" not in batches[0]["label"]
+
+
+def test_purge_trash_item_drops_empty_batch(tmp_path):
+    """删掉最后一条时整个批次消失（记录与目录一起清）。"""
+    registry = GeoFileRegistry(tmp_path / "work")
+    registry.store("旅行/西湖.kml", b"<kml/>", "旅行")
+    registry.remove(registry.list()[0]["path"])
+    item = registry.trash_items()[0]
+
+    assert registry.purge_trash_item(item["token"], item["rel"]) == 1
+    assert registry.trash_items() == []
+    assert registry.trash_batches() == []
+    leftover = tmp_path / "work" / "geofiles-trash"
+    assert not leftover.exists() or not list(leftover.iterdir())
+
+
+def test_purge_trash_item_ignores_unknown_rel(tmp_path):
+    """rel 对不上时什么都不删，别误伤同批次的其它文件。"""
+    registry = GeoFileRegistry(tmp_path / "work")
+    registry.store("旅行/西湖.kml", b"<kml/>", "旅行")
+    registry.remove(registry.list()[0]["path"])
+    item = registry.trash_items()[0]
+
+    assert registry.purge_trash_item(item["token"], "不存在.kml") == 0
+    assert len(registry.trash_items()) == 1
+
+
 def test_trash_items_are_newest_first(tmp_path):
     """最近删的排最上面。"""
     registry = GeoFileRegistry(tmp_path / "work")

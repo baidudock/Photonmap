@@ -172,16 +172,42 @@ test('显示还剩几天过期', () => {
 test('同一次删除的多个文件归到一组，只挂一个恢复按钮', () => {
   const { api } = loadGeoTrash();
   api.renderGeoTrash([
-    { token: 't1', name: '旅行/西湖.kml', days_left: 29, at: 100 },
-    { token: 't1', name: '旅行/灵隐寺.kml', days_left: 29, at: 100 },
-    { token: 't2', name: '别处/断桥.kml', days_left: 5, at: 200 },
+    { token: 't1', rel: 'a.kml', name: '旅行/西湖.kml', days_left: 29, at: 100 },
+    { token: 't1', rel: 'b.kml', name: '旅行/灵隐寺.kml', days_left: 29, at: 100 },
+    { token: 't2', rel: 'c.kml', name: '别处/断桥.kml', days_left: 5, at: 200 },
   ]);
-  const buttons = api.geoTrashList.all('acts');
-  assert.equal(buttons.length, 2, '两个批次各一个恢复按钮');
+  /* 恢复是按批次的：两个批次各一个，绝不随文件数增加 */
+  const all = api.geoTrashList.all('acts').length;
+  const restoreBtns = api.geoTrashList.all('acts').reduce((sum, box) => {
+    const btn = box.children.find((c) => c.textContent === '恢复');
+    return sum + (btn ? 1 : 0);
+  }, 0);
+  assert.equal(restoreBtns, 2, '两个批次各一个恢复按钮');
+  assert.ok(all >= 2, 'acts 容器数 = ' + all);
   const rows = api.geoTrashList.all('trash-row');
   /* 批次一：组标题 + 第二个文件单独一行；批次二：组标题一行 */
   assert.equal(rows.length, 3);
   assert.match(rows[0].text, /旅行\/西湖\.kml 等 2 项/);
+});
+
+test('每个文件都有「彻底删除」，带的是自己那一条的 rel', () => {
+  const { api } = loadGeoTrash();
+  api.renderGeoTrash([
+    { token: 't1', rel: '旅行/西湖.kml', name: '旅行/西湖.kml', days_left: 29, at: 100 },
+    { token: 't1', rel: '旅行/灵隐寺.kml', name: '旅行/灵隐寺.kml', days_left: 29, at: 100 },
+  ]);
+  const rows = api.geoTrashList.all('trash-row');
+  assert.equal(rows.length, 2, '两条文件各占一行');
+  rows.forEach((row, index) => {
+    /* 组标题行的 acts 里是「恢复 + 彻底删除」，后续行只有「彻底删除」，
+       所以按文字找，别按位置取。 */
+    const btn = row.children
+      .filter((c) => c.className === 'acts')
+      .flatMap((c) => c.children)
+      .find((c) => c && c.textContent === '彻底删除');
+    assert.ok(btn, '第 ' + index + ' 行没有彻底删除按钮');
+    assert.equal(btn.className, 'danger');
+  });
 });
 
 test('点恢复把批次 token 传给服务端', () => {

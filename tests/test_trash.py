@@ -2,6 +2,7 @@ import json
 import os
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -196,6 +197,56 @@ def test_index_survives_reload(tmp_path):
     raw = json.loads((tmp_path / "work" / "trash" / "index.json").read_text(encoding="utf-8"))
     assert raw["version"] == 1
     assert raw["items"][0]["id"] == item["id"]
+
+
+def _age_index(workdir: Path, item_id: str, days: float) -> None:
+    """把索引里某条记录的删除时间改到 N 天前（用来测过期）。"""
+    index = workdir / "trash" / "index.json"
+    raw = json.loads(index.read_text(encoding="utf-8"))
+    stamp = datetime.now(timezone.utc) - timedelta(days=days)
+    for entry in raw["items"]:
+        if entry["id"] == item_id:
+            entry["deleted_at"] = stamp.isoformat(timespec="seconds")
+    index.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+
+
+def test_expired_photos_are_deleted_on_load(tmp_path):
+    """超过 30 天的照片自动彻底删除：原图与索引条目一起没。"""
+    src = _photo(tmp_path)
+    store = TrashStore(tmp_path / "work")
+    item = store.move(src, "k")
+    _age_index(tmp_path / "work", item["id"], 31)
+
+    again = TrashStore(tmp_path / "work")
+    assert again.list() == []
+    assert not (tmp_path / "work" / "trash" / item["id"]).exists()
+
+
+def test_fresh_photos_survive_expiry_sweep(tmp_path):
+    """29 天的还在 —— 别把还没到期的删掉。"""
+    src = _photo(tmp_path)
+    store = TrashStore(tmp_path / "work")
+    item = store.move(src, "k")
+    _age_index(tmp_path / "work", item["id"], 29)
+
+    again = TrashStore(tmp_path / "work")
+    assert [entry["id"] for entry in again.list()] == [item["id"]]
+    assert (tmp_path / "work" / "trash" / item["id"]).is_file()
+
+
+def test_broken_timestamp_is_not_deleted(tmp_path):
+    """时间戳读不懂就不删：宁可占地方，也不能因为数据坏了真删照片。"""
+    src = _photo(tmp_path)
+    store = TrashStore(tmp_path / "work")
+    item = store.move(src, "k")
+    index = tmp_path / "work" / "trash" / "index.json"
+    raw = json.loads(index.read_text(encoding="utf-8"))
+    raw["items"][0]["deleted_at"] = "昨天"
+    index.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+
+    again = TrashStore(tmp_path / "work")
+    assert [entry["id"] for entry in again.list()] == [item["id"]]
+    assert (tmp_path / "work" / "trash" / item["id"]).is_file()
 
 
 def test_corrupt_index_is_ignored(tmp_path):

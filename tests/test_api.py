@@ -406,6 +406,53 @@ def test_geofiles_api_purge_deletes_copy_for_good(photo_dir, tmp_path):
         server.server_close()
 
 
+def test_geofiles_api_purge_item_removes_only_that_file(photo_dir, tmp_path):
+    """单条彻底删除：一次删了整个文件夹，也只扔掉指定的那一个文件。"""
+    work = tmp_path / "work"
+    server = build_server(photo_dir, TILES, workdir=work, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        features = '{"type":"FeatureCollection","features":[]}'
+        files = []
+        for name in ("西湖.geojson", "灵隐寺.geojson"):
+            payload = base64.b64encode(features.encode("utf-8")).decode("ascii")
+            files.append({
+                "name": name,
+                "rel": f"旅行/{name}",
+                "folder": "旅行",
+                "data": payload,
+            })
+        with _post_json(base, "/api/geofiles/upload", {
+            "session": server.session, "files": files,
+        }) as res:
+            json.loads(res.read().decode("utf-8"))
+
+        with _post_json(base, "/api/geofiles", {
+            "action": "remove-folder", "folder": "旅行", "session": server.session,
+        }) as res:
+            removed = json.loads(res.read().decode("utf-8"))
+        token = removed["trash"][0]["token"]
+        assert len(removed["trash_items"]) == 2
+
+        with _post_json(base, "/api/geofiles", {
+            "action": "purge-item", "token": token,
+            "rel": "旅行/西湖.geojson", "session": server.session,
+        }) as res:
+            purged = json.loads(res.read().decode("utf-8"))
+        assert purged["ok"] is True
+        assert purged["removed"] == 1
+        assert len(purged["trash_items"]) == 1
+        assert purged["trash_items"][0]["rel"] == "旅行/灵隐寺.geojson"
+        # 副本：删掉的那个真没了，另一个还在
+        copies = {p.name for p in (work / "geofiles-trash").rglob("*.geojson")}
+        assert copies == {"灵隐寺.geojson"}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_geofiles_api_purge_all(photo_dir, tmp_path):
     """清空回收站。"""
     server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)

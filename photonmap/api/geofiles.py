@@ -110,6 +110,19 @@ class GeofilesApi:
                              "trash": registry.trash_batches(),
                              "trash_items": registry.trash_items()})
             return
+        if action == "purge-item":
+            # 彻底删除回收站里的一个文件（不必为了扔掉一条而清空整批）
+            token = payload.get("token")
+            rel = payload.get("rel")
+            if not isinstance(token, str) or not isinstance(rel, str):
+                self.send_error(400, "Bad Request")
+                return
+            removed = registry.purge_trash_item(token, rel)
+            self._send_json({"ok": True, "removed": removed,
+                             "entries": registry.list(),
+                             "trash": registry.trash_batches(),
+                             "trash_items": registry.trash_items()})
+            return
         if action == "purge-all":
             # 清空回收站
             removed = registry.purge_all_trash()

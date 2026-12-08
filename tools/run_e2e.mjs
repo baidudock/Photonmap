@@ -12,7 +12,7 @@
  * CI 里 ubuntu-latest 预装 google-chrome，直接探测得到。
  */
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -82,8 +82,37 @@ async function waitFor(url, timeoutMs, label) {
   throw new Error(label + ' 在 ' + timeoutMs + 'ms 内没就绪：' + url);
 }
 
+/* Chrome 用 `--remote-debugging-port=0` 让系统挑端口，实际值写在 profile 下的
+   `DevToolsActivePort`（第一行端口、第二行 ws 路径）。等它出现再连。 */
+async function readDevToolsPort(file, timeoutMs, child) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (child && child.exitCode !== null) {
+      throw new Error('Chrome 启动即退出（exit=' + child.exitCode + '）');
+    }
+    try {
+      const first = readFileSync(file, 'utf8').split('\n')[0].trim();
+      if (/^\d+$/.test(first)) return Number(first);
+    } catch {
+      /* 还没写出来，继续等 */
+    }
+    await sleep(100);
+  }
+  throw new Error('Chrome 在 ' + timeoutMs + 'ms 内没写出 DevToolsActivePort：' + file);
+}
+
 function stop(child) {
   if (!child || child.exitCode !== null) return;
+  if (process.platform === 'win32') {
+    /* 只结束父进程会把渲染/GPU 子进程留下（实测残留几十个），
+       后面几轮内存吃紧，Chrome 起不来就报 exit=13。按进程树结束。 */
+    try {
+      execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+      return;
+    } catch {
+      /* 进程可能已经没了，落到下面的通用路径 */
+    }
+  }
   try {
     child.kill('SIGTERM');
   } catch {
@@ -98,19 +127,66 @@ if (!chrome) {
 }
 
 const port = Number(arg('--port', '8799'));
-const cdpBase = Number(arg('--cdp-base', '9340'));
-const base = `http://127.0.0.1:${port}/`;
 const workdirs = [];
 let server;
 try {
-  // 1) 起固定端口服务
+  // 1) 起服务。**基础地址以服务自报的 URL 为准**：端口被占用时
+  //    serve_fixed.py 会改用一个空闲端口（见该文件头部的教训）。
+  const serverUrl = { value: '' };
+  let serverBuf = '';
+  const readServerLine = (chunk) => {
+    serverBuf += chunk;
+    const m = /URL=(\S+)/.exec(serverBuf);
+    if (m) serverUrl.value = m[1];
+  };
   server = spawn(PY, [join(TOOLS, 'serve_fixed.py'), String(port)], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  server.stdout.on('data', (d) => process.stdout.write('[serve] ' + d));
+  server.stdout.on('data', (d) => {
+    process.stdout.write('[serve] ' + d);
+    readServerLine(String(d));
+  });
   server.stderr.on('data', (d) => process.stderr.write('[serve] ' + d));
-  await waitFor(base, 20000, '测试服务');
+  // 首次启动要扫一遍测试照片并生成缩略图：实测在 12–16 秒之间浮动
+  // （磁盘缓存冷的时候更慢）。20 秒会偶发超时，放宽到 45 秒。
+  const readyDeadline = Date.now() + 45000;
+  while (!serverUrl.value && Date.now() < readyDeadline) {
+    if (server.exitCode !== null) {
+      throw new Error('测试服务进程退出了（exit=' + server.exitCode + '），见上面的 [serve] 输出');
+    }
+    await sleep(200);
+  }
+  if (!serverUrl.value) throw new Error('测试服务 45 秒内没报出 URL');
+  const base = serverUrl.value;
+  console.log('[runner] 测试服务：' + base);
+  await waitFor(base, 45000, '测试服务');
+
+  /* 连上了还不算数：端口上可能蹲着上一轮跑批留下的孤儿进程，
+     它提供的是当时的静态资源副本 —— 那套 e2e 测的就是旧代码，
+     跑出来的红绿与工作区无关（2026-12-08 就这么被骗了大半天）。
+     所以开跑前先逐字节比对服务提供的 JS/CSS 与工作区模板。 */
+  const servedStale = [];
+  for (const name of ['shell.js', 'photo_map.js', 'geo_import.js', 'photo_map.css']) {
+    const local = readFileSync(join(ROOT, 'photonmap', 'templates', name));
+    let served = null;
+    try {
+      const res = await fetch(base + 'files/' + name, { cache: 'no-store' });
+      served = Buffer.from(await res.arrayBuffer());
+    } catch {
+      served = null;
+    }
+    if (!served || !served.equals(local)) {
+      servedStale.push(name + '（服务 ' + (served ? served.length : '取不到') + ' 字节 / 工作区 ' + local.length + ' 字节）');
+    }
+  }
+  if (servedStale.length) {
+    throw new Error(
+      '测试服务提供的静态资源与工作区不一致，拒绝在旧代码上跑 e2e：\n  '
+      + servedStale.join('\n  ')
+      + '\n 多半是端口上还有上一轮留下的 PhotonMap 进程，结束它再跑。'
+    );
+  }
 
   // 2) 找脚本
   const scripts = readdirSync(TOOLS)
@@ -123,28 +199,34 @@ try {
   for (const script of scripts) {
     const profile = mkdtempSync(join(tmpdir(), 'pm_e2e_'));
     workdirs.push(profile);
-    // 端口逐脚本递增，避免 TIME_WAIT 撞车
-    // 注意 CDP 地址不带尾斜杠：脚本内部是 `CDP + '/json/version'`，
-    // 带尾斜杠会拼成 `//json/version`，fetch 拿到空响应 → JSON.parse 报错。
-    const cdp = `http://127.0.0.1:${cdpBase + index}`;
-    index += 1;
     console.log('\n=== ' + script + ' ===');
 
     let browser;
     try {
+      /* 调试端口让 Chrome 自己分配（`=0`），再从 profile 里的
+         `DevToolsActivePort` 读出来。以前是按 `--cdp-base` 逐个递增的固定端口：
+         上一轮没死透的浏览器还占着 9340，新浏览器绑不上，而 `waitFor` 会连上
+         那个**旧实例** —— 脚本在一个身份不明的浏览器里跑，中途 ws 断开就报
+         exit=13（「unsettled top-level await」），看着像是用例自己挂了。
+         2026-12-08 全量跑批 6 个脚本同时这么挂，就是这么来的。 */
       const chromeArgs = [
         '--headless=new',
         '--disable-gpu',
         '--no-first-run',
         '--no-default-browser-check',
-        '--remote-debugging-port=' + (cdpBase + index - 1),
+        '--remote-debugging-port=0',
         '--user-data-dir=' + profile,
         'about:blank',
       ];
       // CI/容器里以受限用户跑 Chrome 时常要关沙箱；Windows 本地不需要
       if (process.platform !== 'win32') chromeArgs.unshift('--no-sandbox');
       browser = spawn(chrome, chromeArgs, { stdio: 'ignore' });
-      await waitFor(cdp + '/json/version', 20000, 'Chrome CDP');
+      const cdpPort = await readDevToolsPort(join(profile, 'DevToolsActivePort'), 30000, browser);
+      // 注意 CDP 地址不带尾斜杠：脚本内部是 `CDP + '/json/version'`，
+      // 带尾斜杠会拼成 `//json/version`，fetch 拿到空响应 → JSON.parse 报错。
+      const cdp = `http://127.0.0.1:${cdpPort}`;
+      index += 1;
+      await waitFor(cdp + '/json/version', 30000, 'Chrome CDP');
 
       const code = await new Promise((resolve) => {
         const p = spawn(process.execPath, [join(TOOLS, script), base, cdp], {

@@ -22,7 +22,7 @@
 | `imaging.py` | `open_image()` 统一入口；`.livp` 解压静态图/视频 |
 | `geo.py` / `groups.py` | 候选推断、时间簇与簇级推断 |
 | `locate.py` | 旁车读写、写 EXIF（按文件内容判断 JPEG/MPO/HEIF）、备份 |
-| `importer.py` / `trash.py` | 导入照片、回收站（移入/还原/彻底删除） |
+| `importer.py` / `trash.py` | 导入照片、回收站（移入/还原/彻底删除，**保留 30 天后自动过期**） |
 | `library.py` | `PhotoLibrary`：扫描/缓存/行数据（`rows_snapshot()` / `rows_delta()` / 分组推断） |
 | `live.py` | HTTP 服务本体：路由分发（`do_GET` / `do_POST`）、响应发送（`_send_*`）、安全校验（`_request_allowed`） |
 | `api/` | 按资源域拆开的处理器：`photos.py` / `locate.py` / `geofiles.py` / `trash.py` / `geocode.py`；`common.py` 放共用常量与 `encode_full_image` |
@@ -123,6 +123,8 @@
 - **`rel` 导入后不再改写**，`move` 只动 `folder` 这个分组标签 —— 归类是归类，不是重命名。侧栏显示路径由 `display_path(rel, folder)` 算出：分组在最外层，导入时的目录层级与文件名原样保留；分组名与 `rel` 顶层目录名相同就不重复一遍。
 - **删只删副本**：移除条目、移除文件夹（`remove-folder`，按显示路径匹配）都只清服务端副本，磁盘上登记的原文件一概不动；副本目录里空掉的子目录一并清掉。
 - **删除进回收站（30 天），不弹撤销提示条**：副本不是直接 `unlink`，而是 `shutil.move` 进 `<workdir>/geofiles-trash/<批次号>/` —— **移动不是复制**，恢复时能原样搬回（字节一致）。批次记录写在 `geofiles-trash.json`，`undo(token)` 恢复条目与副本；副本在回收站留 **30 天**后自动清理。界面是设置面板里常驻的「地点回收站」：逐条列出被删文件与剩余天数（`trash_items()`，向上取整），带「恢复」（`restore`）与「清空」（`purge-all`）。2026-12-08 之前是左下角一条 30 秒倒计时的「可撤销」提示条，用户反馈很烦且过期后找不到入口，已整条移除。
+- **批次里的单条可以彻底删除**（`purge-item`）：删整个文件夹会形成一个含多条明细的批次，只想扔掉其中一条时不该连带整批。`purge_trash_item(token, rel)` 删掉那一条的副本、重算批次 `label`（「… 等 N 项」），删到一条不剩才把批次整个丢掉；界面在每条明细上挂「彻底删除」（`button.danger`）。
+- **地理文件参与侧栏 2 秒轮询**：`poll()` 每轮都调 `loadGeoFiles()`，回收站过期或别的标签页改动能自动同步过来。`loadGeoFiles` 用 `geoFingerprint(entries, folders)` 比对，没变就只刷回收站、不重发 `postMessage`（否则地图每 2 秒白重画一遍）；iframe 载入时必须 `{force: true}`。往 iframe 发消息放在**单独的 try** 里 —— iframe 正在重载时发不出去，不能连累回收站刷新列表。
 - 内容读取端点只放行注册过的路径（`content_path()`），防被当成任意文件读取的入口。
 - 侧栏目录树照**显示路径**还原层级：文件夹节点可收起/展开（状态存 localStorage），可整个删除；文件行带归类下拉与移除按钮。
 - **地点行显示文件名，不显示文件内部记的地名**：KML 的 `ExtendedData` 里存着导出时写的地名（「云和梯田.kml」里记的是「崇头镇」），那通常是用户改文件名之前的旧名。`addPlace()` 另给一条 `name`（文件名去扩展名）供显示，`place` 字段保留旧地名，只出现在悬停提示里。
@@ -131,6 +133,9 @@
 
 - `PhotoLibrary`：按 `(mtime, size, 旁车 mtime)` 判变化；`asset_key()` 路径哈希；`index.json` 缓存（`_INDEX_VERSION` 变了整份重扫）。
 - 大图 `/files/full/<key>` 按需转码，内存缓存 32 项 + 64MB 双封顶。
+- `TrashStore`（照片回收站）：`_load_locked()` 每次都先跑 `_expire_locked()`，把超过
+  `TRASH_TTL_DAYS`（30 天）的条目连同原图、旁车文件一起删掉（不可恢复）。
+  `deleted_at` 解析不了的一律**跳过不删** —— 宁可留着，别因为时间戳坏了就误删照片。
 - 静态资源复制到工作目录 `%LOCALAPPDATA%\photonmap\<hash>`。
 - 安全：目录穿越防护、Host/Origin/Sec-Fetch-Site 校验、POST 只收 JSON、安全响应头、iframe 不向不透明 origin 发消息、`/api/bye` 带 session。
 - 响应 gzip（≥1KB 文本）；`request_queue_size=128`；分组结果按版本缓存；`/api/photos?system=` 按引擎换基准。
@@ -275,6 +280,9 @@ with open_oriented(path, max_size=320) as img:   # imaging.py
   代号在行内容有任何变化时加一。`set_video_thumb()` 只换缩略图、不动版本号，
   但必须让代号加一，否则缓存会拿旧数据糊弄前端。
 - 非库基准（百度 BD-09）的坐标换算结果按代号缓存，不再每 2 秒重算一遍。
+- **一轮轮询做两件事**：先 `refreshNow()` 拉照片增量，再 `loadGeoFiles()` 拉地理文件
+  （含回收站明细）。两者各自 `try/catch` —— 一边失败不能拖死另一边。
+  地理文件靠 `geoFingerprint` 挡重画，稳定态下每轮只是多一个本地 GET。
 
 ### 增量拉取（`POST /api/photos/delta`）
 

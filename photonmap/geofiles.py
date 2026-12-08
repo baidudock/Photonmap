@@ -425,6 +425,70 @@ class GeoFileRegistry:
         self._drop_trash_batch(key)
         return count
 
+    def purge_trash_item(self, token: str, rel: str) -> int:
+        """彻底删除回收站里的**一个文件**（副本与记录一起没，不恢复）。
+
+        一次删除可能带了好几个文件（删整个文件夹），用户往往只想扔掉其中一个，
+        不想为了它把整批都清掉。返回删掉的条数（0 或 1）。
+        """
+        key = str(token or "").strip()
+        target = norm_rel(rel or "")
+        if not key or not target:
+            return 0
+        batch = self._find_trash_batch(key)
+        if batch is None:
+            return 0
+        items = [r for r in batch.get("items", []) if isinstance(r, dict)]
+        doomed = [r for r in items if norm_rel(str(r.get("rel") or "")) == target]
+        if not doomed:
+            return 0
+
+        keep = [r for r in items if r not in doomed]
+        for record in doomed:
+            self._delete_trash_copy(key, record)
+
+        if not keep:
+            # 最后一个也删了：整个批次（含目录与记录）一起收掉
+            self._drop_trash_batch(key)
+            return len(doomed)
+
+        batch["items"] = keep
+        # label 里带「等 N 项」，删掉一条就得重算，否则显示会与实际不符
+        first = keep[0]
+        label = display_path(str(first.get("rel") or ""), str(first.get("folder") or ""))
+        if len(keep) > 1:
+            label = f"{label} 等 {len(keep)} 项"
+        batch["label"] = label
+        batches = self._load_trash()
+        for index, existing in enumerate(batches):
+            if str(existing.get("token") or "") == key:
+                batches[index] = batch
+                break
+        self._save_trash(batches)
+        return len(doomed)
+
+    def _delete_trash_copy(self, token: str, record: dict) -> None:
+        """删掉回收站里的一份副本（只有导入副本才有 ``trash`` 路径）。
+
+        磁盘登记的原文件（``source="disk"``）压根不在回收站里，这里不碰。
+        """
+        rel = str(record.get("trash") or "")
+        if not rel:
+            return
+        path = self.path.parent / TRASH_DIR_NAME / token / rel
+        try:
+            if path.is_file():
+                path.unlink(missing_ok=True)
+            parent = path.parent
+            # 批次目录空了就一并清掉，别留一堆空壳
+            batch_dir = self.path.parent / TRASH_DIR_NAME / token
+            if parent.is_dir() and not any(parent.iterdir()):
+                parent.rmdir()
+            if batch_dir.is_dir() and not any(batch_dir.iterdir()):
+                batch_dir.rmdir()
+        except OSError as exc:
+            log.warning("清理回收站副本 %s 失败：%s", path, exc)
+
     def purge_all_trash(self) -> int:
         """清空回收站：所有批次一起没。返回删掉的条目总数。"""
         batches = self._load_trash()
