@@ -40,6 +40,9 @@ BAIDU_SEARCH_URL = "https://map.baidu.com/"
 DEFAULT_TIMEOUT = 6.0
 CACHE_TTL = 600.0
 CACHE_MAX = 256
+# 有快源（Photon 通常 1 秒内）先出结果时，最多等它这么久。
+# 实测 Photon 0.9 秒、Nominatim 经代理 6.5 秒后超时 —— 等到底就是白等 6 秒。
+FAST_SOURCE_WAIT = 2.5
 # Nominatim 的使用政策：每秒最多一次请求
 MIN_INTERVAL = 1.1
 
@@ -191,6 +194,8 @@ class Geocoder:
         self.amap_key = (amap_key or "").strip() or None
         self.timeout = timeout
         self._lock = threading.Lock()
+        # 每个源一把限流锁：不同源互不阻塞（见 _throttle 的说明）
+        self._throttle_locks: dict[str, threading.Lock] = {}
         self._last_call: dict[str, float] = {}
         self._cache: dict[tuple, tuple[float, list[dict]]] = {}
 
@@ -205,37 +210,19 @@ class Geocoder:
     ) -> list[dict]:
         """解析地名。
 
-        engine 决定优先用哪套数据：amap → 高德（有 key 时）或百度兜底；
+        engine 决定优先用哪套数据：amap → 高德（有 key 时）；
         baidu → 百度；其余（leaflet / google）→ OSM。
         near 是当前地图视野中心（WGS-84），用来把同名结果排到前面 ——
         「断桥」全国有十几个，不给位置就只会按字母序瞎排。
         返回 [{label, detail, lat, lon, source}]，坐标一律 WGS-84。
         全部源都失败时返回空列表（调用方据此提示"没找到"）。
+
+        实现上直接走 :meth:`search_all`：各源并发取、合并去重。
+        以前这里是「按顺序试，第一个有结果的源就用」——
+        Nominatim 慢且经常超时（经代理尤其敏感），串行等它
+        要 6.5 秒才轮到 Photon，用户白等。并发后 2.5 秒就有结果。
         """
-        query = (query or "").strip()
-        if not query:
-            return []
-
-        engine = (engine or "").strip().lower() or None
-        near_key = (
-            (round(near[0], 1), round(near[1], 1)) if near else None
-        )
-        cache_key = (engine, self.amap_key is not None, query, limit, near_key)
-        hit = self._cache_get(cache_key)
-        if hit is not None:
-            return hit
-
-        for name, fetch in self._sources(engine):
-            try:
-                results = fetch(query, limit, near)
-            except Exception as exc:  # 网络问题、返回格式不对……都当这一源失败
-                log.info("地理编码源 %s 失败: %s", name, exc)
-                continue
-            if results:
-                results = _sort_by_relevance(results, query, near)
-                self._cache_put(cache_key, results)
-                return results
-        return []
+        return self.search_all(query, limit, engine=engine, near=near)
 
     def search_all(
         self,
@@ -264,34 +251,88 @@ class Geocoder:
         sources = self._sources(engine)
         results: list[dict] = []
         errors: list[str] = []
+        lock = threading.Lock()
 
         def run(name: str, fetch) -> None:
             try:
                 found = fetch(query, limit, near)
             except Exception as exc:
-                errors.append(f"{name}: {exc}")
+                with lock:
+                    errors.append(f"{name}: {exc}")
                 return
-            if found:
+            if not found:
+                return
+            with lock:
                 results.extend(found)
 
-        # 并发取：慢源（Nominatim）超时也不耽误快源（Photon）的结果
+        def merge_locked() -> list[dict]:
+            """在锁内把已有结果合并、排序、截断。"""
+            return _sort_by_relevance(_merge_results(list(results)), query, near)[:limit]
+
+        # 并发取：慢源（Nominatim）超时也不耽误快源（Photon）的结果。
+        #
+        # **不能 join 到底**：Photon 0.9 秒就有结果，Nominatim 经代理要 6.5 秒
+        # 然后超时。等所有源都结束才返回，用户要白等 6 秒 ——
+        # 明明已经有能用的结果了。
+        # 所以设一个「够用就好」的等待上限：先返回的源有结果就返回，
+        # 慢源留着后台跑，结果回来后补进缓存。
+        fast_deadline = time.monotonic() + FAST_SOURCE_WAIT
         threads = [
             threading.Thread(target=run, args=(name, fetch), daemon=True)
             for name, fetch in sources
         ]
         for thread in threads:
             thread.start()
-        for thread in threads:
-            thread.join(timeout=self.timeout + 2)
 
-        if errors:
-            log.info("地理编码源失败：%s", "；".join(errors))
-        if not results:
-            return []
+        def wait_for_results(deadline: float) -> bool:
+            """等到有结果、到截止时刻、或所有源都结束。
 
-        merged = _merge_results(results)
-        merged = _sort_by_relevance(merged, query, near)[:limit]
+            **不能按顺序 join**：源列表里 Nominatim 排在前面（慢），
+            先 join 它就把整个窗口耗满了 —— Photon 其实 1.9 秒就有结果，
+            却要等满 2.5 秒才被看见。所以改成轮询：
+            谁先出结果就用谁的，到截止时刻就撒手。
+
+            「所有源都结束」也要提前退出：源全都返回空时
+            （比如测试里的桩件）没必要再等满整个窗口。
+            """
+            while time.monotonic() < deadline:
+                with lock:
+                    if results:
+                        return True
+                if not any(thread.is_alive() for thread in threads):
+                    break
+                time.sleep(0.05)
+            with lock:
+                return bool(results)
+
+        got_results = wait_for_results(fast_deadline)
+        if not got_results:
+            # 一个都没拿到：再等等看是不是只是慢（还没到各自的超时）
+            wait_for_results(time.monotonic() + self.timeout + 2)
+
+        with lock:
+            if errors:
+                log.info("地理编码源失败：%s", "；".join(errors))
+            if not results:
+                return []
+            merged = merge_locked()
         self._cache_put(cache_key, merged)
+
+        # 慢源可能还在跑：它回来后把更全的结果补进缓存，
+        # 下次搜同一个词就能直接命中（免掉再等一次）。
+        if any(thread.is_alive() for thread in threads):
+            def top_up() -> None:
+                for thread in threads:
+                    thread.join(timeout=self.timeout + 2)
+                with lock:
+                    if not results:
+                        return
+                    fuller = merge_locked()
+                if len(fuller) > len(merged):
+                    self._cache_put(cache_key, fuller)
+
+            threading.Thread(target=top_up, daemon=True).start()
+
         return merged
 
     def reverse(self, lat: float, lon: float, engine: str | None = None) -> dict | None:
@@ -632,8 +673,18 @@ class Geocoder:
         return json.loads(body.decode("utf-8"))
 
     def _throttle(self, source: str) -> None:
-        """同一个源两次请求之间至少隔 MIN_INTERVAL 秒。"""
-        with self._lock:
+        """同一个源两次请求之间至少隔 MIN_INTERVAL 秒。
+
+        **限流是按源算的，不是全局互斥** —— 以前用一把全局锁，
+        锁住期间还在 sleep 等限流窗口，于是 Nominatim 在等窗口时
+        把锁占着，Photon 只能排队：两个源实际还是串行，
+        搜索要多等 6 秒（实测 7.1 秒，其中 Photon 自己只要 0.9 秒）。
+
+        改成每个源一把锁：同一源的请求仍然严格间隔开（满足
+        Nominatim「每秒最多一次」的使用政策），不同源互不阻塞。
+        """
+        lock = self._throttle_locks.setdefault(source, threading.Lock())
+        with lock:
             now = time.monotonic()
             last = self._last_call.get(source, 0.0)
             wait = MIN_INTERVAL - (now - last)

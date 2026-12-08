@@ -109,6 +109,65 @@ def test_cache_is_per_engine(monkeypatch):
 # -- 视图偏置（near）----------------------------------------------------
 
 
+# -- 响应速度：慢源不能拖住快源 ------------------------------------------
+
+
+def test_fast_source_result_returned_without_waiting_for_slow_one():
+    """慢源还在跑时就该返回快源的结果。
+
+    实测 Photon 1.9 秒有结果、Nominatim 经代理 6.5 秒后超时。
+    串行等到底就是让用户白等 6 秒。
+    """
+    import threading
+    import time
+
+    geocoder = geocode.Geocoder()
+    slow_done = threading.Event()
+
+    def slow_fetch(query, limit, near=None):
+        # 比快源慢很多，但仍在超时之内
+        slow_done.wait(timeout=3.0)
+        return [{"label": "慢源", "detail": "", "lat": 1.0, "lon": 2.0, "source": "slow"}]
+
+    def fast_fetch(query, limit, near=None):
+        return [{"label": "快源", "detail": "", "lat": 3.0, "lon": 4.0, "source": "fast"}]
+
+    geocoder._sources = lambda engine: [("slow", slow_fetch), ("fast", fast_fetch)]
+
+    started = time.monotonic()
+    results = geocoder.search_all("测试", 5, engine="leaflet")
+    elapsed = time.monotonic() - started
+
+    assert [r["source"] for r in results] == ["fast"]
+    # 不能等慢源那 3 秒
+    assert elapsed < 2.0, f"等了 {elapsed:.1f} 秒才返回"
+
+
+def test_search_delegates_to_search_all():
+    """search() 必须走并发那条路（否则又变回串行）。"""
+    geocoder = geocode.Geocoder()
+    called = []
+
+    def fake_search_all(query, limit=5, engine=None, near=None):
+        called.append((query, limit, engine, near))
+        return [{"label": "x", "detail": "", "lat": 0.0, "lon": 0.0, "source": "s"}]
+
+    geocoder.search_all = fake_search_all
+    geocoder.search("断桥", 5, engine="leaflet", near=(30.0, 120.0))
+    assert called == [("断桥", 5, "leaflet", (30.0, 120.0))]
+
+
+def test_throttle_locks_are_per_source():
+    """限流是按源的：Nominatim 在等限流窗口时不能把 Photon 堵住。
+
+    以前一把全局锁，锁住期间还 sleep，两个源实际是串行的。
+    """
+    geocoder = geocode.Geocoder()
+    geocoder._throttle("nominatim")
+    geocoder._throttle("photon")
+    assert geocoder._throttle_locks["nominatim"] is not geocoder._throttle_locks["photon"]
+
+
 def test_search_sorts_by_distance_to_near():
     """同名地点（「断桥」全国好几个）要按离视野中心的远近排序。"""
     geocoder = geocode.Geocoder()
