@@ -68,12 +68,21 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
 - **CI 在 `.github/workflows/ci.yml`**：push / PR 到 `main` 时跑五组 job ——
   `test`（pytest，Windows × Python 3.10/3.12/3.14）、`frontend`（`node --test` + 模板渲染校验）、
   `package`（构建 wheel/sdist，校验静态资源与 LICENSE 都进了包）、
-  `windows-package`（Windows 上真打安装包：PyInstaller → 便携 Inno Setup → 静默安装 → 逐字节比对模板）、
+  `windows-package`（Windows 上真打安装包：PyInstaller → 便携 Inno Setup → 静默安装 → 冒烟测试）、
   `security`（自写脚本扫工作树 + Git 历史密钥）。
   **没有 lint，但有 CI**。
   - **pytest 只在 Windows 上跑**：这个项目的运行形态是 Windows 桌面工具（PowerShell 打包脚本、
     Inno Setup 安装包、自绘的盘符选择器），有一批测试直接断言 Windows 路径分隔符与
     `LOCALAPPDATA`。跨平台的部分由 `frontend` / `package` 两个 job 覆盖。
+  - **安装包冒烟测试用 `tools/smoke_install.ps1`**（CI 的 `windows-package` job 也调它）：
+    静默安装 → 关键文件 → 模板逐字节比对 → CLI `--version` → `serve` 起服务 →
+    静态资源 / 派生资源 200 → `/api/photos` 有真实 WGS-84 坐标 → `export` 出 KML。
+    本地复验：`.venv\Scripts\python.exe -m pip install -e ".[build,video]"` 之后
+    `.\tools\smoke_install.ps1`（默认用 `dist/` 下最新的安装包，
+    `-Setup <路径>` 指定别的包，`-SkipRuntime` 只测安装与模板）。
+    **它会真的安装程序**：Inno Setup 会写 `HKCU\Software\PhotonMap`、
+    卸载注册项、开始菜单与桌面快捷方式 —— 脚本结束时会一并还原，
+    但装测试包前最好确认正式安装状态是干净的。
   - 模板校验用 `tools/check_templates.py` —— 它**真渲染**每个模板，不能只 `parse()`：
     `parse()` 只认标签拼写错误，`{% if %}` 忘了 `{% endif %}` 照样通过。
     同一条命令还会核对 `photonmap/templates/` 与

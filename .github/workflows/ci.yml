@@ -206,42 +206,13 @@ jobs:
 
       # 只编译成功不代表装得起来 —— 静默装到临时目录，把关键文件与
       # 源码模板逐字节比对。模板漏进包、路径写错这类问题只有真装一次才暴露。
-      - name: 验证安装包可安装且内容完整
-        run: |
-          $dest = Join-Path $env:RUNNER_TEMP "pm_install_check"
-          $setup = (Get-ChildItem dist\PhotonMap_Setup_*.exe | Select-Object -First 1).FullName
-          if (-not $setup) { throw "没找到安装包" }
-          $p = Start-Process -FilePath $setup `
-              -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER","/DIR=`"$dest`"" `
-              -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "静默安装失败，退出码 $($p.ExitCode)" }
-          foreach ($f in @("PhotonMap.exe", "PhotonMapCli.exe", "app.ico")) {
-              if (-not (Test-Path (Join-Path $dest $f))) { throw "安装后缺少 $f" }
-          }
-          # 模板逐字节比对：装出来的要和源码一模一样。
-          # .md 一律不比对 —— packaging\photonmap.spec 里明确把 *.md 过滤掉了
-          # （开发者文档不参与运行），规则要跟 spec 一致，否则会误报"缺失"。
-          $src = "photonmap\templates"
-          $dst = Join-Path $dest "_internal\photonmap\templates"
-          $mismatch = @()
-          Get-ChildItem $src -Recurse -File | ForEach-Object {
-              $rel = $_.FullName.Substring((Resolve-Path $src).Path.Length + 1)
-              if ($_.Extension -eq ".md") { return }   # 不入包，不比对
-              $target = Join-Path $dst $rel
-              if (-not (Test-Path $target)) { $mismatch += "$rel（缺失）" }
-              elseif ((Get-FileHash $_.FullName).Hash -ne (Get-FileHash $target).Hash) {
-                  $mismatch += "$rel（内容不同）"
-              }
-          }
-          if ($mismatch.Count) { throw "安装后的模板与源码不一致：" + ($mismatch -join ", ") }
-          Write-Host "安装包验证通过：模板逐字节一致"
-
-      # 装出来的 exe 能不能跑？--version 走 CLI 入口，不碰用户数据。
-      - name: 冒烟测试安装后的程序
-        run: |
-          $dest = Join-Path $env:RUNNER_TEMP "pm_install_check"
-          & (Join-Path $dest "PhotonMapCli.exe") --version
-          if ($LASTEXITCODE -ne 0) { throw "PhotonMapCli.exe --version 退出码 $LASTEXITCODE" }
+      #
+      # 这一段已经并入 tools\smoke_install.ps1 —— 那边除了这些还多验了
+      # serve 起服务、/api/photos 有没有真实 GPS、静态资源与派生资源
+      # 会不会 404、export 能不能出 KML。手工维护两份只会漂移，
+      # 所以这里直接调脚本，规则只留一份。
+      - name: 冒烟测试安装包（装 → 模板 → 服务 → API → 导出）
+        run: .\tools\smoke_install.ps1
 
       # 产物留档：下载页直接用
       # v6 起跑 Node 24（v4 仍指向 Node 20，runner 会告警）。

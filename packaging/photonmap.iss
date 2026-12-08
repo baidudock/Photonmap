@@ -2,6 +2,20 @@
 ; PhotonMap 安装脚本（Inno Setup 6）
 ; 用法：ISCC.exe packaging\photonmap.iss
 ; 输出：dist\PhotonMap_Setup_<MyAppVersion>.exe（版本号只在本文件的 MyAppVersion 定义）
+;
+; 升级安装时要知道的三件事（都是实测踩出来的）：
+;   1. AppId 固定，0.1.0 与 0.2.4 用同一个 —— Inno 会删掉旧的卸载注册键再写新的
+;      （日志里能看到 "Deleting uninstall key left over from previous non administrative install."）。
+;      升级是**覆盖式**的：同名文件被换掉，但旧版本独有的文件不会被清理，
+;      跨大版本升级时可能残留。
+;   2. 安装器会往 HKCU\Software\PhotonMap 写 InstallDir。下次再装时 Inno
+;      会沿用这个记录 —— **/DIR 传了也不一定生效**。所以测安装包时，
+;      要么先清掉这个键，要么装完核对文件到底落在哪
+;      （给安装器加 /LOG=<路径>，日志里每个文件的 Dest filename 都写着）。
+;   3. [Registry] 那两条 InstallDir/Version 不会在卸载时被删（uninsdeletekey
+;      只作用于键本身），卸载后还留着旧路径。
+;
+; 装完到底能不能用，用 .\tools\smoke_install.ps1 验（装 → 模板 → 服务 → API → 导出）。
 
 #define MyAppName "PhotonMap"
 #define MyAppDisplayName "PhotonMap 照片地图"
