@@ -43,13 +43,32 @@ def _port_free(port: int) -> bool:
         return True
 
 
+DEFAULT_PORT = 8799
+
+
+def parse_args(argv: list[str]) -> tuple[int, bool]:
+    """解析命令行，返回 (端口, 是否用真实底图)。
+
+    拆成纯函数是为了能单测 —— 参数解析这类「顺序敏感」的小逻辑，
+    藏在 main() 里就只能靠手动跑服务来验证，而手动跑一次要起线程、
+    占端口、连外网，代价太高。
+
+    规则：
+    - 以 ``--`` 开头的都是开关，剩下的是位置参数；
+    - ``--online`` 打开真实底图（高德/Google），默认关掉；
+    - 位置参数只取第一个当端口，缺省 8799；
+    - **开关在前在后都无所谓** —— ``--online 8877`` 与 ``8877 --online``
+      解析结果必须一致。曾经把端口直接取 ``sys.argv[1]``，
+      截图脚本传 ``8877 --online`` 时会把 ``--online`` 当端口，崩得莫名其妙。
+    """
+    flags = {a for a in argv if a.startswith("--")}
+    positional = [a for a in argv if not a.startswith("--")]
+    port = int(positional[0]) if positional else DEFAULT_PORT
+    return port, "--online" in flags
+
+
 def main() -> int:
-    positional = [a for a in sys.argv[1:] if not a.startswith("--")]
-    # --online：给「重拍说明书截图」用。截图要有真实底图，不能用那张
-    # 1x1 透明图；关掉 offline_tiles 后引擎自带底图（高德/Google）就会生效。
-    # 默认仍是离线 —— e2e 在 CI runner 上连不上外网瓦片 CDN，别改它。
-    online = "--online" in sys.argv[1:]
-    want = int(positional[0]) if positional else 8799
+    want, online = parse_args(sys.argv[1:])
     port = want if _port_free(want) else 0
     if port == 0 and want:
         print(f"WARN=端口 {want} 已被占用，改用系统分配的空闲端口", flush=True)
