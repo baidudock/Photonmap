@@ -3599,10 +3599,20 @@ async function renderTrash() {
     return;
   }
   /* 指纹：内容没变就不重建 DOM。回收站区每 2 秒跟着轮询刷一次，
-     不挡一下的话列表会反复重建 —— 用户的滚动位置会被拉回顶部。 */
+     不挡一下的话列表会反复重建 —— 用户的滚动位置会被拉回顶部。
+
+     **只在真的渲染完才记指纹**：列表收起时下面会直接 return（不渲染行），
+     这时候要是把指纹记下了，等用户展开时内容没变 → 指纹相同 → 又 return
+     → 行永远出不来。2026-12-09 就是这么把 CI 弄红的（本地能过是因为
+     展开那一刻内容恰好又变了）。 */
   const fingerprint = JSON.stringify(items.map(function (item) {
     return [item.id, item.name, item.deleted_at, item.size, item.days_left];
   }));
+  const list = document.getElementById('trash-list');
+  if (list.hidden) {
+    /* 收着：不渲染，也不记指纹 —— 展开时一定要渲染一次 */
+    return;
+  }
   if (fingerprint === PHOTO_TRASH_FINGERPRINT) return;
   PHOTO_TRASH_FINGERPRINT = fingerprint;
 
@@ -3610,8 +3620,6 @@ async function renderTrash() {
   const purgeAll = document.getElementById('trash-purge-all');
   purgeAll.hidden = items.length === 0;
   purgeAll.textContent = items.length > 1 ? '清空（' + items.length + '）' : '清空';
-  const list = document.getElementById('trash-list');
-  if (list.hidden) return;
 
   list.innerHTML = '';
   if (!items.length) {
