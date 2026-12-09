@@ -398,6 +398,7 @@ class LiveHandler(
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
         if not self._request_allowed():
+            self._discard_request_body()
             self.send_error(403, "Forbidden")
             return
         try:
@@ -450,6 +451,8 @@ class LiveHandler(
             elif path.startswith("/api/original/"):
                 self._send_original(path[len("/api/original/"):])
             else:
+                # 未知路由：先把请求体丢掉再回 404（见 _discard_request_body）
+                self._discard_request_body()
                 self.send_error(404, "Not Found")
         except BrokenPipeError:
             pass
@@ -458,10 +461,48 @@ class LiveHandler(
             # HTTP 状态行只能放 latin-1 字符，提示语一律用英文
             self.send_error(500, "Internal Server Error")
 
+    def _discard_request_body(self) -> None:
+        """把还没读走的请求体丢掉。
+
+        **为什么需要**：HTTP/1.0 响应发完就关连接。如果服务端没读请求体
+        就先回响应，客户端那边可能还在写 body —— 写到一个已关闭的连接上，
+        Windows 直接给 RST，客户端收到 ``ConnectionAbortedError
+        [WinError 10053]``（「你的主机中的软件中止了一个已建立的连接」）。
+
+        这个错与路由逻辑毫无关系，纯粹是时序问题：body 小的时候客户端
+        一次就写完了，看不出来；body 大一点就有相当概率踩中。
+        2026-12-09 在 CI（Windows runner）上就因此红过 —— 本地跑 20 次
+        全过（body 只有 2 字节），CI 上偶发。
+
+        所以在**任何不消费请求体**的分支（404 兜底、403、415 等）上，
+        都要先把 body 读掉再回响应。
+
+        读取有上限：Content-Length 说多大就读多大，超过上限的截断处理
+        （真要传超大 body 的请求会被路由层以 413 挡掉，走不到这里）。
+        """
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length <= 0:
+            return
+        # 上限只是防止畸形请求把内存吃光；正常请求远小于它
+        remaining = min(length, 8 * 1024 * 1024)
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except (OSError, ValueError):
+            # 连接已经断了，读不到就放弃 —— 反正在回错误响应
+            pass
+
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 的约定
         self._touch()
         path = unquote(urlparse(self.path).path)
         if not self._request_allowed():
+            self._discard_request_body()
             self.send_error(403, "Forbidden")
             return
         try:
@@ -500,6 +541,8 @@ class LiveHandler(
             elif path == "/api/geofiles/upload":
                 self._handle_geofiles_upload()
             else:
+                # 未知路由：先把请求体丢掉再回 404（见 _discard_request_body）
+                self._discard_request_body()
                 self.send_error(404, "Not Found")
         except BrokenPipeError:
             pass

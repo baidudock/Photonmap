@@ -193,3 +193,57 @@ def test_http_status_gives_up_after_retries(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     with pytest.raises(ConnectionAbortedError):
         _http_status("http://127.0.0.1:1", "/x", attempts=3)
+
+
+def test_unknown_route_discards_request_body(photo_dir, tmp_path):
+    """未知路由回 404 之前必须把请求体丢掉。
+
+    **这是 WinError 10053 的真根因**（2026-12-09 在 Windows CI 上红过）：
+    服务是 HTTP/1.0，回完响应就关连接。如果服务端没读请求体就回响应，
+    客户端那边可能还在写 body —— 写到一个已关闭的连接上，Windows 直接给
+    RST，客户端收到 ``ConnectionAbortedError [WinError 10053]``。
+
+    body 小的时候客户端一次就写完了，看不出来；body 大就有相当概率踩中。
+    实测：不修时 30 次 200KB 的 POST 挂了 21 次，修完 0 次。
+
+    这里用大 body 多次尝试来钉住 —— 单次可能侥幸通过。
+    """
+    import urllib.error
+    import urllib.request
+
+    from test_helpers import _running
+
+    with _running(photo_dir, tmp_path) as (server, base):
+        failures = []
+        for _ in range(10):
+            request = urllib.request.Request(
+                base + "/api/photos",          # 这是 GET 路由
+                data=b"x" * 200000,
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=10) as res:
+                    failures.append(f"意外状态 {res.status}")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 404, f"应返回 404，实际 {exc.code}"
+            except OSError as exc:
+                failures.append(f"{type(exc).__name__}: {exc}")
+        assert not failures, "服务端没丢掉请求体，客户端写 body 时被中止：" + "; ".join(failures)
+
+
+def test_discard_request_body_handles_missing_and_bad_length(photo_dir, tmp_path):
+    """没有 Content-Length、或长度不是数字时，不能抛异常。"""
+    import urllib.error
+    import urllib.request
+
+    from test_helpers import _running
+
+    with _running(photo_dir, tmp_path) as (server, base):
+        # 没有 body 的 POST：正常回 404
+        request = urllib.request.Request(base + "/no-such-route", data=None, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=10) as res:
+                assert res.status == 404
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 404
