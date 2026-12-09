@@ -98,7 +98,14 @@ tests/              pytest 测试
 packaging/          PyInstaller 打包配置
 build_exe.ps1       Windows 一键打包脚本
 tools/              打包、校验与发版辅助脚本
+docs/               架构说明与使用说明书
 ```
+
+## 文档
+
+- **[使用说明书](docs/使用说明书.md)** —— 面向使用者：安装、界面导览、补录定位、
+  导出格式、两个回收站、常见问题
+- [架构说明](docs/architecture.md) —— 面向开发者：模块划分与踩坑记录
 
 ## 测试
 

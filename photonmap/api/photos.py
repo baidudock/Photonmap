@@ -19,6 +19,7 @@ from ..fsutil import replace_with_retry
 from ..importer import import_photo, resolve_subfolder
 from ..library import asset_key
 from ..locate import write_exif_gps
+from ..trash import trash_name
 from .common import _server_dep
 
 log = logging.getLogger("photonmap.server")
@@ -405,6 +406,18 @@ class PhotosApi:
 
         令牌语义与 /api/locate/batch 完全一致：先把所有令牌验一遍，
         任何一张不合法就整批 409、一张都不动——不能删了一半才失败。
+
+        **立即返回，搬运在后台做**（2026-12-09）。以前这里要等两件事做完：
+        ``trash.move()`` 复制文件（几十 MB 照片要几百毫秒）+ ``library.refresh()``
+        重扫整个目录（几千张好几秒）。用户看到的就是「按了删除，界面半天没反应」。
+        现在改成：
+
+        1. 令牌全部验过；
+        2. 索引里**定点摘掉**这几张（``library.remove_keys``，毫秒级），
+           版本号加一 —— 前端下一轮轮询（2 秒内）立刻看到照片消失；
+        3. 立刻回响应；
+        4. 后台线程再把文件搬进回收站。搬失败了就把索引里的条目**放回去**
+           并报错，免得界面上的「已删除」与磁盘上的实际状态对不上。
         """
         payload = self._read_json()
         if payload is None:
@@ -434,31 +447,84 @@ class PhotosApi:
 
         library = self.server.library
         trash = self.server.trash
-        moved: list[dict] = []
-        errors: list[dict] = []
+
+        # 令牌作废 + 摘掉索引：这两步都是内存操作，毫秒级
+        accepted: list[str] = []
         for key, token in wanted:
             # check 已经全过了，这里 consume 只为作废；重复的 key 会在这一步被挡下
             if not self.server.tokens.consume(token, key):
-                errors.append({"key": key, "error": "令牌已失效"})
                 continue
+            accepted.append(key)
+
+        # 先看哪些照片真的在库里
+        sources: dict[str, Path] = {}
+        errors: list[dict] = []
+        for key in accepted:
             source = library.source_of(key)
             if source is None:
                 errors.append({"key": key, "error": "照片已不在库里"})
                 continue
-            try:
-                entry = trash.move(source, key)
-            except OSError as exc:
-                log.warning("移到回收站失败：%s（%s）", source.name, exc)
-                errors.append({"key": key, "error": str(exc)})
+            # 文件已经被资源管理器删掉了：现在就报出来，别等到后台搬运失败
+            # 才撤回 —— 那样用户会先看到「已删除」，过一会儿又冒出来。
+            if not source.is_file():
+                errors.append({"key": key, "error": "照片已不在库里"})
                 continue
-            moved.append({"key": key, "id": entry["id"], "name": entry["name"]})
+            sources[key] = source
 
-        if moved:
-            library.refresh()
+        if not sources:
+            self._send_json({"ok": True, "moved": [], "errors": errors})
+            return
+
+        # 索引里先摘掉：界面立刻不再显示这些照片。
+        # 连同「文件已经不在了」的那几张一起摘 —— 它们在索引里本来就是脏数据，
+        # 留着会让列表里出现打不开的照片。
+        stale_keys = [item["key"] for item in errors]
+        removed_records = library.remove_keys(list(sources.keys()) + stale_keys)
+
+        # 时间戳提前算好：f-string 里直接写 time.strftime('%H:%M:%S') 容易和
+        # 相邻的隐式拼接搅在一起（少个逗号，报的却是 f-string 的错，很难查）。
+        stamp = time.strftime("%H:%M:%S")
+
+        # 文件搬运放后台：复制几十 MB 的照片要几百毫秒，接口不等它，界面先给反馈。
+        def _move_in_background() -> None:
+            failed: list[str] = []
+            done: list[str] = []
+            for key, source in sources.items():
+                try:
+                    trash.move(source, key)
+                    done.append(key)
+                except OSError as exc:
+                    log.warning("移到回收站失败：%s（%s）", source.name, exc)
+                    failed.append(key)
+            # 文件真被搬走了：清掉缩略图缓存与 stamp。
+            # 不清的话下一次 refresh() 会发现目录变了就全量重扫，
+            # 还把这几张的缩略图重新生成一遍 —— 删除省下的时间全赔回去。
+            if done:
+                library.forget_keys(done)
+            # 搬运失败的把索引精确放回去：界面上的「已删除」必须与磁盘一致
+            if failed:
+                wanted_set = set(failed)
+                back = [
+                    record for record in removed_records
+                    if asset_key(record.path) in wanted_set
+                ]
+                library.restore_records(back)
+                print(
+                    "[%s] 移到回收站失败 %d 张，已撤回" % (stamp, len(failed)),
+                    flush=True,
+                )
+
+        self.server.submit_job("移到回收站", _move_in_background)
+
         print(
-            f"[{time.strftime('%H:%M:%S')}] 已移到回收站：{len(moved)} 张"
-            + (f"，失败 {len(errors)} 张" if errors else ""),
+            "[%s] 已移到回收站：%d 张（后台搬运中）" % (stamp, len(sources)),
             flush=True,
         )
+        # id 是路径哈希算出来的（trash_name），不依赖搬运是否完成 ——
+        # 所以响应里照样能给出 id，API 契约不变。
+        moved = [
+            {"key": key, "id": trash_name(source), "name": source.name}
+            for key, source in sources.items()
+        ]
         self._send_json({"ok": True, "moved": moved, "errors": errors})
 

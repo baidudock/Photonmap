@@ -48,7 +48,13 @@ class TrashApi:
         try:
             if action == "restore":
                 target = self.server.trash.restore(item_id)
-                self.server.library.refresh()
+                # 定点加回索引：只处理这一张，不重扫整个目录。
+                # 以前用 library.refresh()，几千张的目录要好几秒 ——
+                # 点一下「还原」等半天。
+                if not self.server.library.add_one(target):
+                    # 定点加不进去（解码失败之类）：退回整目录重扫兜底，
+                    # 宁可慢也不能让还原的照片在界面上消失。
+                    self.server.library.refresh()
                 print(f"[{time.strftime('%H:%M:%S')}] 已从回收站还原：{target}", flush=True)
                 self._send_json({"ok": True, "path": str(target)})
                 return

@@ -338,6 +338,8 @@ const geoTrashPurgeAll = document.getElementById('geo-trash-purge-all');
 /* 上一次渲染的回收站数据。轮询每 2 秒调一次 renderGeoTrash，
    数据没变就跳过重绘 —— 否则用户刚展开的列表会被反复重建。 */
 let GEO_TRASH_FINGERPRINT = null;
+/* 照片回收站的内容指纹：没变就不重建列表（见 renderTrash） */
+let PHOTO_TRASH_FINGERPRINT = null;
 
 /* 单条「彻底删除」按钮：一次删除可能带好几个文件（删整个文件夹），
    用户往往只想扔掉其中一个，不必为了它把整批都清掉。 */
@@ -3153,6 +3155,18 @@ document.getElementById('trash-confirm-ok').addEventListener('click', async func
   button.disabled = true;
   button.textContent = '处理中…';
   status.textContent = '';
+  /* 先把照片从界面上摘掉，再去问服务器（乐观更新）。
+     以前是「等服务器搬完文件 → 再刷新界面」，几十 MB 的照片要几百毫秒，
+     几千张的目录还要重扫好几秒 —— 用户看到的就是按了删除半天没反应。
+     现在点完立刻消失，服务器那边已经把索引摘掉、文件在后台慢慢搬。 */
+  const removedKeys = new Set(keys);
+  const beforePhotos = PHOTOS;
+  const beforePending = PENDING;
+  PHOTOS = PHOTOS.filter(function (p) { return !removedKeys.has(p.key); });
+  PENDING = PENDING.filter(function (p) { return !removedKeys.has(p.key); });
+  closeTrashConfirm();
+  await applyPhotos();
+  PhotoMap.toast('已移到回收站 ' + keys.length + ' 张');
   try {
     /* 批量写入要令牌：每张照片一枚，服务端先整体验一遍再动手 */
     const tokens = await openTokens(keys);
@@ -3170,20 +3184,20 @@ document.getElementById('trash-confirm-ok').addEventListener('click', async func
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     const errors = data.errors || [];
-    closeTrashConfirm();
-    const moved = (data.moved || []).length;
-    /* 删除已经生效，别再用 alert 让人再按一次确定；失败原因也放进轻提示里 */
     if (errors.length) {
-      PhotoMap.toast('已移到回收站 ' + moved + ' 张，' + errors.length + ' 张失败');
+      PhotoMap.toast('有 ' + errors.length + ' 张没能移进回收站');
       console.warn('移到回收站失败：', errors);
-    } else {
-      PhotoMap.toast('已移到回收站 ' + moved + ' 张');
     }
+    /* 让轮询去同步真实的库状态（服务端可能少移了几张） */
     version = -1;
     await refreshNow();
-    await renderTrash();
+    renderTrash();
   } catch (err) {
-    status.textContent = '';
+    /* 请求本身失败了：照片可能还在磁盘上，把界面上摘掉的放回去，
+       别让用户以为删掉了。 */
+    PHOTOS = beforePhotos;
+    PENDING = beforePending;
+    await applyPhotos();
     button.disabled = false;
     button.textContent = '移到回收站';
     alert('移到回收站失败：' + err.message);
@@ -3584,6 +3598,14 @@ async function renderTrash() {
   } catch (err) {
     return;
   }
+  /* 指纹：内容没变就不重建 DOM。回收站区每 2 秒跟着轮询刷一次，
+     不挡一下的话列表会反复重建 —— 用户的滚动位置会被拉回顶部。 */
+  const fingerprint = JSON.stringify(items.map(function (item) {
+    return [item.id, item.name, item.deleted_at, item.size, item.days_left];
+  }));
+  if (fingerprint === PHOTO_TRASH_FINGERPRINT) return;
+  PHOTO_TRASH_FINGERPRINT = fingerprint;
+
   document.getElementById('trash-count').textContent = String(items.length);
   const purgeAll = document.getElementById('trash-purge-all');
   purgeAll.hidden = items.length === 0;
@@ -3982,6 +4004,14 @@ async function poll() {
   } catch (err) {
     /* 同上，下一轮再试 */
   }
+  /* 照片回收站也刷：照片是**后台**搬进回收站的（删除要即时反馈，
+     文件搬运挪到了后台线程），搬完前回收站里还看不到它。
+     不刷的话用户会以为没删成功。renderTrash 内部有指纹，不变就不重建 DOM。 */
+  try {
+    await renderTrash();
+  } catch (err) {
+    /* 同上，下一轮再试 */
+  }
   setTimeout(poll, POLL_MS);
 }
 
@@ -4032,6 +4062,9 @@ window.__photonmap = {
   openLocate: openLocate,
   closeLocate: closeLocate,
   locateSearch: searchOsm,
+  /* 删除确认浮层：右键照片才会弹，端到端测试模拟右键很麻烦，
+     这里开一个口子让测试走真实界面路径（点确认 → 乐观更新 → 后台搬运）。 */
+  openTrashConfirm: openTrashConfirm,
 };
 
 })();

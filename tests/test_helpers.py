@@ -141,7 +141,11 @@ def _post_trash(base, server, keys):
     with _post_json(base, "/api/photos/trash", {
         "session": server.session, "items": _trash_items(base, keys, tokens),
     }) as res:
-        return json.loads(res.read().decode("utf-8"))
+        data = json.loads(res.read().decode("utf-8"))
+    # 删除改成后台搬运了：接口立刻返回，文件可能还在搬。
+    # 测试要断言「文件已经不在原处」，先等后台队列排空。
+    server.wait_jobs()
+    return data
 
 
 def _post_thumb(base, session, key, data):

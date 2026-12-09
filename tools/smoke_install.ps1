@@ -16,7 +16,8 @@
 #   4. PhotonMapCli.exe --version 能跑通
 #   5. serve 起本地服务，首页 / 静态资源 / 派生资源全部 200
 #   6. /api/photos 返回真实 GPS 坐标，且 system 为 wgs84
-#   7. export --format kml 产出 KML，坐标与 API 一致
+#   7. 删除照片 1 秒内返回，后台搬运完进回收站、原文件移走，再还原回原位
+#   8. export --format kml 产出 KML，坐标与 API 一致
 #
 # 用法：
 #   .\tools\smoke_install.ps1                        # 用 dist 下最新的安装包
@@ -288,6 +289,73 @@ try {
             } catch { Fail "派生资源 $p 取不到：$($_.Exception.Message)" }
         }
         Ok "缩略图 / 标记 / 原图三个派生资源全部 200"
+
+        # ------------------------------------------------------------ 8. 删除照片
+        # 用户反馈「删除照片反应太慢」，2026-12-09 改成了「立即返回、后台搬运」。
+        # 这个改动动的是接口与索引，必须在**安装版**上验一遍：
+        #   1. 接口 1 秒内返回（不再等文件搬运与目录重扫）
+        #   2. 照片确实进了回收站，文件也真的从原处移走了
+        #   3. 能还原回去
+        Step "删除照片（即时响应 + 后台搬运）"
+        $session = ""
+        try {
+            $cfg = Invoke-WebRequest -Uri "$base/" -UseBasicParsing -TimeoutSec 10
+            $m = [regex]::Match($cfg.Content, '"session"\s*:\s*"([^"]+)"')
+            if ($m.Success) { $session = $m.Groups[1].Value }
+        } catch { }
+        if (-not $session) { Fail "拿不到 session，删除流程没法测" }
+
+        $victimKey = $api.photos[0].key
+        $victimFile = Join-Path $photoDir (Split-Path $api.photos[0].original -Leaf)
+        # 原文件路径从 API 拿不到绝对路径，用目录里第一个 jpg 对上 key
+        $victimPath = $null
+        foreach ($f in (Get-ChildItem $photoDir -Filter *.jpg -File -Recurse)) {
+            $victimPath = $f.FullName
+            break
+        }
+        if (-not $victimPath) { Fail "找不到用于删除测试的照片文件" }
+
+        # 令牌
+        $tokBody = @{ members = @($victimKey); session = $session } | ConvertTo-Json
+        $tok = Invoke-RestMethod -Uri "$base/api/locate/open" -Method Post `
+            -ContentType "application/json" -Body $tokBody -TimeoutSec 15
+        if (-not $tok.tokens.$victimKey) { Fail "没拿到删除令牌" }
+
+        # 计时：接口必须在 1 秒内返回
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $delBody = @{
+            session = $session
+            items   = @(@{ key = $victimKey; token = $tok.tokens.$victimKey })
+        } | ConvertTo-Json -Depth 4
+        $del = Invoke-RestMethod -Uri "$base/api/photos/trash" -Method Post `
+            -ContentType "application/json" -Body $delBody -TimeoutSec 15
+        $sw.Stop()
+        if ($sw.ElapsedMilliseconds -gt 1000) {
+            Fail ("删除接口花了 {0} ms，应该 1 秒内返回（后台搬运才是慢的那部分）" -f $sw.ElapsedMilliseconds)
+        }
+        if (-not $del.ok -or $del.moved.Count -ne 1) {
+            Fail "删除接口没报告搬走 1 张：ok=$($del.ok) moved=$($del.moved.Count) errors=$($del.errors.Count)"
+        }
+        Ok ("删除接口 {0} ms 返回（后台搬运中）" -f $sw.ElapsedMilliseconds)
+
+        # 等后台搬运完成：照片应出现在回收站里，原文件被移走
+        $trashItem = $null
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
+            $t = Invoke-RestMethod -Uri "$base/api/trash" -TimeoutSec 10
+            if ($t.items.Count -gt 0) { $trashItem = $t.items[0]; break }
+        }
+        if (-not $trashItem) { Fail "后台搬运完成后回收站里没有条目" }
+        if (Test-Path $victimPath) { Fail "原文件没被移走：$victimPath" }
+        Ok "照片已进回收站（$($trashItem.name)），原文件已移走"
+
+        # 还原
+        $restoreBody = @{ session = $session; id = $trashItem.id } | ConvertTo-Json
+        $restored = Invoke-RestMethod -Uri "$base/api/trash/restore" -Method Post `
+            -ContentType "application/json" -Body $restoreBody -TimeoutSec 20
+        if (-not $restored.ok) { Fail "还原失败" }
+        if (-not (Test-Path $victimPath)) { Fail "还原后原文件没回来：$victimPath" }
+        Ok "还原成功，原文件回到原位"
 
         # ------------------------------------------------------------ 8. 导出
         Step "导出 KML"

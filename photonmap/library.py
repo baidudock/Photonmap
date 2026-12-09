@@ -141,6 +141,24 @@ def _sort_key(record: PhotoRecord) -> tuple:
 _INDEX_VERSION = 3
 
 
+def _bisect_records(records: list[PhotoRecord], target: PhotoRecord) -> int:
+    """在按拍摄时间排好的记录列表里，找出 ``target`` 该插的位置。
+
+    列表已按 ``_sort_key`` 排好（没有时间的排在最后），
+    这里按同一套规则二分。
+    """
+    key = _sort_key(target)
+    lo, hi = 0, len(records)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if _sort_key(records[mid]) < key:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+
 def _record_to_json(record: PhotoRecord) -> dict:
     return {
         "path": str(record.path),
@@ -402,6 +420,203 @@ class PhotoLibrary:
             self._version += 1
             self._save_index()
             return changed
+
+    def remove_keys(self, keys) -> list[PhotoRecord]:
+        """把指定的照片**从索引里定点摘掉**，不重扫整个目录。
+
+        删除照片时用：``refresh()`` 会遍历整个照片目录，几千张要好几秒，
+        页面上就是「按了删除没反应」。这里只动被删的那几张 —— 行、
+        记录、来源表一起摘掉，版本号与数据代号各加一，下一轮轮询就能把
+        变化带给前端。
+
+        **只摘「行」层，缩略图缓存（_entries / _stamps）保留**：删除是
+        「先从界面消失、后台再搬文件」，搬完之前文件还在磁盘上。要是这会儿
+        把 stamp 一起删了，下一次 ``refresh()`` 会发现文件还在、缓存没了 ——
+        触发全量重扫，还把缩略图全部重新生成一遍（几千张要很久），
+        白白把删除省下来的时间又赔进去。文件真被搬走后调 ``forget_keys``
+        清理缓存。
+
+        返回被摘掉的记录：搬运失败时要**精确放回去**，不能靠整目录重扫
+        （那正是这个方法要躲开的慢操作）。
+        """
+        wanted = {str(key) for key in keys if key}
+        if not wanted:
+            return []
+        with self._lock:
+            removed_rows = [row for row in self._rows if row.get("key") in wanted]
+            removed_pending = [row for row in self._pending if row.get("key") in wanted]
+            if not removed_rows and not removed_pending:
+                return []
+
+            self._rows = [row for row in self._rows if row.get("key") not in wanted]
+            self._pending = [row for row in self._pending if row.get("key") not in wanted]
+
+            removed_records: list[PhotoRecord] = []
+            kept_located: list[PhotoRecord] = []
+            for record in self._located_records:
+                if asset_key(record.path) in wanted:
+                    removed_records.append(record)
+                else:
+                    kept_located.append(record)
+            self._located_records = kept_located
+            kept_pending: list[PhotoRecord] = []
+            for record in self._pending_records:
+                if asset_key(record.path) in wanted:
+                    removed_records.append(record)
+                else:
+                    kept_pending.append(record)
+            self._pending_records = kept_pending
+
+            self._records_by_key = {
+                key: record for key, record in self._records_by_key.items()
+                if key not in wanted
+            }
+            self._sources = {
+                key: path for key, path in self._sources.items() if key not in wanted
+            }
+            # 行内容换了，缓存里那份不能再用
+            self._rows_token += 1
+            # 库结构变了（少了几张），分组要重算
+            self._version += 1
+            self._save_index()
+            return removed_records
+
+    def add_one(self, path: Path) -> bool:
+        """把**一个**文件加进索引，不重扫整个目录。
+
+        从回收站还原照片时用：``refresh()`` 会遍历整个照片目录，几千张要
+        好几秒，点一下「还原」等半天。还原其实只多了一张照片 ——
+        扫这一个文件就够了。
+
+        缩略图与标记图已经在缓存里（删的时候没清），所以这里不用重新解码。
+
+        走的是**增量插入**：只给新增的这一张算行，按拍摄时间插到有序列表的
+        合适位置。整表重排（``_reindex``）会给每张已定位照片重算一遍
+        ``photo_row``，而 ``photo_row`` 里有 ``path.resolve()`` 这个磁盘调用 ——
+        400 张就要 40 毫秒，几千张就是几百毫秒到几秒。
+        """
+        path = Path(path)
+        if not path.is_file():
+            return False
+        name = asset_key(path)
+        with self._lock:
+            if name in self._records_by_key:
+                return False
+            record, waiting = self._read_record(path)
+            source = record if record is not None else waiting
+            if source is None:
+                return False
+            prepared = self._prepare(source, name)
+            if prepared is None:
+                return False
+            stamp = _file_stamp(path)
+            if stamp is not None:
+                self._stamps[str(path)] = stamp
+            entry = {
+                "stamp": stamp,
+                "record": prepared,
+                "name": name,
+                "pending": record is None,
+            }
+            self._entries[str(path)] = entry
+            self._records_by_key[name] = prepared
+            self._sources[name] = path
+
+            if record is not None:
+                # 已定位：算一行，按时间插进有序的 _rows
+                self._located_records.append(prepared)
+                self._located_records.sort(key=_sort_key)
+                row = photo_row(
+                    prepared,
+                    self.assets_dir,
+                    coord_system=self.coord_system,
+                    original="",
+                    prefix=ASSET_PREFIX,
+                )
+                row["key"] = name
+                row["folder"] = self._folder_label(prepared)
+                row["full"] = f"{ASSET_PREFIX}/full/{name}"
+                row["original"] = f"api/original/{name}"
+                row["media"] = f"/api/transcode/{name}"
+                row["livp_media"] = f"/api/livp/{name}" if prepared.livp else ""
+                try:
+                    row["size"] = prepared.path.stat().st_size
+                except OSError:
+                    row["size"] = 0
+                # _rows 与 _located_records 一一对应且同序（_reindex 里一起建），
+                # 所以在记录列表上二分出位置，再把行插到同一个位置。
+                position = _bisect_records(self._located_records, prepared)
+                self._rows.insert(position, row)
+            else:
+                # 待确认：候选位置依赖已定位照片的时间轴，
+                # 加回一张待确认照片会改变其它待确认照片的候选 ——
+                # 这种情况下宁可整表重算（待确认的照片通常不多）。
+                self._pending_records.append(prepared)
+                self._reindex(
+                    list(self._located_records),
+                    [(r, asset_key(r.path)) for r in self._pending_records],
+                    {k: e["name"] for k, e in self._entries.items()},
+                )
+            self._rows_token += 1
+            self._version += 1
+            self._save_index()
+            return True
+
+    def forget_keys(self, keys) -> int:
+        """照片文件已经真的搬走了：把它的缩略图缓存与 stamp 也清掉。
+
+        ``remove_keys`` 之后调这个。下一次 ``refresh()`` 就不会再看到它们，
+        也不会重新生成缩略图。
+        """
+        wanted = {str(key) for key in keys if key}
+        if not wanted:
+            return 0
+        with self._lock:
+            removed = 0
+            for path_key in list(self._entries):
+                entry = self._entries[path_key]
+                if entry.get("name") in wanted:
+                    self._entries.pop(path_key, None)
+                    self._stamps.pop(path_key, None)
+                    removed += 1
+            if removed:
+                self._save_index()
+            return removed
+
+    def restore_records(self, records) -> int:
+        """把 ``remove_keys`` 摘掉的记录**精确放回去**。
+
+        搬运失败时用：照片文件还在磁盘上（只是没能复制进回收站），
+        索引里也得有它，否则界面会以为这张照片被删了，实际文件还在。
+        走定点恢复，不用整目录重扫。
+        """
+        if not records:
+            return 0
+        with self._lock:
+            missing = list(records)
+            if not missing:
+                return 0
+            for record in missing:
+                key = asset_key(record.path)
+                if record.source == "none":
+                    self._pending_records.append(record)
+                else:
+                    self._located_records.append(record)
+                self._records_by_key[key] = record
+                self._sources[key] = record.path
+                entry = self._entries.get(str(record.path))
+                if entry is not None:
+                    self._stamps[str(record.path)] = entry["stamp"]
+            # 行要重建：行里带 thumb/marker/folder 等派生字段，
+            # 光把记录放回去不够，页面拿的是行。
+            self._reindex(
+                list(self._located_records),
+                [(record, asset_key(record.path)) for record in self._pending_records],
+                {k: e["name"] for k, e in self._entries.items()},
+            )
+            self._version += 1
+            self._save_index()
+            return len(missing)
 
     def _read_record(self, path: Path) -> tuple[PhotoRecord | None, PhotoRecord | None]:
         """读一张照片，返回 (已定位的记录, 待确认的记录)，两者至多一个非空。

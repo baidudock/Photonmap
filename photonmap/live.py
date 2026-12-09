@@ -844,6 +844,46 @@ class LiveServer(ThreadingHTTPServer):
         # 转码缓存：同一个视频的并发请求只让一个真正转码，其余等它
         self._transcode_locks: dict[str, threading.Lock] = {}
         self._transcode_guard = threading.Lock()
+        # 后台任务：搬大文件这类慢活放这儿，接口立刻返回（2026-12-09）
+        self._jobs: list[tuple[str, callable]] = []
+        self._jobs_guard = threading.Lock()
+        self._jobs_thread: threading.Thread | None = None
+
+    def submit_job(self, label: str, func) -> None:
+        """把一件慢活排到后台做，接口不等它。
+
+        删除照片时用：复制几十 MB 的照片进回收站要几百毫秒，
+        以前在请求里同步做，页面上的「已删除」要等这一阵。
+        """
+        with self._jobs_guard:
+            self._jobs.append((label, func))
+            # 队列里已经有活、且有线程在跑 → 它会接着取，不用再起一个。
+            # 「取任务」和「线程退场」都在同一把锁里完成，
+            # 所以这里不会看到「线程快退了但还没置空」的中间态。
+            if self._jobs_thread is not None and self._jobs_thread.is_alive():
+                return
+            self._jobs_thread = threading.Thread(
+                target=self._drain_jobs, name="photonmap-jobs", daemon=True
+            )
+            self._jobs_thread.start()
+
+    def _drain_jobs(self) -> None:
+        """后台任务的执行循环：取一个做一件，直到队列空了才停。
+
+        串行执行：搬运照片要占磁盘 IO，并发反而互相拖慢。
+        """
+        while True:
+            with self._jobs_guard:
+                if not self._jobs:
+                    # 置空与「没有活要干」在同一把锁里：submit_job 看到
+                    # _jobs_thread is None 就一定会起新线程，任务不会卡住。
+                    self._jobs_thread = None
+                    return
+                label, func = self._jobs.pop(0)
+            try:
+                func()
+            except Exception as exc:  # noqa: BLE001 —— 后台任务不能把线程带崩
+                log.warning("后台任务 %s 出错：%s", label, exc)
 
     def transcode_lock(self, name: str) -> threading.Lock:
         with self._transcode_guard:
@@ -852,6 +892,23 @@ class LiveServer(ThreadingHTTPServer):
                 lock = threading.Lock()
                 self._transcode_locks[name] = lock
             return lock
+
+    def wait_jobs(self, timeout: float = 30.0) -> bool:
+        """等后台任务队列排空。**只给测试用**。
+
+        删除照片改成后台搬运后，接口立刻返回，文件可能还在搬。
+        测试要断言「文件已经不在原处」，就得先等一下。
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._jobs_guard:
+                idle = not self._jobs and (
+                    self._jobs_thread is None or not self._jobs_thread.is_alive()
+                )
+            if idle:
+                return True
+            time.sleep(0.02)
+        return False
 
     def switch_roots(self, roots: list[Path]) -> None:
         """换一组照片目录：重建库，端口和页面都不用变。"""

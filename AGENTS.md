@@ -138,6 +138,21 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
 - **惰性单例要上锁**：`ai.py` 的 `_client` 与 `ffmpeg_tools.py` 的 `_ffmpeg_path` 都是
   「检查-赋值」式的惰性初始化 —— 两个线程同时首次进来会各建一份（白费连接/重复探测）。
   现在都用模块级 `threading.Lock` 圈住。**新增同类全局时照做**
+- **删照片不许重扫目录**：用户反馈「删除照片反应太慢」，根因是 `library.refresh()`
+  会遍历整个照片目录（800 张要 137.8 ms，几千张就是好几秒），不是文件搬运慢。
+  现在走定点机制：`remove_keys()` 摘索引 → **立刻返回** → 文件在后台线程搬
+  （`LiveServer.submit_job`）→ 搬完 `forget_keys()` 清缓存。还原用 `add_one()`。
+  **两个坑**：
+  - `remove_keys` **不能**顺手删 `_stamps` / `_entries` —— 搬完前文件还在磁盘上，
+    删了会让下次 `refresh()` 触发全量重扫并重新生成缩略图，省下的时间全赔回去。
+  - `add_one` 要**增量插入**（在记录列表上二分），不能整表 `_reindex()` ——
+    `photo_row()` 里有 `path.resolve()` 这个磁盘调用，整表重算几百张就要几十毫秒。
+- **f-string 里别写 `time.strftime('%H:%M:%S')`**：Python 3.12+ 的 f-string 允许
+  表达式里复用外层引号，解析器会把格式串里的 `:` 当成格式说明符的分隔符，
+  后面的 `]` 被算进表达式 —— 报「f-string: unmatched ']'」，而且**只在真实文件里炸**，
+  单行试不出来。相邻 f-string 的**隐式拼接**（`f"..." + (f"..." if x else "")`）
+  更危险：少一个逗号，报的却是 f-string 的错，排查极其困难。
+  **时间戳提前算好放到变量里**，格式化用 `%` 而不是 f-string。
 - **`photonmap.server` 只导出公开名**：下划线前缀表示「模块内部」，兼容层再导出等于取消约定。
   要私有名就从 `photonmap.library` / `photonmap.live` 直接导入
   （后者可能是 null，标记已被回收）。
