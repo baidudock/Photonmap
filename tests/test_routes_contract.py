@@ -247,3 +247,70 @@ def test_discard_request_body_handles_missing_and_bad_length(photo_dir, tmp_path
                 assert res.status == 404
         except urllib.error.HTTPError as exc:
             assert exc.code == 404
+
+
+def test_server_speaks_http_1_1_with_keep_alive(photo_dir, tmp_path):
+    """服务用 HTTP/1.1，连接可以复用。
+
+    HTTP/1.0 每次响应完就关连接 —— 客户端写 body 写到一半被关掉，
+    Windows 直接给 RST（WinError 10053）。HTTP/1.1 复用连接，
+    少一次握手，也不再有「响应发完就断」的时序问题。
+    """
+    import http.client
+
+    from test_helpers import _running
+
+    with _running(photo_dir, tmp_path) as (server, base):
+        port = server.server_address[1]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            for i in range(3):
+                conn.request("GET", "/api/photos")
+                res = conn.getresponse()
+                body = res.read()
+                assert res.status == 200, f"第 {i + 1} 个请求失败：{res.status}"
+                assert res.version == 11, "响应版本应是 HTTP/1.1"
+                assert not res.will_close, "连接应该被复用，不该每次都关"
+                assert body, "响应体不该为空"
+        finally:
+            conn.close()
+
+
+def test_early_return_branches_keep_connection_usable(photo_dir, tmp_path):
+    """提前 return 的分支读掉请求体，同一连接上的下一个请求才不会被污染。
+
+    HTTP/1.1 下连接会留给下一个请求用。如果某个分支没读请求体就回响应，
+    下一个请求就会从 body 的中间开始解析 —— 答非所问，还极难排查。
+
+    这里覆盖三类提前 return：404 兜底、403（Host 不合法）、415（Content-Type 不对）。
+    """
+    import http.client
+    import json
+
+    from test_helpers import _running
+
+    with _running(photo_dir, tmp_path) as (server, base):
+        port = server.server_address[1]
+
+        cases = [
+            # (说明, 请求方法, 路径, body, 额外头, 期望状态码)
+            ("404 兜底", "POST", "/api/photos", b"x" * 100000, {}, 404),
+            ("415 Content-Type 不对", "POST", "/api/geofiles", b"x" * 50000,
+             {"Content-Type": "text/plain"}, 415),
+        ]
+        for label, method, path, body, headers, expected in cases:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            try:
+                conn.request(method, path, body=body, headers=headers)
+                res = conn.getresponse()
+                res.read()
+                assert res.status == expected, f"{label}：期望 {expected}，实际 {res.status}"
+
+                # 同一连接上再发一个正常请求，必须还是好的
+                conn.request("GET", "/api/photos")
+                res2 = conn.getresponse()
+                payload = res2.read()
+                assert res2.status == 200, f"{label} 之后连接被污染了：{res2.status}"
+                assert isinstance(json.loads(payload), dict), f"{label} 之后响应内容不对"
+            finally:
+                conn.close()

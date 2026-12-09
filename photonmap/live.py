@@ -343,6 +343,17 @@ class LiveHandler(
     """
 
     server_version = "photonmap"
+    # HTTP/1.1：连接可以复用（keep-alive），省一次握手，也让「响应发完就断」
+    # 那类时序问题消失。
+    #
+    # **前提是每个响应都要带正确的 Content-Length** —— HTTP/1.1 的客户端
+    # 会按 Content-Length 读数据；长度不对要么读多了（串到下一条响应），
+    # 要么一直等下去（挂起）。已核对过所有响应路径：
+    # - `_send_bytes`：gzip 先压缩再用压缩后的长度 ✓
+    # - `_stream_file`：Content-Length 与 Range 一致 ✓
+    # - `send_error()`：标准库自带 Content-Length ✓
+    # - 204：按规范不带 body，也不带 Content-Length ✓
+    protocol_version = "HTTP/1.1"
 
     def _request_allowed(self) -> bool:
         """挡掉 DNS rebinding 和跨站提交。
@@ -375,7 +386,10 @@ class LiveHandler(
 
         host = (self.headers.get("Host") or "").strip().lower().rstrip(".")
         if not host:
-            return True  # HTTP/1.0 客户端不带 Host；本服务自己的页面不会这么发
+            # 客户端的请求版本决定它带不带 Host，跟服务端用哪个协议版本无关。
+            # HTTP/1.0 的客户端可以不带（这时没法校验来源，放行）；
+            # 本服务自己的页面都是 HTTP/1.1，一定带。
+            return True
         if host.startswith("["):
             hostname = host[1:].split("]", 1)[0]
         elif host.count(":") == 1:
@@ -477,8 +491,10 @@ class LiveHandler(
         所以在**任何不消费请求体**的分支（404 兜底、403、415 等）上，
         都要先把 body 读掉再回响应。
 
-        读取有上限：Content-Length 说多大就读多大，超过上限的截断处理
-        （真要传超大 body 的请求会被路由层以 413 挡掉，走不到这里）。
+        **HTTP/1.1 下更重要**：连接会留着给下一个请求用。请求体没读干净，
+        下一个请求就会从 body 的中间开始解析 —— 答非所问，还很难查。
+        所以读不掉时宁可**明确关闭连接**（``Connection: close``），
+        也不能把一个半脏的连接留给下一个请求。
         """
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -487,7 +503,8 @@ class LiveHandler(
         if length <= 0:
             return
         # 上限只是防止畸形请求把内存吃光；正常请求远小于它
-        remaining = min(length, 8 * 1024 * 1024)
+        limit = 8 * 1024 * 1024
+        remaining = min(length, limit)
         try:
             while remaining > 0:
                 chunk = self.rfile.read(min(remaining, 65536))
@@ -496,7 +513,11 @@ class LiveHandler(
                 remaining -= len(chunk)
         except (OSError, ValueError):
             # 连接已经断了，读不到就放弃 —— 反正在回错误响应
-            pass
+            return
+        if length > limit:
+            # body 比上限还大，读不完 —— 连接已经脏了，明确关掉。
+            # 下一条请求会自己开新连接，不受影响。
+            self.close_connection = True
 
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 的约定
         self._touch()
@@ -644,15 +665,21 @@ class LiveHandler(
         # 挡掉一类不经过预检的 CSRF
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if ctype != "application/json":
+            # HTTP/1.1 下连接会留着给下一个请求用 —— 请求体必须读掉，
+            # 否则下一个请求会从 body 的中间开始解析，答非所问。
+            self._discard_request_body()
             self.send_error(415, "Unsupported Media Type")
             return None
         length = int(self.headers.get("Content-Length") or 0)
         if max_bytes is not None and length > max_bytes:
+            # 超大 body 没必要全读，但要读掉（或明确关连接），否则连接被污染
+            self._discard_request_body()
             self.send_error(413, "Payload Too Large")
             return None
         try:
             payload = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
+            # 读过了，连接是干净的；这里不用再丢
             self.send_error(400, "Bad Request")
             return None
         return payload if isinstance(payload, dict) else None
