@@ -73,6 +73,16 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
     `run_e2e.mjs` 以这个 URL 为准、并在开跑前**逐字节比对**服务提供的
     `shell.js` / `photo_map.js` / `geo_import.js` / `photo_map.css` 与工作区模板，
     不一致直接报错退出。
+- 重拍《使用说明书》配图：`node tools/run_manual_shots.mjs [--port 8877] [--quality 72]`
+  - 一条命令起 `serve_fixed.py --online` → 无头 Chrome（`--remote-debugging-port=0`）
+    → `shoot_manual.mjs` 拍 8 张 PNG → `compress_manual_images.py` 压成 WebP →
+    校验说明书里 8 处图片引用；`finally` 按进程树结束 Chrome 与服务、删临时
+    profile，不留孤儿进程。
+  - **必须传 `--online`**：e2e 默认用 `OFFLINE_TILES`（1×1 透明图，CI 连不上
+    高德瓦片 CDN），少了它 8 张图全是白板，文件还会从约 300 KB 缩到十几 KB，
+    肉眼不逐张看根本发现不了。`serve_fixed.py` 默认仍离线，别动 CI 行为。
+  - 开跑前同样逐字节比对服务静态资源，并查首页含 `id="activity"`，
+    防止连到端口上残留的旧前端。
 - **没有 lint / format 配置** —— 不要臆造 `ruff` / `black` 命令。
 - **CI 在 `.github/workflows/ci.yml`**：push / PR 到 `main` 时跑五组 job ——
   `test`（pytest，Windows × Python 3.10/3.12/3.14）、`frontend`（`node --test` + 模板渲染校验）、

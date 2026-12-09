@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from photonmap.live import build_server  # noqa: E402
-from tools.serve_for_ui import OFFLINE_TILES, make_photos  # noqa: E402
+from tools.serve_for_ui import OFFLINE_TILES, TILES, make_photos  # noqa: E402
 
 
 def _port_free(port: int) -> bool:
@@ -44,17 +44,27 @@ def _port_free(port: int) -> bool:
 
 
 def main() -> int:
-    want = int(sys.argv[1]) if len(sys.argv) > 1 else 8799
+    positional = [a for a in sys.argv[1:] if not a.startswith("--")]
+    # --online：给「重拍说明书截图」用。截图要有真实底图，不能用那张
+    # 1x1 透明图；关掉 offline_tiles 后引擎自带底图（高德/Google）就会生效。
+    # 默认仍是离线 —— e2e 在 CI runner 上连不上外网瓦片 CDN，别改它。
+    online = "--online" in sys.argv[1:]
+    want = int(positional[0]) if positional else 8799
     port = want if _port_free(want) else 0
     if port == 0 and want:
         print(f"WARN=端口 {want} 已被占用，改用系统分配的空闲端口", flush=True)
     tmp = Path(tempfile.mkdtemp(prefix="photonmap_fixed_"))
     photos = tmp / "photos"
     make_photos(photos)
-    # 离线瓦片 + offline_tiles=True：连引擎自带的外网瓦片（高德/Google）
-    # 也换成这张空白本地图。引擎 id 与坐标基准不变，用例断言照样成立。
+    # 离线（默认）：连引擎自带的外网瓦片（高德/Google）也换成空白本地图。
+    # 引擎 id 与坐标基准不变，用例断言照样成立。
+    # --online：不替换底图，专供需要真实地图的截图脚本。
     server = build_server(
-        photos, OFFLINE_TILES, workdir=tmp / "work", port=port, offline_tiles=True
+        photos,
+        TILES if online else OFFLINE_TILES,
+        workdir=tmp / "work",
+        port=port,
+        offline_tiles=not online,
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
