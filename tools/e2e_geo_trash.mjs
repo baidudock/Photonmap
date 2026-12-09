@@ -83,17 +83,35 @@ async function evaluate(expression) {
 
 /* 轮询等待条件成立。全程不刷新页面（Page.reload 会触发 pagehide →
    sendBeacon('/api/bye')，把服务端那边的会话状态搅乱），
-   而是靠侧栏自己的 2 秒轮询把界面刷到目标状态 ——
-   这也正好是真实用户的使用路径。 */
+   靠侧栏自己的 2 秒轮询把界面刷到目标状态 ——
+   这也正好是真实用户的使用路径。
+ *
+   **表达式抛异常不算失败**：轮询等待的中间态经常是「元素还没渲染出来」，
+   比如 Page.reload 之后 document.getElementById(...) 返回 null，
+   读 .textContent 就抛 TypeError。那是「条件还没成立」，
+   不是「条件永远不成立」—— 应该继续等，不是直接崩掉。
+   （2026-12-09 在 CI 上因此挂过：reload 后立刻查元素，
+   页面还没渲染完，evaluate 抛异常，waitUntil 没接住，整个脚本崩了。）
+ */
 async function waitUntil(expression, label, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
   let last;
+  let lastError = null;
   while (Date.now() < deadline) {
-    last = await evaluate(expression);
+    try {
+      last = await evaluate(expression);
+    } catch (err) {
+      /* 中间态异常（如元素还没渲染）—— 当作条件未成立，继续等 */
+      lastError = err;
+      last = undefined;
+    }
     if (last) return last;
     await new Promise((r) => setTimeout(r, 400));
   }
-  throw new Error('等待超时：' + label + '（最后一次=' + JSON.stringify(last) + '）');
+  const detail = lastError
+    ? '最后一次抛异常：' + String(lastError.message || lastError).slice(0, 200)
+    : '最后一次=' + JSON.stringify(last);
+  throw new Error('等待超时：' + label + '（' + detail + '）');
 }
 
 /* 页面里直接调 API 的小工具：session 从 #pm-config 读 */

@@ -86,15 +86,32 @@ async function evaluate(expression) {
   return out.result.value;
 }
 
+/* 轮询等待条件成立。
+ *
+ * **表达式抛异常不算失败**：轮询的中间态经常是「元素还没渲染出来」，
+ * 比如 document.getElementById(...) 返回 null，读 .textContent 就抛
+ * TypeError。那是「条件还没成立」，不是「条件永远不成立」——
+ * 应该继续等，不是直接崩掉整个脚本。
+ */
 async function waitUntil(expression, label, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
   let last;
+  let lastError = null;
   while (Date.now() < deadline) {
-    last = await evaluate(expression);
+    try {
+      last = await evaluate(expression);
+    } catch (err) {
+      /* 中间态异常（如元素还没渲染）—— 当作条件未成立，继续等 */
+      lastError = err;
+      last = undefined;
+    }
     if (last) return last;
     await new Promise((r) => setTimeout(r, 300));
   }
-  throw new Error('等待超时：' + label + '（最后一次=' + JSON.stringify(last) + '）');
+  const detail = lastError
+    ? '最后一次抛异常：' + String(lastError.message || lastError).slice(0, 200)
+    : '最后一次=' + JSON.stringify(last);
+  throw new Error('等待超时：' + label + '（' + detail + '）');
 }
 
 /* 页面里直接调 API 的小工具 */
