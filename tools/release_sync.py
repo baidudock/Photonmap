@@ -83,6 +83,8 @@ class Config:
     fix_gitee_prerelease: bool
     notes: str | None
     version: str | None
+    # 放最后并给默认值：新增字段时不破坏外部按关键字构造 Config 的调用方
+    skip_origin_check: bool = False
 
 
 def redact(text: str, token: str) -> str:
@@ -290,6 +292,96 @@ def asset_paths(version: str) -> list[Path]:
     return [DIST / template.format(version=version) for template in ASSET_TEMPLATES]
 
 
+# --------------------------------------------------------------------------
+# 产物来源校验：发布的包必须来自「tag 指向的那个提交」
+# --------------------------------------------------------------------------
+# 为什么要有这道关：PyInstaller 是从**工作区**复制模板的。同一仓库被
+# 另一个会话同时改时，它可能正拿着一份没提交的中间版本 ——
+# 2026-12-09 就这么把一份带 bug 的 shell.js 打进了 v0.2.10 的候选产物
+# （对方为了验证自己的测试，故意在代码里注入了 bug）。
+# 打完包对方提交并撤销了 bug，工作区又变干净 —— 事后完全看不出来，
+# 冒烟测试报「模板不一致」却列不出差异项。
+#
+# 关键：**比对基准是 tag，不是工作区**。
+# 工作区正是「出问题」的那个版本；tag 才是这个发布物声称对应的代码。
+# 基准错了，这道校验就等于没做。
+#
+# 校验对象是**解压出来的绿色版 zip** 里的模板 —— zip 是真正发出去的
+# 那个文件，比 dist/PhotonMap/ 目录更贴近发布物本身。
+
+_ASSET_ZIP_SUFFIX = ".zip"
+
+
+def _extract_templates_from_zip(zip_path: Path, dest: Path) -> Path | None:
+    """把绿色版 zip 里的 templates 目录解出来，返回它的路径。
+
+    zip 里的顶层目录名固定是 PhotonMap，模板在
+    `PhotonMap/_internal/photonmap/templates/`。找不到就返回 None
+    （结构变了不该让发版直接崩掉，但会在校验环节明确报出来）。
+    """
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            names = [
+                n for n in archive.namelist()
+                if "/photonmap/templates/" in n and not n.endswith("/")
+            ]
+            if not names:
+                return None
+            for name in names:
+                archive.extract(name, dest)
+    except (OSError, zipfile.BadZipFile):
+        return None
+    # 解出来的结构是 <dest>/PhotonMap/_internal/photonmap/templates
+    candidates = [
+        path for path in dest.rglob("templates")
+        if path.is_dir() and path.parent.name == "photonmap"
+    ]
+    return candidates[0] if candidates else None
+
+
+def check_asset_origin(
+    version: str, tag: str, repo_root: Path | None = None,
+) -> list[str]:
+    """校验绿色版里的模板与 tag 指向的提交一致，返回问题列表。
+
+    空列表 = 通过。检查不出来（zip 缺失、结构变了）也当作问题报出来 ——
+    **静默跳过等于没检查**。
+
+    `repo_root` 指定在哪个 git 仓库里查（默认本仓库）；测试用它指向
+    tmp_path 下的临时仓库。
+    """
+    problems: list[str] = []
+    zip_path = DIST / f"PhotonMap-{version}-win32-x64-portable.zip"
+    if not zip_path.is_file():
+        return [f"找不到绿色版 {zip_path.name}，无法校验产物来源"]
+
+    staging = TMP / f".origin_check_{version}"
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        templates = _extract_templates_from_zip(zip_path, staging)
+        if templates is None:
+            return [
+                f"{zip_path.name} 里找不到 photonmap/templates/，"
+                "无法校验产物来源（zip 结构可能变了）"
+            ]
+        # 复用 check_templates 的实现，别把比对逻辑抄两遍
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            from check_templates import check_dist_against_head
+        finally:
+            sys.path.pop(0)
+        issues = check_dist_against_head(templates, tag, repo_root=repo_root)
+        for issue in issues:
+            problems.append(f"{zip_path.name}: {issue}")
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return problems
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -358,6 +450,26 @@ def preflight(cfg: Config, version: str, tag: str, assets: list[Path]) -> None:
             "dist 下缺产物（先跑 build_exe.ps1 与 packaging/build_installer.ps1）：\n  - "
             + "\n  - ".join(missing)
         )
+
+    # 产物来源校验：绿色版里的模板必须与 tag 指向的提交一致。
+    #
+    # 放在最前面查，因为它要防的是「发出去的包不是这个 tag 的代码」。
+    # 基准是 tag 而不是工作区 —— 工作区正是可能混进未提交改动的地方。
+    #
+    # --skip-git 时 tag 可能已经落后于 HEAD（补跑已发布版本），这时
+    # 校验依然成立：产物本来就该对应 tag，不是 HEAD。
+    if not cfg.skip_origin_check:
+        origin_problems = check_asset_origin(version, tag)
+        if origin_problems:
+            raise ReleaseSyncError(
+                "产物来源校验失败：绿色版里的代码与 tag "
+                f"{tag} 不一致，不要发这个包：\n  - "
+                + "\n  - ".join(origin_problems)
+                + "\n\n最可能的原因：打包时混进了**未提交的工作区改动**。"
+                "同一个仓库被另一个会话同时改时很容易发生"
+                "（对方还没提交，你就把那份中间状态打进了包）。"
+                "\n处理：确认工作区改动该由谁提交/撤销，然后重新打包。"
+            )
 
     if cfg.dry_run:
         # dry-run 完全离线：本地前置条件照查，但不需要 gh / 令牌 / remote 就位。
@@ -853,6 +965,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip-gitee", action="store_true", help="跳过 Gitee Release")
     parser.add_argument("--skip-verify", action="store_true", help="跳过下载回传 sha256 校验")
     parser.add_argument(
+        "--skip-origin-check", action="store_true",
+        help="跳过「产物来源校验」：检查绿色版里的代码与 tag 指向的提交是否一致。"
+             "默认会查 —— 打包时混进了未提交的改动，只能靠这道关拦住。"
+             "仅在确实知道产物来源没问题时用。",
+    )
+    parser.add_argument(
         "--fix-gitee-prerelease", action="store_true",
         help="若 Gitee Release 被标为预发布，则改为正式发布（与 GitHub 对齐）",
     )
@@ -1010,6 +1128,7 @@ def main(argv: list[str] | None = None) -> int:
         skip_github=args.skip_github,
         skip_gitee=args.skip_gitee,
         skip_verify=args.skip_verify,
+        skip_origin_check=args.skip_origin_check,
         fix_gitee_prerelease=args.fix_gitee_prerelease,
         notes=args.notes,
         version=args.version,

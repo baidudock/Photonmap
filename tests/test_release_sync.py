@@ -597,17 +597,41 @@ def _fake_git_with_tag_behind_head(*args):
 
 
 def test_preflight_allows_tag_behind_head_when_skip_git(tmp_path, monkeypatch):
-    """HEAD 越过 tag 后仍能补跑/复验；脚本本身是发版后才加的，场景真实存在。"""
+    """HEAD 越过 tag 后仍能补跑/复验；脚本本身是发版后才加的，场景真实存在。
+
+    skip_origin_check=True：这里验的是 tag/HEAD 一致性，产物来源校验
+    由 tests/test_origin_check.py 单独覆盖（它需要真的 zip 与 git 仓库）。
+    """
     assets = make_assets(tmp_path)
     monkeypatch.setattr(rs, "_git", _fake_git_with_tag_behind_head)
-    rs.preflight(make_cfg(skip_git=True, dry_run=True), "9.9.9", "v9.9.9", assets)
+    rs.preflight(
+        make_cfg(skip_git=True, dry_run=True, skip_origin_check=True),
+        "9.9.9", "v9.9.9", assets,
+    )
 
 
 def test_preflight_still_requires_tag_head_match_when_pushing(tmp_path, monkeypatch):
     assets = make_assets(tmp_path)
     monkeypatch.setattr(rs, "_git", _fake_git_with_tag_behind_head)
     with pytest.raises(rs.ReleaseSyncError, match="两者必须一致"):
-        rs.preflight(make_cfg(skip_git=False, dry_run=True), "9.9.9", "v9.9.9", assets)
+        rs.preflight(
+            make_cfg(skip_git=False, dry_run=True, skip_origin_check=True),
+            "9.9.9", "v9.9.9", assets,
+        )
+
+
+def test_preflight_checks_asset_origin_by_default(tmp_path, monkeypatch):
+    """产物来源校验默认开着 —— 不能因为新增字段忘了传就变成静默跳过。
+
+    这里没造真的绿色版 zip，所以它必须**报错**（而不是默默通过）。
+    """
+    assets = make_assets(tmp_path)
+    monkeypatch.setattr(rs, "_git", _fake_git_with_tag_behind_head)
+    with pytest.raises(rs.ReleaseSyncError, match="产物来源校验失败"):
+        rs.preflight(
+            make_cfg(skip_git=True, dry_run=True),
+            "9.9.9", "v9.9.9", assets,
+        )
 
 
 # --------------------------------------------------------------------------

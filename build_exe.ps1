@@ -44,9 +44,27 @@ try {
     $cli = Join-Path $root "dist\PhotonMap\PhotonMapCli.exe"
     if (-not (Test-Path $cli)) { throw "没有生成 $cli" }
 
+    # ------------------------------------------------------------------
+    # 产物自检：副本里的模板必须与**已提交的状态**一致
+    # ------------------------------------------------------------------
+    # 为什么必须查：PyInstaller 是从**工作区**复制模板的。同一个仓库被
+    # 另一个会话同时改时，它可能正拿着一份没提交的中间版本 ——
+    # 2026-12-09 就这么把一份带 bug 的 shell.js 打进了产物
+    # （对方为了验证自己的测试，故意在代码里注入了 bug）。
+    # 打完包对方提交并撤销了 bug，工作区又变干净 —— 事后完全看不出来。
+    #
+    # 光比工作区不够（那正是「出问题」的那个版本），要比 Git HEAD。
+    # 文本文件忽略行尾差异（.gitattributes 固定 eol=lf，但 PyInstaller
+    # 从工作区复制过来的是 CRLF），二进制文件严格逐字节比。
+    & $python "tools\check_templates.py" --check-head
+    if ($LASTEXITCODE -ne 0) {
+        throw "产物自检失败：打包副本与已提交的代码不一致（详见上面的错误）。不要拿这个产物发版。"
+    }
+
     $mb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
     Write-Host "已生成：$exe（$mb MB）"
     Write-Host "已生成：$cli（命令行版，带控制台）"
+    Write-Host "产物自检通过：模板与已提交的代码一致"
 }
 finally {
     Pop-Location
