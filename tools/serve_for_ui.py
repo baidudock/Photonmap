@@ -25,6 +25,22 @@ TILES = [
     }
 ]
 
+# 端到端专用底图：1×1 透明 PNG 的 data URI，零网络请求。
+# CI runner 连不上高德的瓦片 CDN（is.autonavi.com），外网瓦片会让 iframe
+# 的 load 事件一直不来（readyState 停在 interactive）。e2e 根本不关心底图
+# 长什么样，只要它别等外网，所以给一张本地的空白图顶上。
+# 用 data URI 而不是指向测试服务的 /tile/...：省一条路由，也不会因为
+# 端口是系统分配而拼错地址。
+OFFLINE_TILES = [
+    {
+        "name": "离线测试底图",
+        "url": "data:image/png;base64,"
+               "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==",
+        "attribution": "offline",
+        "maxZoom": 18,
+    }
+]
+
 
 def make_photos(root: Path) -> None:
     root.mkdir(parents=True, exist_ok=True)

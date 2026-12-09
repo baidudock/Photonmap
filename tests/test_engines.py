@@ -524,3 +524,55 @@ def test_map_pages_buffer_messages_until_sdk_ready(photo_dir, tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_offline_tiles_replace_external_cdn(photo_dir, tmp_path):
+    """offline_tiles=True 时，引擎页不能出现任何外网瓦片 URL。
+
+    CI runner 连不上高德的瓦片 CDN（is.autonavi.com），瓦片请求一直挂着，
+    iframe 的 load 事件迟迟不来 —— 端到端用例因此随机失败。e2e 服务改用
+    本地空白瓦片，并打开这个开关，连引擎自带的外网瓦片也一起换掉。
+
+    引擎 id 与坐标基准不变：有用例断言 engine=amap 和 GCJ-02 偏移后的坐标。
+    """
+    from tools.serve_for_ui import OFFLINE_TILES
+
+    marker = "data:image/png;base64,"
+    assert marker in OFFLINE_TILES[0]["url"]
+    server = build_server(
+        photo_dir, OFFLINE_TILES, workdir=tmp_path / "work", port=0,
+        offline_tiles=True,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        # 这几个引擎平时各自带外网瓦片（高德/Google）或用传入的（leaflet）；
+        # 离线模式下三者都必须只剩本地 data URI。
+        for route in ("/map/amap", "/map/google", "/map/leaflet"):
+            page = _map_page(base, route)
+            assert marker in page, route
+            assert "is.autonavi.com" not in page, route
+            assert "tile.example" not in page, route
+            assert "googleapis.com" not in page, route
+        # 引擎身份和坐标基准没被换掉（GCJ-02 断言照样成立）
+        amap_page = _map_page(base, "/map/amap")
+        assert '"gcj02"' in amap_page
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_offline_tiles_default_off_keeps_external_cdn(photo_dir, tmp_path):
+    """不开关时行为照旧：高德引擎还是用它自己的外网瓦片。"""
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        page = _map_page(base, "/map/amap")
+        assert "is.autonavi.com" in page
+        assert "data:image/png;base64," not in page
+    finally:
+        server.shutdown()
+        server.server_close()

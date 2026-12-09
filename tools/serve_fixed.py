@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from photonmap.live import build_server  # noqa: E402
-from tools.serve_for_ui import TILES, make_photos  # noqa: E402
+from tools.serve_for_ui import OFFLINE_TILES, make_photos  # noqa: E402
 
 
 def _port_free(port: int) -> bool:
@@ -51,7 +51,11 @@ def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="photonmap_fixed_"))
     photos = tmp / "photos"
     make_photos(photos)
-    server = build_server(photos, TILES, workdir=tmp / "work", port=port)
+    # 离线瓦片 + offline_tiles=True：连引擎自带的外网瓦片（高德/Google）
+    # 也换成这张空白本地图。引擎 id 与坐标基准不变，用例断言照样成立。
+    server = build_server(
+        photos, OFFLINE_TILES, workdir=tmp / "work", port=port, offline_tiles=True
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     print(f"URL=http://127.0.0.1:{server.server_address[1]}/", flush=True)

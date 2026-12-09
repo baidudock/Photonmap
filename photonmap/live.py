@@ -275,13 +275,23 @@ def render_engine_page(
     options: dict,
     tiles: list[dict],
     poll_ms: int,
+    offline: bool = False,
 ) -> bytes:
-    """渲染某个地图引擎的页面（live 模式）。"""
+    """渲染某个地图引擎的页面（live 模式）。
+
+    offline=True 时一律用调用方传入的 tiles，不用引擎自带的外网瓦片。
+    给端到端测试用：CI runner 连不上高德瓦片 CDN（is.autonavi.com），
+    瓦片请求会一直挂着，iframe 的 load 事件迟迟不来。测试本身不关心
+    底图长什么样，只要它别等外网。引擎 id 与坐标基准保持不变 ——
+    有用例断言 engine=amap 以及 GCJ-02 偏移后的坐标。
+    """
     spec = ENGINES[engine]
     # 引擎自带底图时用它，--tile 配的底图只留给 Leaflet
     # 自带底图的引擎（百度、高德官方）不吃用户的 --tile：
     # 坐标基准只看引擎自己声明的，否则会被 --tile 的基准带偏。
-    if spec.get("own_basemap"):
+    if offline:
+        page_tiles = tiles
+    elif spec.get("own_basemap"):
         page_tiles = spec.get("tiles") or []
     else:
         page_tiles = spec.get("tiles") or tiles
@@ -504,6 +514,7 @@ class LiveHandler(
             options,
             self.server.tiles,
             self.server.poll_ms,
+            offline=getattr(self.server, "offline_tiles", False),
         )
         self._send_bytes(page, "text/html; charset=utf-8", frame_ancestors="self")
 
@@ -992,6 +1003,7 @@ def build_server(
     amap_js_code: str | None = None,
     write_exif: bool = False,
     progress=None,
+    offline_tiles: bool = False,
 ) -> LiveServer:
     """搭好服务（不启动监听），供测试与 serve() 使用。"""
     roots = [Path(item) for item in (root if isinstance(root, (list, tuple)) else [root])]
@@ -1053,6 +1065,7 @@ def build_server(
         print(f"警告：服务监听在 {host}，不是本机地址，局域网内其它设备可以访问并改写定位", flush=True)
 
     server.tiles = tiles
+    server.offline_tiles = offline_tiles
     server.engine_options = engine_options
     server.poll_ms = poll_ms
     server.session = session
