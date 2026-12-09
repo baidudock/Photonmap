@@ -100,39 +100,96 @@ def test_every_route_has_a_handler_call():
             ), f"{method_name} 第 {i + 1} 行的路由分支没有调用处理器：\n{line.strip()}"
 
 
-def test_unknown_routes_return_404(photo_dir, tmp_path):
-    """路由表外的路径必须落回 404，不能误命中别的处理器。"""
+def _http_status(
+    base: str,
+    path: str,
+    *,
+    method: str = "GET",
+    data: bytes | None = None,
+    timeout: float = 10.0,
+    attempts: int = 3,
+) -> int:
+    """发一个请求拿状态码；偶发的连接中断重试几次。
+
+    Windows CI runner 偶尔报 ``ConnectionAbortedError [WinError 10053]``
+    （「本机软件中止了已建立的连接」），与被测的路由分发逻辑无关；
+    原来写死的 ``timeout=3`` 也偏短 —— 服务刚起来时可能还在加载。
+    2026-12-09 的 Python 3.14 job 就因这个红了，重跑即绿。
+
+    **只重试连接层错误**：``HTTPError`` 是服务端真的回了响应（404 等），
+    直接返回它的 code，不能重试掉。次数用尽仍失败就抛出 ——
+    真要是服务端挂了，重试也会一直失败，不会被掩盖。
+    """
+    import time
     import urllib.error
     import urllib.request
 
+    last_error: OSError | None = None
+    for attempt in range(attempts):
+        request = urllib.request.Request(
+            base + path,
+            data=data,
+            method=method,
+            headers={"Content-Type": "application/json"} if data else {},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as res:
+                return res.status
+        except urllib.error.HTTPError as exc:
+            return exc.code
+        except OSError as exc:
+            last_error = exc
+            if attempt + 1 < attempts:
+                time.sleep(0.3 * (attempt + 1))
+    assert last_error is not None
+    raise last_error
+
+
+def test_unknown_routes_return_404(photo_dir, tmp_path):
+    """路由表外的路径必须落回 404，不能误命中别的处理器。"""
     from test_helpers import _running
 
     with _running(photo_dir, tmp_path) as (server, base):
         for path in ("/api/no-such-route", "/map/no-such-engine", "/totally/unknown"):
-            try:
-                urllib.request.urlopen(base + path, timeout=3)
-                status = 200
-            except urllib.error.HTTPError as exc:
-                status = exc.code
+            status = _http_status(base, path)
             assert status == 404, f"{path} 应返回 404，实际 {status}"
 
 
 def test_get_routes_are_not_reachable_via_post(photo_dir, tmp_path):
     """GET 专属路由用 POST 打要落回 404（反之亦然），防分发串台。"""
-    import urllib.error
-    import urllib.request
-
     from test_helpers import _running
 
     with _running(photo_dir, tmp_path) as (server, base):
         # /api/photos 是 GET 路由；用 POST 打不该被当成有效接口
-        request = urllib.request.Request(
-            base + "/api/photos", data=b"{}", method="POST",
-            headers={"Content-Type": "application/json"},
-        )
-        try:
-            urllib.request.urlopen(request, timeout=3)
-            status = 200
-        except urllib.error.HTTPError as exc:
-            status = exc.code
+        status = _http_status(base, "/api/photos", method="POST", data=b"{}")
         assert status == 404, f"POST /api/photos 应返回 404，实际 {status}"
+
+
+def test_http_status_retries_transient_connection_errors(monkeypatch):
+    """偶发连接中断要能重试过去 —— 3.14 CI 上见过 WinError 10053。"""
+    import urllib.error
+    import urllib.request
+
+    calls = {"n": 0}
+
+    def fake_urlopen(request, timeout=None):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise ConnectionAbortedError(10053, "连接被中止")
+        raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    assert _http_status("http://127.0.0.1:1", "/x", attempts=3) == 404
+    assert calls["n"] == 3
+
+
+def test_http_status_gives_up_after_retries(monkeypatch):
+    """持续故障不能被重试掩盖 —— 三次都断就得抛出来。"""
+    import urllib.request
+
+    def fake_urlopen(request, timeout=None):
+        raise ConnectionAbortedError(10053, "连接被中止")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(ConnectionAbortedError):
+        _http_status("http://127.0.0.1:1", "/x", attempts=3)

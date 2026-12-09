@@ -80,6 +80,13 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   `windows-package`（Windows 上真打安装包：PyInstaller → 便携 Inno Setup → 静默安装 → 冒烟测试）、
   `security`（自写脚本扫工作树 + Git 历史密钥）。
   **没有 lint，但有 CI**。
+  - **HTTP 契约测试别用裸 `urlopen(..., timeout=3)`**：Windows CI runner 偶尔报
+    `ConnectionAbortedError [WinError 10053]`（本机软件中止了已建立的连接），
+    与被测逻辑无关，2026-12-09 的 Python 3.14 job 就因此红过一次、重跑即绿。
+    `tests/test_routes_contract.py` 的 `_http_status()` 统一把超时提到 10 秒、
+    只对**连接层** `OSError` 重试 3 次；`HTTPError` 是服务端真回了响应，
+    直接返回 code 不重试；次数用尽仍失败要抛出来，别把持续故障掩盖掉。
+    新增同类测试一律走这个辅助函数。
   - **pytest 只在 Windows 上跑**：这个项目的运行形态是 Windows 桌面工具（PowerShell 打包脚本、
     Inno Setup 安装包、自绘的盘符选择器），有一批测试直接断言 Windows 路径分隔符与
     `LOCALAPPDATA`。跨平台的部分由 `frontend` / `package` 两个 job 覆盖。
