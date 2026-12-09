@@ -89,8 +89,12 @@ function buildScript(items) {
 let PHOTO_TRASH_FINGERPRINT = null;
 const document = __doc;
 async function fetch() {
-  return { json: async () => ({ items: ${JSON.stringify(items)} }) };
+  return { json: async () => ({ items: ${JSON.stringify(items)}, jobs: {} }) };
 }
+/* 活动状态条的桩件：记下调用次数，确认 renderTrash 确实报了进度。
+   挂在 globalThis 上 —— vm 上下文里 let 声明的变量取不到（是 undefined）。 */
+globalThis.__activityCalls = 0;
+function updateActivity(jobs) { globalThis.__activityCalls++; }
 /* 三个格式化函数的桩件：只求不报错，内容不重要 */
 function dirOf(p) { return String(p || '').split('\\\\').slice(0, -1).join('/'); }
 function formatWhen(s) { return String(s || ''); }
@@ -205,3 +209,11 @@ test('回收站是空的时给个提示', async () => {
   assert.equal(list.children.length, 1);
   assert.equal(list.children[0].textContent, '回收站是空的');
 });
+
+test('渲染时会报一次活动进度', async () => {
+  /* renderTrash 顺手调 updateActivity —— 后台搬运的进度靠它画到活动条上。
+     漏了这一句，用户就看不到「正在搬运 N/M 张」。 */
+  const { ctx, list } = makeEnv([ITEM]);
+  list.hidden = false;
+  await ctx.__renderTrash();
+  assert.equal(ctx.__activityCalls, 1, '没有报活动进度');});

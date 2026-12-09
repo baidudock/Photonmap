@@ -146,6 +146,20 @@
   .search-bar button:hover { background: #262e37; }
   #geo-results { padding: 0 12px 10px; }
   #geo-results .hint { font-size: 11px; color: #9aa0a6; padding: 4px 4px 6px; line-height: 1.5; }
+
+  /* 后台活动状态条：只有有活正在跑时才出现。
+     删除照片是「立即返回、后台搬运」的 —— 没有这条提示，用户看到照片消失了
+     却不知道文件还在搬，容易以为删失败又去点一次。
+     启动加载照片时它显示「已加载 N/M 张」，让人知道可以先看地图、不用干等。 */
+  #activity { display: flex; align-items: center; gap: 8px;
+              margin: 0 12px 10px; padding: 7px 10px;
+              font-size: 11px; color: #9aa0a6;
+              background: #161c22; border: 1px solid #2f3740; border-radius: 5px; }
+  #activity-text { flex: 1; line-height: 1.45; }
+  #activity .spinner { width: 11px; height: 11px; flex: none; border-radius: 50%;
+                       border: 2px solid #2f3740; border-top-color: #6ea8fe;
+                       animation: pm-spin .8s linear infinite; }
+  @keyframes pm-spin { to { transform: rotate(360deg); } }
   .geo-hit { padding: 6px 8px; border-radius: 4px; cursor: pointer; }
   .geo-hit:hover { background: #1a2028; }
   .geo-hit .nm { font-size: 12px; color: #e8eaed; }
@@ -514,6 +528,13 @@
     <button type="button" id="geo-search-go">搜索</button>
   </div>
   <div id="geo-results"></div>
+  <!-- 后台活动状态条：只有「有活正在后台跑」时才出现。
+       删除照片是立即返回、后台搬运的，没有这个提示用户会以为删失败了；
+       启动加载照片时它显示「已加载 N/M」，让人知道可以先看地图、不用干等。 -->
+  <div id="activity" hidden>
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="activity-text">处理中…</span>
+  </div>
   <!-- 设置面板放在「待确认定位 / 按时间分组」这些还没定位置的照片之前。
        面板里只放设置项，顺序是「从上到下」的使用顺序：回收站 → 密钥 → 开关 → 照片文件夹。
        已导入的「地点」不放在设置里：设置面板默认收起，地点得常驻在侧栏，

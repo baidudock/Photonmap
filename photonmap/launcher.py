@@ -169,6 +169,7 @@ class LauncherServer:
             raise FileNotFoundError(f"照片目录不存在: {missing[0] if missing else root}")
         self._poll_seconds = max(0.5, poll_seconds)
         self._port = find_free_port(host, 8765) if port is None else port
+        self._progress = progress
         self.server = build_server(
             roots,
             tiles=tiles_with_max_zoom(18),
@@ -177,6 +178,10 @@ class LauncherServer:
             port=self._port,
             poll_ms=int(self._poll_seconds * 1000),
             progress=progress,
+            # 目录大时不等全部扫完：服务先起来，照片在后台陆续出现。
+            # 以前要等所有缩略图生成完才建服务 —— 几千张的目录用户只能
+            # 对着一个打不开的窗口干等。
+            background_scan=True,
         )
         self._watcher: Watcher | None = None
         self._thread: threading.Thread | None = None
@@ -197,6 +202,14 @@ class LauncherServer:
         self._thread.start()
         self._started = True
 
+    def start_scan(self) -> None:
+        """启动目录扫描（照片一批批出现）。
+
+        **要在浏览器打开之后调**：先让用户看到页面（哪怕照片还没加载），
+        再慢慢加载 —— 而不是让用户对着一个打不开的窗口干等。
+        """
+        self.server.start_deferred_scan(progress=self._progress)
+
     def stop(self) -> None:
         if not self._started:
             return
@@ -210,6 +223,63 @@ class LauncherServer:
         if self._thread is not None:
             self._thread.join(timeout=5)
             self._thread = None
+
+
+def _eta_text(done: int, total: int, started: float | None) -> str:
+    """估算还要多久（秒）。
+
+    按已用时间与已完成比例线性外推。前几张慢一些（要建线程池），
+    所以估出来的数偏保守 —— 宁可估得久一点，也不要给用户一个跳来跳去的数。
+    """
+    if started is None or done <= 0 or total <= 0 or done >= total:
+        return ""
+    elapsed = time.monotonic() - started
+    if elapsed <= 0:
+        return ""
+    per_item = elapsed / done
+    remain = max(0, total - done) * per_item
+    if remain < 1:
+        return "即将完成"
+    if remain < 60:
+        return "预计还需 %d 秒" % int(remain + 0.5)
+    return "预计还需 %d 分钟" % int(remain / 60 + 0.5)
+
+
+def _progress_text(progress: dict) -> str:
+    """启动窗口里的进度文案。
+
+    关键是要让用户知道「**可以先看**」—— 照片在后台一批批出现，
+    不用干等到全部加载完。
+    """
+    done = progress.get("done") or 0
+    total = progress.get("total") or 0
+    if not total:
+        return "正在扫描照片…"
+    eta = _eta_text(done, total, progress.get("started"))
+    head = "正在加载照片 %d/%d" % (done, total)
+    if eta:
+        head += "，" + eta
+    return head + "\n可以先看地图，后台会继续加载。"
+
+
+def _show_progress(server, progress: dict | None = None) -> bool:
+    """后台加载还在进行吗？
+
+    True 就把启动窗口留着显示进度，False 就收起来。
+
+    两个来源：服务端的 loading_state 是权威的；progress 字典是
+    「扫描回调报上来的」数据 —— 目录还没扫完时服务端还不知道总数，
+    这时用 progress 显示「正在扫描…」。
+    """
+    try:
+        state = server.server.library.loading_state()
+    except Exception:
+        state = {}
+    if state.get("active"):
+        return True
+    if progress and progress.get("total") and progress.get("done", 0) < progress["total"]:
+        return True
+    return False
 
 
 def _boot(
@@ -275,8 +345,8 @@ def run_gui(root_path, initial_open: bool = True) -> None:
 
     status_var = tk.StringVar(value="正在扫描照片…")
     url_var = tk.StringVar(value="")
-    progress = {"done": 0, "total": 0}
-    state: dict = {"server": None, "error": None}
+    progress = {"done": 0, "total": 0, "started": None}
+    state: dict = {"server": None, "error": None, "opened": False, "scanning": False}
     stopped = {"value": False}
 
     ttk.Label(frame, text="照片目录").grid(row=0, column=0, sticky="w")
@@ -284,7 +354,7 @@ def run_gui(root_path, initial_open: bool = True) -> None:
         row=0, column=1, sticky="w", padx=(8, 0)
     )
     ttk.Label(frame, text="状态").grid(row=1, column=0, sticky="w", pady=(8, 0))
-    ttk.Label(frame, textvariable=status_var).grid(
+    ttk.Label(frame, textvariable=status_var, wraplength=380, justify="left").grid(
         row=1, column=1, sticky="w", padx=(8, 0), pady=(8, 0)
     )
     ttk.Label(frame, text="访问地址").grid(row=2, column=0, sticky="w", pady=(8, 0))
@@ -325,6 +395,9 @@ def run_gui(root_path, initial_open: bool = True) -> None:
     def report(done: int, total: int) -> None:
         progress["done"] = done
         progress["total"] = total
+        # 记一下开始时间，用来估算还要多久
+        if progress["started"] is None:
+            progress["started"] = time.monotonic()
 
     def poll() -> None:
         if stopped["value"]:
@@ -337,20 +410,28 @@ def run_gui(root_path, initial_open: bool = True) -> None:
         server = state.get("server")
         if server is not None:
             url_var.set(server.url)
-            status_var.set("服务已启动")
-            if initial_open:
+            if initial_open and not state.get("opened"):
+                state["opened"] = True
                 root.after(300, open_page)
-            # 加载完成就把窗口收起来，只在扫描/出错时出现
+            # **浏览器打开之后**才开始扫目录：先让用户看到页面，
+            # 照片再一批批出现 —— 而不是让用户对着一个打不开的窗口干等。
+            if not state.get("scanning"):
+                state["scanning"] = True
+                server.start_scan()
             saved = {"roots": [str(item) for item in server.server.library.roots]}
             _save_folders(server.server.library.roots)
-            root.after(300, root.withdraw)
             root.after(1000, monitor, server, time.monotonic(), saved)
+            # 加载还在继续就把窗口留着，显示进度；加载完了才收起来。
+            # （服务是「先起来、后台加载」，浏览器已经能看了。）
+            if _show_progress(server, progress):
+                status_var.set(_progress_text(progress))
+                root.after(300, poll)
+                return
+            status_var.set("加载完成")
+            root.after(300, root.withdraw)
             return
         if progress["total"]:
-            status_var.set(
-                f"正在扫描照片 {progress['done']}/{progress['total']}…"
-                "（首次运行要生成缩略图，照片多时需要较久）"
-            )
+            status_var.set(_progress_text(progress))
         root.after(200, poll)
 
     def monitor(launcher_server, ready_at: float, saved: dict) -> None:

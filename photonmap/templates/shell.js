@@ -16,7 +16,10 @@
   const AMAP_TILES = CONFIG.amapTiles || [];
   const POLL_MS = Number(CONFIG.pollMs || 2000);
   const SESSION = CONFIG.session || '';
-  const AI_AVAILABLE = !!CONFIG.aiAvailable;
+  /* AI 识别要不要用（没装 anthropic 或没凭据时是 false）。
+     用 let 而不是 const：服务端在后台算这个（import anthropic 要好几秒），
+     页面打开时可能还不知道 —— 算完了再改。 */
+  let AI_AVAILABLE = !!CONFIG.aiAvailable;
   const SERVER_KEYS = CONFIG.keys || {};
 
 /* AI 识别要不要用（没装 anthropic 或没凭据时是 false） */
@@ -340,6 +343,55 @@ const geoTrashPurgeAll = document.getElementById('geo-trash-purge-all');
 let GEO_TRASH_FINGERPRINT = null;
 /* 照片回收站的内容指纹：没变就不重建列表（见 renderTrash） */
 let PHOTO_TRASH_FINGERPRINT = null;
+
+/* ---------------------------------------------------------------- 活动状态条
+
+   侧栏顶部的一条小提示，只在「有活正在后台跑」时出现。
+
+   两种来源：
+     1. 后台任务进度（服务端 /api/trash 返回的 jobs）—— 搬运照片进回收站
+     2. 启动加载进度（扫描目录、生成缩略图）—— /api/loading
+
+   有了它，用户看到照片从列表里消失时不会以为删失败了；
+   第一次加载照片时也知道「可以先看，后台还在继续」。 */
+
+/* 把后台任务进度画到状态条上。jobs 形如 {"移到回收站": [2, 10]} */
+const JOB_LABELS = {
+  '移到回收站': '正在搬进回收站',
+  '清空回收站': '正在清空回收站'
+};
+
+/* 加载进度（与 jobs 是两条独立通道：一个是后台任务，一个是启动扫描） */
+const LOADING_STATE = { active: false, done: 0, total: 0 };
+
+function updateActivity(jobs) {
+  const el = document.getElementById('activity');
+  const text = document.getElementById('activity-text');
+  if (!el || !text) return;
+  const names = Object.keys(jobs || {});
+  if (names.length) {
+    const parts = names.map(function (name) {
+      const pair = jobs[name] || [0, 0];
+      const done = pair[0] || 0;
+      const total = pair[1] || 0;
+      const label = JOB_LABELS[name] || name;
+      return total ? (label + ' ' + done + '/' + total + ' 张') : (label + '…');
+    });
+    text.textContent = parts.join('，');
+    el.hidden = false;
+    return;
+  }
+  if (LOADING_STATE.active) {
+    /* 启动加载：告诉用户可以先看，不用干等 */
+    const done = LOADING_STATE.done;
+    const total = LOADING_STATE.total;
+    const head = total ? ('正在加载照片 ' + done + '/' + total + ' 张') : '正在加载照片…';
+    text.textContent = head + '，可以先看地图，后台会继续加载。';
+    el.hidden = false;
+    return;
+  }
+  el.hidden = true;
+}
 
 /* 单条「彻底删除」按钮：一次删除可能带好几个文件（删整个文件夹），
    用户往往只想扔掉其中一个，不必为了它把整批都清掉。 */
@@ -3561,9 +3613,9 @@ document.getElementById('trash-purge-all').addEventListener('click', async funct
     });
     const body = await res.json().catch(function () { return {}; });
     if (!res.ok || body.ok === false) throw new Error(body.error || ('HTTP ' + res.status));
-    if (body.failed && body.failed.length) {
-      alert('已删除 ' + body.deleted + ' 张，有 ' + body.failed.length + ' 张删不掉（可能正被其它程序占用），可以再试一次。');
-    }
+    /* 删除在后台跑（2026-12-09）：接口立刻返回，文件一个个删。
+       进度由侧栏的活动条显示（/api/trash 的 jobs 字段）。 */
+    PhotoMap.toast('正在清空回收站 ' + (body.pending || count) + ' 张…');
     version = -1;
     await refreshNow();
     await renderTrash();
@@ -3592,12 +3644,17 @@ function trashDaysLeft(deletedAt) {
 
 async function renderTrash() {
   let items = [];
+  let jobs = {};
   try {
     const res = await fetch('/api/trash', { cache: 'no-store' });
-    items = (await res.json()).items || [];
+    const data = await res.json();
+    items = data.items || [];
+    jobs = data.jobs || {};
   } catch (err) {
     return;
   }
+  /* 后台任务的进度（删除照片的搬运）：让用户知道「还在搬」，不是卡住了 */
+  updateActivity(jobs);
   /* 指纹：内容没变就不重建 DOM。回收站区每 2 秒跟着轮询刷一次，
      不挡一下的话列表会反复重建 —— 用户的滚动位置会被拉回顶部。
 
@@ -4020,6 +4077,20 @@ async function poll() {
   } catch (err) {
     /* 同上，下一轮再试 */
   }
+  /* 加载进度：启动时目录大，照片在后台一批批出现。
+     只在还在加载时才查 —— 加载完了就别再每秒问一次。 */
+  if (LOADING_STATE.active) {
+    try {
+      const res = await fetch('/api/loading', { cache: 'no-store' });
+      const data = await res.json();
+      LOADING_STATE.active = !!data.active;
+      LOADING_STATE.done = data.done || 0;
+      LOADING_STATE.total = data.total || 0;
+      updateActivity({});
+    } catch (err) {
+      /* 服务暂时不可用，下一轮再试 */
+    }
+  }
   setTimeout(poll, POLL_MS);
 }
 
@@ -4031,6 +4102,37 @@ frame.addEventListener('load', function () {
 });
 frame.src = engineSrc(currentEngine);
 loadGeoFiles({ force: true });
+/* 先问一次加载状态：服务是「先起来、后台加载」的，
+   页面打开时可能正在生成缩略图 —— 要让用户知道「可以先看」。 */
+fetch('/api/loading', { cache: 'no-store' })
+  .then(function (res) { return res.json(); })
+  .then(function (data) {
+    LOADING_STATE.active = !!data.active;
+    LOADING_STATE.done = data.done || 0;
+    LOADING_STATE.total = data.total || 0;
+    updateActivity({});
+  })
+  .catch(function () { /* 服务还没就绪，下一轮轮询会再问 */ });
+/* AI 可用性：服务端在后台算（import anthropic 要好几秒）。
+   ready=false 表示还没算完 —— 隔 1.5 秒再问，最多问 20 次。
+   **只问一次是不够的**：页面打开那一瞬间后台还没算完，拿到的永远是
+   False，「AI 识别地名」按钮就永远不显示。 */
+function probeAi(triesLeft) {
+  fetch('/api/ai', { cache: 'no-store' })
+    .then(function (res) { return res.json(); })
+    .then(function (data) {
+      if (data.available && !AI_AVAILABLE) {
+        AI_AVAILABLE = true;
+        const btn = document.getElementById('locate-ai');
+        if (btn) btn.hidden = false;
+      }
+      if (!data.ready && !AI_AVAILABLE && triesLeft > 0) {
+        setTimeout(function () { probeAi(triesLeft - 1); }, 1500);
+      }
+    })
+    .catch(function () { /* 算不了就不显示那个按钮 */ });
+}
+probeAi(20);
 poll();
 
 /* 页面关闭 / 跳走时通知本地服务，启动器据此退出（刷新会立刻重连，不会误杀） */

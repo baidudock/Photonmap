@@ -299,24 +299,33 @@ class TrashStore:
             log.warning("还原旁车文件到 %s 失败：%s", destination.name, exc)
             discard(temp)
 
-    def purge_all(self) -> tuple[int, list[str]]:
+    def purge_all(self, progress=None) -> tuple[int, list[str]]:
         """清空回收站：彻底删除里面所有照片（不可恢复）。
 
         返回 (删除成功数, 失败的文件名)。单个文件删不掉不影响其它，
         失败的那些留在索引里，用户还能单独重试。
+
+        progress(done, total) 每删一张回调一次，供后台任务报进度。
+
+        **别在每个文件上重新读一遍索引**：原来 purge() 每次都
+        ``_load_locked()`` 读一遍 JSON，几百张就是几百次磁盘读。
+        这里把索引读一次，逐条更新。
         """
         deleted = 0
         failed: list[str] = []
         with self._lock:
-            items = self._load_locked()
-            for entry in list(items):
+            items = list(self._load_locked())
+            total = len(items)
+            for index, entry in enumerate(items):
                 item_id = entry.get("id")
                 if not item_id:
                     continue
-                if self.purge(item_id):
+                if self._purge_locked(item_id, entry):
                     deleted += 1
                 else:
                     failed.append(entry.get("name") or item_id)
+                if progress is not None:
+                    progress(index + 1, total)
         return deleted, failed
 
     def purge(self, item_id: str) -> bool:
@@ -324,17 +333,21 @@ class TrashStore:
         with self._lock:
             items = self._load_locked()
             entry = self._find_locked(items, item_id)
-            source = self._dir / item_id
-            try:
-                source.unlink(missing_ok=True)
-            except OSError as exc:
-                # 删不掉就别把它从索引里摘掉，否则文件变成一个谁也看不见的孤儿
-                log.warning("彻底删除 %s 失败：%s", item_id, exc)
-                return False
-            try:
-                (self._dir / (item_id + SIDECAR_SUFFIX)).unlink(missing_ok=True)
-            except OSError as exc:
-                log.warning("删除旁车文件失败（可忽略）：%s", exc)
-            self._items = [item for item in items if item is not entry]
-            self._save_locked()
-            return True
+            return self._purge_locked(item_id, entry)
+
+    def _purge_locked(self, item_id: str, entry: dict) -> bool:
+        """彻底删除一条（**调用方必须已持锁**）。"""
+        source = self._dir / item_id
+        try:
+            source.unlink(missing_ok=True)
+        except OSError as exc:
+            # 删不掉就别把它从索引里摘掉，否则文件变成一个谁也看不见的孤儿
+            log.warning("彻底删除 %s 失败：%s", item_id, exc)
+            return False
+        try:
+            (self._dir / (item_id + SIDECAR_SUFFIX)).unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("删除旁车文件失败（可忽略）：%s", exc)
+        self._items = [item for item in self._items if item.get("id") != item_id]
+        self._save_locked()
+        return True

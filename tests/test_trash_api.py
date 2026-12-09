@@ -212,7 +212,12 @@ def test_trash_endpoints_require_session(photo_dir, tmp_path):
 
 
 def test_trash_purge_all_endpoint(tmp_path):
-    """一键清空回收站。"""
+    """一键清空回收站。
+
+    清空是**后台**做的（2026-12-09）：接口立刻返回，文件一个个删。
+    响应里的 deleted 是 0（还没删），pending 是「一共要删几张」；
+    真正删完要等后台任务跑完。
+    """
     photos = tmp_path / "photos"
     photos.mkdir()
     write_gps_photo(photos / "a.jpg", 31.0, 121.0, datetime(2024, 5, 1, 10, 0, 0))
@@ -230,8 +235,19 @@ def test_trash_purge_all_endpoint(tmp_path):
         with _post_json(base, "/api/trash/purge-all", {"session": server.session}) as res:
             body = json.loads(res.read().decode("utf-8"))
         assert body["ok"] is True
-        assert body["deleted"] == 2
+        # 接口立刻返回：要删几张是 pending，不是 deleted
+        assert body["pending"] == 2
+
+        # 等后台删完
+        server.wait_jobs()
         assert _get_json(base, "/api/trash")["items"] == []
+        # 回收站目录里不该再有照片（index.json 是索引本身，一直在）
+        trash_dir = tmp_path / "work" / "trash"
+        leftovers = [
+            p for p in trash_dir.glob("*")
+            if p.name != "index.json"
+        ]
+        assert not leftovers, "还有照片没删掉：%s" % [p.name for p in leftovers]
     finally:
         server.shutdown()
         server.server_close()

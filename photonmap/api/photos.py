@@ -113,6 +113,21 @@ class PhotosApi:
         """当前正在看的照片目录列表。"""
         return {"ok": True, "roots": [str(item) for item in self.server.library.roots]}
 
+    def _loading_payload(self) -> dict:
+        """后台加载进度：``{"active": 还在加载吗, "done": 已加载, "total": 总数}``。
+
+        启动时照片目录可能很大（几千张要生成缩略图）。以前要**全部生成完**
+        服务才能起来，浏览器打不开，用户只能干等。现在后台加载，
+        页面靠这个显示「已加载 N/M 张，可以先看地图」。
+        """
+        state = self.server.library.loading_state()
+        return {
+            "ok": True,
+            "active": bool(state.get("active")),
+            "done": int(state.get("done") or 0),
+            "total": int(state.get("total") or 0),
+        }
+
     def _browse_payload(self, payload: dict) -> dict:
         """列目录；带 files=true 时一并列地理文件，给「添加地理文件」用。"""
         raw = str(payload.get("path") or "").strip()
@@ -489,6 +504,8 @@ class PhotosApi:
         def _move_in_background() -> None:
             failed: list[str] = []
             done: list[str] = []
+            total = len(sources)
+            moved = 0
             for key, source in sources.items():
                 try:
                     trash.move(source, key)
@@ -496,6 +513,9 @@ class PhotosApi:
                 except OSError as exc:
                     log.warning("移到回收站失败：%s（%s）", source.name, exc)
                     failed.append(key)
+                moved += 1
+                # 报进度：前端显示「正在搬运 N/M…」，用户不用对着不动的东西猜
+                self.server.report_job_progress("移到回收站", moved, total)
             # 文件真被搬走了：清掉缩略图缓存与 stamp。
             # 不清的话下一次 refresh() 会发现目录变了就全量重扫，
             # 还把这几张的缩略图重新生成一遍 —— 删除省下的时间全赔回去。
@@ -514,7 +534,7 @@ class PhotosApi:
                     flush=True,
                 )
 
-        self.server.submit_job("移到回收站", _move_in_background)
+        self.server.submit_job("移到回收站", _move_in_background, total=len(sources))
 
         print(
             "[%s] 已移到回收站：%d 张（后台搬运中）" % (stamp, len(sources)),

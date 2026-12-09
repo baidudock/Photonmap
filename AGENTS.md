@@ -153,6 +153,18 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   单行试不出来。相邻 f-string 的**隐式拼接**（`f"..." + (f"..." if x else "")`）
   更危险：少一个逗号，报的却是 f-string 的错，排查极其困难。
   **时间戳提前算好放到变量里**，格式化用 `%` 而不是 f-string。
+- **启动路径上不许同步 `import anthropic`**：`_ai_available()` 以前直接在
+  `build_server()` 里调 `ai.available()`，实测 **6.5 秒**（拖进来三千多个模块），
+  与照片多少无关，是「打开软件慢」的一大来源。现在结果存在
+  `_AI_AVAILABLE_CACHE`，由后台线程 `_ai_available_async()` 算；`/api/ai`
+  必须同时返回 **`ready`** —— 前端只查一次的话，页面打开瞬间拿到的永远是
+  `False`，「AI 识别地名」按钮永远不显示。前端 `probeAi()` 要重试到 ready。
+- **「服务先起来、后台加载」的扫描必须延后到浏览器打开之后**：
+  `build_server(background_scan=True)` 只把 `deferred_scan` 置位，**不启动线程**；
+  调用方开完浏览器再 `start_deferred_scan()`。在 `build_server` 里启动线程
+  （哪怕放在函数最后）也不行 —— 后台解码图片会跟主线程抢 GIL，
+  `build_server` 自己仍要等好几秒才返回，「提前建好服务」就白做了。
+  实测：延后前 16.9 秒 → 延后后 475 ms。
 - **`photonmap.server` 只导出公开名**：下划线前缀表示「模块内部」，兼容层再导出等于取消约定。
   要私有名就从 `photonmap.library` / `photonmap.live` 直接导入
   （后者可能是 null，标记已被回收）。

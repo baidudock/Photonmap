@@ -32,6 +32,10 @@ EXPECTED_GET = {
     "/api/geofiles", "/api/geofiles/content", "/api/groups", "/api/trash",
     "/files/full/", "/files/", "/api/livp/", "/api/transcode/",
     "/api/media/", "/api/original/",
+    # 后台加载进度（2026-12-09）：启动时照片一批批出现，页面靠它报进度
+    "/api/loading",
+    # AI 可用性：import anthropic 要好几秒，服务端在后台算，页面查这个
+    "/api/ai",
 }
 
 EXPECTED_POST = {

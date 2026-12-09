@@ -426,6 +426,17 @@ class LiveHandler(
                 self._send_json(self._groups_payload(parsed))
             elif path == "/api/trash":
                 self._send_json(self._trash_payload())
+            elif path == "/api/ai":
+                # AI 在后台探测（import anthropic 要几秒），ready=False 时前端会重试。
+                self._send_json({
+                    "ok": True,
+                    "available": _ai_available(),
+                    "ready": bool(_AI_AVAILABLE_CACHE["ready"]),
+                })
+            elif path == "/api/loading":
+                # 后台加载进度：启动时照片目录大，扫描在后台跑，
+                # 页面靠这个显示「已加载 N/M 张，可以先看」。
+                self._send_json(self._loading_payload())
             elif path.startswith("/files/full/"):
                 self._send_full(path[len("/files/full/"):])
             elif path.startswith("/files/"):
@@ -859,15 +870,38 @@ class LiveServer(ThreadingHTTPServer):
         self._jobs: list[tuple[str, callable]] = []
         self._jobs_guard = threading.Lock()
         self._jobs_thread: threading.Thread | None = None
+        # 正在跑的任务的进度：label → (done, total)
+        # 前端靠它显示「正在搬运 N 张…」，用户不用对着一个不动的界面猜。
+        self._job_progress: dict[str, tuple[int, int]] = {}
+        # 扫描是不是「延后」的：build_server 见到大目录时会把扫描推到后面，
+        # 调用方先开浏览器、再调 start_deferred_scan()。
+        self.deferred_scan = False
 
-    def submit_job(self, label: str, func) -> None:
+    def start_deferred_scan(self, progress=None) -> None:
+        """启动被推迟的目录扫描（照片一批批出现）。
+
+        由调用方在**浏览器已经打开**之后调 —— 顺序很重要：
+        先让用户看到页面（哪怕是空的），再慢慢加载照片，
+        而不是让用户对着一个打不开的窗口干等。
+        """
+        if not self.deferred_scan:
+            return
+        self.deferred_scan = False
+        self.library.start_background_refresh(progress=progress)
+
+    def submit_job(self, label: str, func, total: int = 0) -> None:
         """把一件慢活排到后台做，接口不等它。
 
         删除照片时用：复制几十 MB 的照片进回收站要几百毫秒，
         以前在请求里同步做，页面上的「已删除」要等这一阵。
+
+        total 是这次任务的总量（如要搬几张照片），配合 report_job_progress
+        就能让前端显示进度。
         """
         with self._jobs_guard:
             self._jobs.append((label, func))
+            if total:
+                self._job_progress[label] = (0, total)
             # 队列里已经有活、且有线程在跑 → 它会接着取，不用再起一个。
             # 「取任务」和「线程退场」都在同一把锁里完成，
             # 所以这里不会看到「线程快退了但还没置空」的中间态。
@@ -877,6 +911,23 @@ class LiveServer(ThreadingHTTPServer):
                 target=self._drain_jobs, name="photonmap-jobs", daemon=True
             )
             self._jobs_thread.start()
+
+    def report_job_progress(self, label: str, done: int, total: int = 0) -> None:
+        """报一次后台任务的进度（done 已完成，total 总数）。
+
+        任务结束时**不用**手动清：``job_progress()`` 只返回仍在跑的任务，
+        跑完的会自动从结果里消失。
+        """
+        with self._jobs_guard:
+            self._job_progress[label] = (done, total)
+
+    def job_progress(self) -> dict[str, tuple[int, int]]:
+        """当前所有后台任务的进度（label → (done, total)）。
+
+        已经跑完的不再出现 —— 任务结束时会把它从表里摘掉。
+        """
+        with self._jobs_guard:
+            return dict(self._job_progress)
 
     def _drain_jobs(self) -> None:
         """后台任务的执行循环：取一个做一件，直到队列空了才停。
@@ -889,12 +940,16 @@ class LiveServer(ThreadingHTTPServer):
                     # 置空与「没有活要干」在同一把锁里：submit_job 看到
                     # _jobs_thread is None 就一定会起新线程，任务不会卡住。
                     self._jobs_thread = None
+                    self._job_progress.clear()
                     return
                 label, func = self._jobs.pop(0)
             try:
                 func()
             except Exception as exc:  # noqa: BLE001 —— 后台任务不能把线程带崩
                 log.warning("后台任务 %s 出错：%s", label, exc)
+            finally:
+                with self._jobs_guard:
+                    self._job_progress.pop(label, None)
 
     def transcode_lock(self, name: str) -> threading.Lock:
         with self._transcode_guard:
@@ -1003,9 +1058,16 @@ def build_server(
     amap_js_code: str | None = None,
     write_exif: bool = False,
     progress=None,
+    background_scan: bool = False,
     offline_tiles: bool = False,
 ) -> LiveServer:
-    """搭好服务（不启动监听），供测试与 serve() 使用。"""
+    """搭好服务（不启动监听），供测试与 serve() 使用。
+
+    background_scan=True 时**不等扫描完就建服务**：目录再大，服务也能立刻起来，
+    浏览器马上能打开，照片在后台一批一批出现（页面上的活动条显示进度）。
+    以前要等全部缩略图生成完才建服务 —— 几千张的目录用户只能对着
+    一个打不开的窗口干等。
+    """
     roots = [Path(item) for item in (root if isinstance(root, (list, tuple)) else [root])]
     if not roots:
         raise FileNotFoundError("至少要有一个照片目录")
@@ -1030,7 +1092,8 @@ def build_server(
         write_exif=write_exif,
         backup_dir=base / "backups",
     )
-    library.refresh(progress=progress)
+    if not background_scan:
+        library.refresh(progress=progress)
 
     engine_options = {
         "api_key": api_key or "",
@@ -1074,17 +1137,54 @@ def build_server(
 
     server.geofiles = GeoFileRegistry(base)
     server.geocoder = Geocoder(amap_key=amap_key)
+    if background_scan:
+        # **不在这里启动扫描**：调用方拿到服务后先开浏览器，
+        # 再调 library.start_background_refresh()。
+        # 放在函数末尾也不行 —— 线程一启动就跟主线程抢 GIL，
+        # build_server 自己还要好几秒才返回，「服务提前建好」的意义就没了。
+        server.deferred_scan = True
+    # AI 可用性在后台算：import anthropic 实测要 6.5 秒，不能挡着启动
+    threading.Thread(
+        target=_ai_available_async, name="photonmap-ai-probe", daemon=True
+    ).start()
     return server
 
 
 def _ai_available() -> bool:
-    """AI 识别能不能用（装了库且有凭据）。"""
+    """AI 识别能不能用（装了库且有凭据）。
+
+    **别在启动路径上同步 import**：``import anthropic`` 实测要 6.5 秒
+    （它拖进来三千多个模块），而这个结果只影响页面上「AI 识别地名」按钮
+    显不显示 —— 完全可以放到后台去算。
+
+    所以这里走 ``ai.available()`` 的惰性路径：真正的判断交给
+    ``photonmap.ai`` 内部的模块级缓存，第一次调用时才 import。
+    """
     try:
         from . import ai
 
-        return ai.available()[0]
+        # ai.available() 内部会 import anthropic —— 放到后台线程里算，
+        # 不让启动等它（见 _ai_available_async）
+        return _AI_AVAILABLE_CACHE["value"]
     except Exception:  # pragma: no cover - 兜底
         return False
+
+
+# AI 可用性的缓存：启动时不知道，后台线程算完填进来。
+# 默认 False（按钮先不显示），ready 翻转后前端才停止重试。
+_AI_AVAILABLE_CACHE: dict = {"value": False, "ready": False}
+
+
+def _ai_available_async() -> None:
+    """在后台线程里算 AI 可用性（import anthropic 要好几秒）。"""
+    try:
+        from . import ai
+
+        ok = ai.available()[0]
+    except Exception:  # pragma: no cover - 兜底
+        ok = False
+    _AI_AVAILABLE_CACHE["value"] = ok
+    _AI_AVAILABLE_CACHE["ready"] = True
 
 
 # 凭据在 iframe 的 URL 里带着（页面上手填密钥的做法），请求日志里别原样记下来

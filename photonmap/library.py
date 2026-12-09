@@ -278,6 +278,10 @@ class PhotoLibrary:
         # 非库基准的换算结果同样按代号缓存：坐标换算一次不便宜，
         # 而页面上的引擎每 2 秒就轮询一次
         self._shifted_cache: dict[str, tuple[int, list[dict], list[dict]]] = {}
+        # 后台加载状态：启动时照片目录可能很大，扫描放到后台线程，
+        # 照片一批一批出现，页面上的活动条显示「已加载 N/M」。
+        self._loading: dict = {"active": False, "done": 0, "total": 0}
+        self._loading_thread: threading.Thread | None = None
 
     @property
     def version(self) -> int:
@@ -371,6 +375,183 @@ class PhotoLibrary:
             self._version += 1
             self._save_index()
             return True
+
+    # ---------------------------------------------------------------- 加载状态
+
+    def loading_state(self) -> dict:
+        """当前加载状态：``{"active": 是否在加载, "done": 已加载, "total": 总数}``。
+
+        启动时照片目录可能很大，几千张要生成缩略图 —— 以前要**全部生成完**
+        服务才能起来，浏览器根本打不开，用户只能对着一个空窗口等。
+        现在改成后台加载：服务先起来，照片一批一批出现，
+        页面上的活动条显示「已加载 N/M 张，可以先看」。
+        """
+        with self._lock:
+            return {
+                "active": self._loading["active"],
+                "done": self._loading["done"],
+                "total": self._loading["total"],
+            }
+
+    def start_background_refresh(self, progress=None) -> None:
+        """在后台线程里扫描目录，**边扫边让照片可见**。
+
+        与 ``refresh()`` 的区别：不等到全部处理完才提交索引 ——
+        每处理完一批（默认 40 张）就更新一次行数据、版本号加一，
+        前端下一轮轮询（2 秒内）就能看到新出现的照片。
+        """
+        if self._loading_thread is not None and self._loading_thread.is_alive():
+            return
+        thread = threading.Thread(
+            target=self._background_refresh_worker,
+            args=(progress,),
+            name="photonmap-scan",
+            daemon=True,
+        )
+        self._loading_thread = thread
+        thread.start()
+
+    def _background_refresh_worker(self, progress=None) -> None:
+        """后台扫描的执行体：分批处理，每批提交一次。"""
+        try:
+            self._load_index()
+            files: list[Path] = []
+            seen: set[str] = set()
+            for base in self.roots:
+                try:
+                    found = _server_dep("scan_directory")(
+                        base, recursive=self.recursive, extensions=MEDIA_EXTENSIONS
+                    )
+                except FileNotFoundError:
+                    log.warning("照片目录不存在，跳过：%s", base)
+                    continue
+                for path in found:
+                    key = str(path)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    files.append(path)
+            files.sort()
+            stamps: dict[str, tuple] = {}
+            for path in files:
+                stamp = _file_stamp(path)
+                if stamp is not None:
+                    stamps[str(path)] = stamp
+
+            with self._lock:
+                if stamps == self._stamps:
+                    self._loading.update({"active": False, "done": len(files),
+                                          "total": len(files)})
+                    return
+                self._loading.update({"active": True, "done": 0, "total": len(files)})
+
+            self._rebuild_incremental(files, stamps, progress)
+        except Exception as exc:  # noqa: BLE001 —— 扫描失败不能把服务带崩
+            log.warning("后台扫描失败：%s", exc)
+            with self._lock:
+                self._loading["active"] = False
+
+    def _rebuild_incremental(
+        self,
+        files: list[Path],
+        stamps: dict[str, tuple[float, int]],
+        progress=None,
+        batch: int = 40,
+    ) -> None:
+        """分批重建：每批处理完就提交一次索引，让照片陆续可见。
+
+        线程池照旧吃满多核（解码与编码在 Pillow 的 C 层），
+        区别只是**不再等全部做完才提交**。
+        """
+        total = len(files)
+        entries: dict[str, dict] = {}
+        located: list[PhotoRecord] = []
+        pending: list[tuple[PhotoRecord, str]] = []
+        done = 0
+
+        # 先把需要重新解析/生成缩略图的挑出来
+        todo: list[tuple[str, str, PhotoRecord, tuple, bool]] = []
+        for path in files:
+            key = str(path)
+            stamp = stamps[key]
+            cached = self._entries.get(key)
+            if cached and cached["stamp"] == stamp:
+                entries[key] = cached
+                if cached["pending"]:
+                    pending.append((cached["record"], cached["name"]))
+                else:
+                    located.append(cached["record"])
+                done += 1
+                continue
+            record, waiting = self._read_record(path)
+            source = record if record is not None else waiting
+            if source is None:
+                done += 1
+                continue
+            todo.append((key, asset_key(path), source, stamp, record is None))
+
+        workers = min(8, os.cpu_count() or 4)
+        names = {key: entry["name"] for key, entry in self._entries.items()}
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            # **分批提交、分批取回**：每批处理完就提交一次索引，
+            # 照片能陆续出现在页面上。
+            # （一次性 submit 全部再按顺序取 future.result() 看着像流式，
+            #   其实还是按提交顺序阻塞 —— 与 pool.map 一样，必须自己分批。）
+            for start in range(0, len(todo), batch):
+                chunk = todo[start:start + batch]
+                futures = [pool.submit(self._prepare, item[2], item[1]) for item in chunk]
+                for item, future in zip(chunk, futures):
+                    key, name, _source, stamp, is_pending = item
+                    try:
+                        prepared = future.result()
+                    except Exception as exc:  # noqa: BLE001 —— 单张失败不影响其它
+                        log.warning("处理 %s 失败：%s", name, exc)
+                        prepared = None
+                    done += 1
+                    if prepared is not None:
+                        entries[key] = {
+                            "name": name,
+                            "record": prepared,
+                            "stamp": stamp,
+                            "pending": is_pending,
+                        }
+                        names[key] = name
+                        if is_pending:
+                            pending.append((prepared, name))
+                        else:
+                            located.append(prepared)
+                    if progress is not None:
+                        progress(done, total)
+                # 这一批处理完了：提交一次索引，让照片先出现在页面上
+                self._commit_partial(entries, located, pending, names)
+                with self._lock:
+                    self._loading["done"] = done
+
+        # 最后一批：提交完整结果
+        with self._lock:
+            self._reindex(located, pending, names)
+            self._entries.update(entries)
+            self._stamps = stamps
+            self._version += 1
+            self._rows_token += 1
+            self._loading.update({"active": False, "done": total, "total": total})
+        self._save_index()
+
+    def _commit_partial(
+        self,
+        entries: dict[str, dict],
+        located: list[PhotoRecord],
+        pending: list[tuple[PhotoRecord, str]],
+        names: dict[str, str],
+    ) -> None:
+        """提交一批已处理好的照片（让它们先出现在页面上）。"""
+        with self._lock:
+            merged = dict(self._entries)
+            merged.update(entries)
+            self._reindex(located, pending, names)
+            self._entries = merged
+            self._version += 1
+            self._rows_token += 1
 
     def apply_sidecars(self, paths) -> int:
         """写完（或删掉）旁车文件后，只更新这几张照片，不重新遍历目录。

@@ -16,12 +16,19 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 IMAGE_DIR = ROOT / "docs" / "images" / "manual" / "_raw"
+OUTPUT_DIR = ROOT / "docs" / "images" / "manual"
 
 
 def compress(path: Path, quality: int, keep_png: bool) -> tuple:
-    """把一个 PNG 转成 WebP；返回 (原大小, 新大小)。"""
+    """把一个 PNG 转成 WebP；返回 (原大小, 新大小)。
+
+    PNG 是截图脚本 ``shoot_manual.mjs`` 产出的中间文件，放在 ``_raw/``；
+    成品 WebP 直接落到 ``docs/images/manual/`` —— 说明书引用的就是那里，
+    不用再手动搬一次。
+    """
     original = path.stat().st_size
-    target = path.with_suffix(".webp")
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    target = OUTPUT_DIR / (path.stem + ".webp")
     with Image.open(path) as img:
         img.convert("RGB").save(target, "WEBP", quality=quality, method=6)
     if not keep_png:

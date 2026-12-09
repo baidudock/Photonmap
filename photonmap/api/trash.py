@@ -19,7 +19,11 @@ class TrashApi:
 
     def _trash_payload(self) -> dict:
         """回收站列表。缩略图还在 assets 目录里（删照片不删派生资源），
-        所以这里能直接给出可用的缩略图 URL。"""
+        所以这里能直接给出可用的缩略图 URL。
+
+        顺带带上后台任务的进度：删除照片是「立即返回、后台搬运」，
+        前端要靠这个显示「正在搬运 N/M 张…」。
+        """
         thumbs = self.server.library.assets_dir / "thumbs"
         items = []
         for entry in self.server.trash.list():
@@ -31,7 +35,13 @@ class TrashApi:
                 else ""
             )
             items.append(row)
-        return {"ok": True, "items": items}
+        jobs = self.server.job_progress()
+        return {
+            "ok": True,
+            "items": items,
+            # 形如 {"移到回收站": [2, 10]}：已搬 2 张，共 10 张
+            "jobs": {label: [done, total] for label, (done, total) in jobs.items()},
+        }
 
     def _handle_trash_action(self, action: str) -> None:
         """还原 / 彻底删除回收站里的照片。id 只用来查索引，不接受路径。"""
@@ -73,18 +83,35 @@ class TrashApi:
             self._send_error_json(500, f"操作失败：{exc}")
 
     def _handle_trash_purge_all(self) -> None:
-        """清空回收站（不可恢复，一次性删掉所有）。"""
+        """清空回收站（不可恢复，一次性删掉所有）。
+
+        **立即返回，实际删除在后台做**（2026-12-09）。以前是同步逐个删，
+        几百张时接口要等好几秒，页面上的「清空」按钮像是卡住了。
+        不可恢复的语义不变 —— 只是删的动作挪到了后台，
+        进度通过 ``/api/trash`` 的 jobs 字段报给前端。
+        """
         payload = self._read_json()
         if payload is None:
             return
         if payload.get("session") != self.server.session:
             self.send_error(409, "Stale Session")
             return
-        deleted, failed = self.server.trash.purge_all()
-        print(
-            f"[{time.strftime('%H:%M:%S')}] 已清空回收站：{deleted} 张"
-            + (f"（{len(failed)} 张失败）" if failed else ""),
-            flush=True,
-        )
-        self._send_json({"ok": True, "deleted": deleted, "failed": failed})
+
+        items = self.server.trash.list()
+        total = len(items)
+
+        def _purge_in_background() -> None:
+            def report(done: int, count: int) -> None:
+                self.server.report_job_progress("清空回收站", done, count)
+
+            deleted, failed = self.server.trash.purge_all(progress=report)
+            print(
+                "[%s] 已清空回收站：%d 张"
+                % (time.strftime("%H:%M:%S"), deleted)
+                + ("（%d 张失败）" % len(failed) if failed else ""),
+                flush=True,
+            )
+
+        self.server.submit_job("清空回收站", _purge_in_background, total=total)
+        self._send_json({"ok": True, "deleted": 0, "failed": [], "pending": total})
 
