@@ -84,6 +84,13 @@ REPLACEMENTS = [
     ("C:" + _DBS + "Users" + _DBS + _USER + _DBS, "``…``" + _BS),
     ("C:" + _BS + "Users" + _BS + _USER, "``…``"),
     ("C:" + _DBS + "Users" + _DBS + _USER, "``…``"),
+    # **四反斜杠形态**：Python 源码里写「表示双反斜杠的字面量」时用四个。
+    # 形如 ``"C:\\\\Users\\\\<用户名>\\\\..."`` —— 上一条规则的 _DBS 形态
+    # 匹配不到它（分隔符数量不对），所以要单独加。
+    ("C:" + _DBS + _DBS + "Users" + _DBS + _DBS + _USER + _DBS + _DBS,
+     "``…``" + _BS + _BS),
+    ("C:" + _DBS + _DBS + "Users" + _DBS + _DBS + _USER,
+     "``…``"),
 ]
 
 

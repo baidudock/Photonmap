@@ -68,6 +68,33 @@ class TestReplacement:
             assert user not in out
             assert "…" in out, "泛指写法不对：" + out
 
+    def test_four_backslash_form(self):
+        """四反斜杠形态：Python 源码里写「表示双反斜杠的字面量」时用。
+
+        形如 ``"C:\\\\\\\\Users\\\\\\\\<用户名>\\\\\\\\..."``。
+        只加单/双反斜杠的规则匹配不到它 —— 上一版就是漏在这里，
+        重写工具自己的历史版本清不掉。
+        """
+        user = rlp._USER
+        quad = BS * 4
+        out = rlp.rewrite(f"C:{quad}Users{quad}{user}{quad}")
+        assert user not in out, "四反斜杠形态没清掉：" + out
+        assert "…" in out
+
+    def test_all_forms_are_cleared(self):
+        """一个提交里可能同时出现好几种形态 —— 必须全都清掉。
+
+        真实场景：tools/rewrite_local_paths.py 的源码里同时有
+        单反斜杠（注释）、双反斜杠（普通字面量）、
+        四反斜杠（表示双反斜杠的字面量）三种形态。
+        """
+        user = rlp._USER
+        for sep in (BS, BS * 2, BS * 4):
+            for tail in ("AppData", "AppData" + BS + "Local"):
+                src = f"C:{sep}Users{sep}{user}{sep}{tail}"
+                out = rlp.rewrite(src)
+                assert user not in out, f"分隔符 {len(sep)} 个时没清掉：" + out
+
     def test_generic_wording_is_untouched(self):
         """泛指写法不该被改 —— 它本来就没泄漏。"""
         generic = f"C:{BS}Users{BS}…{BS}Temp"
