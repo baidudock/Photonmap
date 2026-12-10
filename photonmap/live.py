@@ -1350,8 +1350,14 @@ def serve(
     amap_js_code: str | None = None,
     write_exif: bool = False,
     open_browser: bool = True,
+    background_scan: bool = True,
 ) -> None:
-    """启动服务并一直运行。"""
+    """启动服务并一直运行。
+
+    background_scan=True 时**不等扫描完就建服务**：目录再大，服务也能立刻起来，
+    照片在后台一批批出现（页面上显示「已加载 N/M 张」）。
+    浏览器打开之后才启动扫描 —— 顺序反了会跟主线程抢 GIL。
+    """
     server = build_server(
         root,
         tiles,
@@ -1369,6 +1375,7 @@ def serve(
         amap_js_key=amap_js_key,
         amap_js_code=amap_js_code,
         write_exif=write_exif,
+        background_scan=background_scan,
     )
 
     watcher = Watcher(server.library, poll_ms / 1000.0)
@@ -1388,6 +1395,12 @@ def serve(
 
     if open_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+
+    if background_scan:
+        # **浏览器打开之后**才启动扫描（build_server 里就把线程拉起来的话，
+        # 它会跟主线程抢 GIL，build_server 自己仍要等好几秒才返回）。
+        # 延后 0.5 秒，与开浏览器的定时器对齐 —— 页面打开时能看到进度条。
+        threading.Timer(0.5, lambda: server.start_deferred_scan()).start()
 
     try:
         server.serve_forever()
