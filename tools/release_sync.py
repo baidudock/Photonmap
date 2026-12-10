@@ -55,12 +55,39 @@ ASSET_TEMPLATES = (
     "PhotonMap_Setup_{version}.exe",
 )
 
-# 版本号散落在四个文件里，发版时最容易漏改一个。
+# 版本号散落在四个文件里，**一共六处字符串**。
+# 发版时最容易漏改一个 —— 而且漏改的位置往往最要命：
+# `version_info.txt` 里的 `filevers` / `prodvers` 才是写进 exe 文件属性的，
+# 漏了就会发布一个属性页显示旧版本的 exe（功能却是新的）。
+#
+# 2026-12-10 就差点栽在这：改了 FileVersion 与 ProductVersion，
+# 漏了 filevers 与 prodvers。是 release_sync 的校验把它拦下来的 ——
+# 但那时校验只查 filevers，prodvers 与 ProductVersion 仍是漏的
+# （已实测确认：单独改坏这两处，校验不报错）。
+#
+# 所以下面这份清单是**穷举**的，六处一个都不能少。
 VERSION_SOURCES = (
-    ("pyproject.toml", r'^\s*version\s*=\s*"([^"]+)"'),
-    ("photonmap/__init__.py", r'^__version__\s*=\s*"([^"]+)"'),
-    ("packaging/photonmap.iss", r'^\s*#define\s+MyAppVersion\s+"([^"]+)"'),
-    ("packaging/version_info.txt", r"StringStruct\('FileVersion',\s*'([^']+)'"),
+    ("pyproject.toml", r'^\s*version\s*=\s*"([^"]+)"', "版本号"),
+    ("photonmap/__init__.py", r'^__version__\s*=\s*"([^"]+)"', "版本号"),
+    ("packaging/photonmap.iss", r'^\s*#define\s+MyAppVersion\s+"([^"]+)"', "MyAppVersion"),
+    (
+        "packaging/version_info.txt",
+        r"StringStruct\('FileVersion',\s*'([^']+)'",
+        "FileVersion",
+    ),
+    (
+        "packaging/version_info.txt",
+        r"StringStruct\('ProductVersion',\s*'([^']+)'",
+        "ProductVersion",
+    ),
+)
+
+# version_info.txt 里 FixedFileInfo 的两个四元组。它们不是普通的
+# 「版本号字符串」，而是 (主, 次, 修订, 0) 的数字形式 ——
+# 这两个才是真正写进 exe 文件属性的部分。
+VERSION_TUPLES = (
+    ("packaging/version_info.txt", "filevers", r"filevers=\((\d+),\s*(\d+),\s*(\d+),\s*(\d+)\)"),
+    ("packaging/version_info.txt", "prodvers", r"prodvers=\((\d+),\s*(\d+),\s*(\d+),\s*(\d+)\)"),
 )
 
 
@@ -258,33 +285,50 @@ def read_project_version() -> str:
 
 
 def check_version_consistency(version: str) -> None:
-    """四处版本号必须一致，顺带核对 version_info.txt 的 filevers 四元组。"""
+    """六处版本号必须全对：四处文件里的六个字符串。
+
+    **为什么是六处而不是四处**：`version_info.txt` 里有四个版本号 ——
+    `FileVersion` 与 `ProductVersion`（给人看的字符串），以及
+    `FixedFileInfo` 的 `filevers` 与 `prodvers`（写进 exe 文件属性的
+    数字四元组）。后两个漏改的话，资源管理器里看到的版本号是旧的，
+    但程序其实已经是新的 —— 这种「功能对、显示错」最难被用户接受。
+
+    报错时会列出**期望值**：改版本的人不必自己推该填什么。
+    """
     problems: list[str] = []
-    for rel, pattern in VERSION_SOURCES:
+    for rel, pattern, label in VERSION_SOURCES:
         path = ROOT / rel
         if not path.is_file():
             problems.append(f"缺文件 {rel}")
             continue
         match = re.search(pattern, path.read_text(encoding="utf-8"), re.M)
         if not match:
-            problems.append(f"{rel} 里没解析到版本号")
+            problems.append(f"{rel} 的 {label} 没找到（这一处也得改成 {version}）")
         elif match.group(1) != version:
-            problems.append(f"{rel} 是 {match.group(1)}，与 {version} 不一致")
+            problems.append(f"{rel} 的 {label} 是 {match.group(1)}，应改成 {version}")
 
-    info = ROOT / "packaging" / "version_info.txt"
+    # 四元组：版本号 0.2.11 → (0, 2, 11, 0)
     parts = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
-    if info.is_file() and parts:
-        text = info.read_text(encoding="utf-8")
-        match = re.search(r"filevers=\((\d+),\s*(\d+),\s*(\d+),\s*(\d+)\)", text)
-        if match:
-            got = tuple(int(match.group(i)) for i in range(1, 5))
+    for rel, label, pattern in VERSION_TUPLES:
+        path = ROOT / rel
+        if not path.is_file():
+            continue  # 缺文件上面已经报过了
+        match = re.search(pattern, path.read_text(encoding="utf-8"), re.M)
+        if not match:
+            problems.append(f"{rel} 的 {label} 没找到（应改成 {version} 对应的四元组）")
+            continue
+        got = tuple(int(match.group(i)) for i in range(1, 5))
+        if parts:
             want = (int(parts[1]), int(parts[2]), int(parts[3]), 0)
             if got != want:
-                problems.append(f"version_info.txt 的 filevers={got} 与 {version} 不一致")
+                problems.append(
+                    f"{rel} 的 {label}={got} 与 {version} 不一致，应改成 {want}"
+                )
 
     if problems:
         raise ReleaseSyncError(
-            "版本号没对齐（改版本要改四处）：\n  - " + "\n  - ".join(problems)
+            f"版本号没对齐（要改 {len(VERSION_SOURCES)} 个字符串 + "
+            f"{len(VERSION_TUPLES)} 个四元组）：\n  - " + "\n  - ".join(problems)
         )
 
 
@@ -956,6 +1000,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--version", help="版本号；默认读 pyproject.toml 的 [project] version")
+    parser.add_argument(
+        "--check-version", action="store_true",
+        help="只检查版本号的六处是否一致（不发版、不联网）。"
+             "改了版本号之后先跑这个，别等发版时才发现漏改了一处。",
+    )
     parser.add_argument("--notes", help="Release 说明文件；默认 tmp/release_notes_v<版本>.md")
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不做任何写操作")
     parser.add_argument("--force", action="store_true", help="强制覆盖 Gitee 上同名附件")
@@ -1090,6 +1139,22 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {label}")
         print("用 tools/setup_gitee_token.ps1 存一次，之后所有进程都能自动取到。")
         return 1
+
+    # 版本号自检：只读、离线、什么也不做。
+    # 改版本号之后先跑这个 —— 别等发版时才发现漏改了一处。
+    if args.check_version:
+        version = args.version or read_project_version()
+        try:
+            check_version_consistency(version)
+        except ReleaseSyncError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(f"版本号 {version} 的 {len(VERSION_SOURCES) + len(VERSION_TUPLES)} 处全部一致：")
+        for rel, _pattern, label in VERSION_SOURCES:
+            print(f"  ✓ {rel} 的 {label}")
+        for rel, label, _pattern in VERSION_TUPLES:
+            print(f"  ✓ {rel} 的 {label}")
+        return 0
 
     # 清理误传附件是独立动作：不影响正常发版流程，也不跑 preflight。
     # 默认只预览，--confirm-delete 才发 DELETE。

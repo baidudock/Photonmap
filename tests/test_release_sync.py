@@ -64,49 +64,163 @@ def test_version_consistency_passes_on_real_files():
 
 
 def test_version_consistency_detects_mismatch(tmp_path, monkeypatch):
-    """四处里漏改一处要能拦下来。"""
+    """六处里漏改一处要能拦下来。"""
     monkeypatch.setattr(rs, "ROOT", tmp_path)
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nversion = "9.9.9"\n', encoding="utf-8"
-    )
-    (tmp_path / "photonmap").mkdir()
+    _write_all_version_files(tmp_path, "9.9.9")
+    # 只把 __init__.py 漏改了
     (tmp_path / "photonmap" / "__init__.py").write_text(
         '__version__ = "9.9.8"\n', encoding="utf-8"
     )
-    (tmp_path / "packaging").mkdir()
-    (tmp_path / "packaging" / "photonmap.iss").write_text(
-        '#define MyAppVersion "9.9.9"\n', encoding="utf-8"
-    )
-    (tmp_path / "packaging" / "version_info.txt").write_text(
-        "filevers=(9, 9, 9, 0),\nStringStruct('FileVersion', '9.9.9'),\n",
-        encoding="utf-8",
-    )
     with pytest.raises(rs.ReleaseSyncError) as err:
         rs.check_version_consistency("9.9.9")
-    assert "photonmap/__init__.py" in str(err.value)
-    assert "不一致" in str(err.value)
+    message = str(err.value)
+    assert "photonmap/__init__.py" in message
+    # 报错要指明当前值与期望值
+    assert "9.9.8" in message and "9.9.9" in message
 
 
 def test_version_consistency_checks_filevers_tuple(tmp_path, monkeypatch):
     monkeypatch.setattr(rs, "ROOT", tmp_path)
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nversion = "9.9.9"\n', encoding="utf-8"
-    )
-    (tmp_path / "photonmap").mkdir()
-    (tmp_path / "photonmap" / "__init__.py").write_text(
-        '__version__ = "9.9.9"\n', encoding="utf-8"
-    )
-    (tmp_path / "packaging").mkdir()
-    (tmp_path / "packaging" / "photonmap.iss").write_text(
-        '#define MyAppVersion "9.9.9"\n', encoding="utf-8"
-    )
-    (tmp_path / "packaging" / "version_info.txt").write_text(
-        "filevers=(1, 0, 0, 0),\nStringStruct('FileVersion', '9.9.9'),\n",
+    _write_all_version_files(tmp_path, "9.9.9")
+    path = tmp_path / "packaging" / "version_info.txt"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "filevers=(9, 9, 9, 0)", "filevers=(1, 0, 0, 0)"
+        ),
         encoding="utf-8",
     )
     with pytest.raises(rs.ReleaseSyncError) as err:
         rs.check_version_consistency("9.9.9")
     assert "filevers" in str(err.value)
+
+
+def _write_all_version_files(root: Path, version: str) -> None:
+    """按当前版本号写一份「全部正确」的四文件。
+
+    数字版本（如 9.9.9）对应的四元组是 (9, 9, 9, 0)。
+    """
+    (root / "pyproject.toml").write_text(
+        f'[project]\nversion = "{version}"\n', encoding="utf-8"
+    )
+    (root / "photonmap").mkdir(exist_ok=True)
+    (root / "photonmap" / "__init__.py").write_text(
+        f'__version__ = "{version}"\n', encoding="utf-8"
+    )
+    (root / "packaging").mkdir(exist_ok=True)
+    (root / "packaging" / "photonmap.iss").write_text(
+        f'#define MyAppVersion "{version}"\n', encoding="utf-8"
+    )
+    parts = version.split(".")
+    quad = f"({parts[0]}, {parts[1]}, {parts[2]}, 0)"
+    (root / "packaging" / "version_info.txt").write_text(
+        f"filevers={quad},\n"
+        f"prodvers={quad},\n"
+        f"StringStruct('FileVersion', '{version}'),\n"
+        f"StringStruct('ProductVersion', '{version}'),\n",
+        encoding="utf-8",
+    )
+
+
+# 版本号的六处：五个字符串 + 两个四元组 —— 一个都不能漏。
+# 2026-12-10 差点栽在这：改了 FileVersion 与 ProductVersion，
+# 漏了 filevers 与 prodvers（那才是写进 exe 文件属性的）。
+# 当时的校验只查 filevers，prodvers 与 ProductVersion **实测漏检**。
+_VERSION_BREAKAGES = [
+    ("pyproject.toml", "pyproject.toml", 'version = "9.9.9"', 'version = "9.9.8"'),
+    (
+        "photonmap/__init__.py",
+        "photonmap/__init__.py",
+        '__version__ = "9.9.9"',
+        '__version__ = "9.9.8"',
+    ),
+    (
+        "packaging/photonmap.iss",
+        "packaging/photonmap.iss",
+        '#define MyAppVersion "9.9.9"',
+        '#define MyAppVersion "9.9.8"',
+    ),
+    (
+        "version_info 的 FileVersion",
+        "packaging/version_info.txt",
+        "StringStruct('FileVersion', '9.9.9')",
+        "StringStruct('FileVersion', '9.9.8')",
+    ),
+    (
+        "version_info 的 ProductVersion",
+        "packaging/version_info.txt",
+        "StringStruct('ProductVersion', '9.9.9')",
+        "StringStruct('ProductVersion', '9.9.8')",
+    ),
+    (
+        "version_info 的 filevers",
+        "packaging/version_info.txt",
+        "filevers=(9, 9, 9, 0)",
+        "filevers=(9, 9, 8, 0)",
+    ),
+    (
+        "version_info 的 prodvers",
+        "packaging/version_info.txt",
+        "prodvers=(9, 9, 9, 0)",
+        "prodvers=(9, 9, 8, 0)",
+    ),
+]
+
+
+@pytest.mark.parametrize("label,rel,old,new", _VERSION_BREAKAGES, ids=[c[0] for c in _VERSION_BREAKAGES])
+def test_version_consistency_catches_every_location(label, rel, old, new, tmp_path, monkeypatch):
+    """六处里的任何一处漏改都要能拦下来。
+
+    参数化逐处破坏 —— 以前只测了 pyproject / __init__ / iss / filevers，
+    ProductVersion 与 prodvers 没人管（实测漏检）。
+    """
+    monkeypatch.setattr(rs, "ROOT", tmp_path)
+    _write_all_version_files(tmp_path, "9.9.9")
+
+    # 先确认全对时不报错
+    rs.check_version_consistency("9.9.9")
+
+    target = tmp_path / rel
+    text = target.read_text(encoding="utf-8")
+    assert old in text, f"{label}: 找不到 {old!r}"
+    target.write_text(text.replace(old, new), encoding="utf-8")
+
+    with pytest.raises(rs.ReleaseSyncError) as err:
+        rs.check_version_consistency("9.9.9")
+    message = str(err.value)
+    # 报错要指明是哪一处，并且给出**期望值**（改的人不用自己推）
+    assert label.split(" 的 ")[-1] in message or "version_info" in message
+    assert "9.9.9" in message
+
+
+def test_version_consistency_reports_expected_value(tmp_path, monkeypatch):
+    """报错里要带上期望值，改版本的人不必自己推该填什么。"""
+    monkeypatch.setattr(rs, "ROOT", tmp_path)
+    _write_all_version_files(tmp_path, "9.9.9")
+    path = tmp_path / "packaging" / "version_info.txt"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "prodvers=(9, 9, 9, 0)", "prodvers=(9, 9, 8, 0)"
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(rs.ReleaseSyncError) as err:
+        rs.check_version_consistency("9.9.9")
+    assert "应改成" in str(err.value)
+    assert "(9, 9, 9, 0)" in str(err.value)
+
+
+def test_version_sources_cover_all_six_locations():
+    """清单本身要穷举 —— 少一处就等于少一道关。
+
+    这条防的是「以后又往版本_info.txt 里加了一个版本号位置，
+    但忘了把校验也加上」。加的时候这里会红，提示要同步更新。
+    """
+    labels = {label for _rel, _pattern, label in rs.VERSION_SOURCES}
+    assert labels == {"版本号", "MyAppVersion", "FileVersion", "ProductVersion"}
+    tuple_labels = {label for _rel, label, _pattern in rs.VERSION_TUPLES}
+    assert tuple_labels == {"filevers", "prodvers"}
+    # 五个字符串 + 两个四元组
+    assert len(rs.VERSION_SOURCES) + len(rs.VERSION_TUPLES) == 7
 
 
 def test_asset_paths_use_documented_names():
@@ -161,6 +275,52 @@ def test_main_redacts_token_in_error(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert FAKE_TOKEN not in captured.err
     assert "***" in captured.err
+
+
+def test_check_version_flag_reports_all_locations(capsys, monkeypatch, tmp_path):
+    """--check-version 是给「改完版本号先自查」用的。
+
+    要把六处都列出来 —— 少列一处，改的人就不知道还差哪里。
+    """
+    monkeypatch.setattr(rs, "ROOT", tmp_path)
+    _write_all_version_files(tmp_path, "9.9.9")
+    assert rs.main(["--check-version", "--version", "9.9.9"]) == 0
+    out = capsys.readouterr().out
+    assert "7 处全部一致" in out
+    for label in ("FileVersion", "ProductVersion", "filevers", "prodvers",
+                  "MyAppVersion"):
+        assert label in out, f"输出里没有 {label}"
+
+
+def test_check_version_flag_fails_on_mismatch(capsys, monkeypatch, tmp_path):
+    """漏改时要退出码非零，并指出是哪一处、该改成什么。"""
+    monkeypatch.setattr(rs, "ROOT", tmp_path)
+    _write_all_version_files(tmp_path, "9.9.9")
+    path = tmp_path / "packaging" / "version_info.txt"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "StringStruct('ProductVersion', '9.9.9')",
+            "StringStruct('ProductVersion', '9.9.8')",
+        ),
+        encoding="utf-8",
+    )
+    assert rs.main(["--check-version", "--version", "9.9.9"]) == 1
+    err = capsys.readouterr().err
+    assert "ProductVersion" in err
+    assert "9.9.9" in err
+
+
+def test_check_version_flag_does_not_touch_network(monkeypatch, capsys, tmp_path):
+    """--check-version 必须是纯离线的 —— 不发版、不碰凭据、不联网。"""
+    monkeypatch.setattr(rs, "ROOT", tmp_path)
+    _write_all_version_files(tmp_path, "9.9.9")
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("--check-version 不该发网络请求")
+
+    monkeypatch.setattr(rs, "Gitee", boom)
+    monkeypatch.setattr(rs, "discover_token", boom)
+    assert rs.main(["--check-version", "--version", "9.9.9"]) == 0
 
 
 # --------------------------------------------------------------------------
