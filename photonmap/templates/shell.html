@@ -155,6 +155,11 @@
               margin: 0 12px 10px; padding: 7px 10px;
               font-size: 11px; color: #9aa0a6;
               background: #161c22; border: 1px solid #2f3740; border-radius: 5px; }
+  /* **hidden 属性必须显式兜住**：HTML 的 hidden 靠浏览器默认样式表的
+     `display: none` 生效，上面这条 `display: flex` 会把它覆盖掉 ——
+     于是 JS 设了 el.hidden = true 也藏不住，活动条永远转圈。
+     同一个文件里的 #browse / #photo-preview / #locate 都是这么写的。 */
+  #activity[hidden] { display: none; }
   #activity-text { flex: 1; line-height: 1.45; }
   #activity .spinner { width: 11px; height: 11px; flex: none; border-radius: 50%;
                        border: 2px solid #2f3740; border-top-color: #6ea8fe;

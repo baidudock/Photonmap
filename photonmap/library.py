@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime
@@ -280,7 +281,13 @@ class PhotoLibrary:
         self._shifted_cache: dict[str, tuple[int, list[dict], list[dict]]] = {}
         # 后台加载状态：启动时照片目录可能很大，扫描放到后台线程，
         # 照片一批一批出现，页面上的活动条显示「已加载 N/M」。
-        self._loading: dict = {"active": False, "done": 0, "total": 0}
+        # started 是「开始处理」的时刻（time.monotonic 基准）——
+        # 用来算剩余时间。前几张慢一些（要建线程池），线性外推偏保守，
+        # 宁可估久一点也别给用户一个跳来跳去的数。
+        self._loading: dict = {
+            "active": False, "done": 0, "total": 0, "started": None,
+            "finished": False,
+        }
         self._loading_thread: threading.Thread | None = None
 
     @property
@@ -379,18 +386,32 @@ class PhotoLibrary:
     # ---------------------------------------------------------------- 加载状态
 
     def loading_state(self) -> dict:
-        """当前加载状态：``{"active": 是否在加载, "done": 已加载, "total": 总数}``。
+        """当前加载状态。
+
+        ``{"active": 是否在加载, "done": 已加载, "total": 总数, "elapsed": 已用秒数}``
 
         启动时照片目录可能很大，几千张要生成缩略图 —— 以前要**全部生成完**
         服务才能起来，浏览器根本打不开，用户只能对着一个空窗口等。
         现在改成后台加载：服务先起来，照片一批一批出现，
         页面上的活动条显示「已加载 N/M 张，可以先看」。
+
+        **给 elapsed 而不给 started**：started 是 ``time.monotonic()`` 基准，
+        跟浏览器时钟不同源，前端没法直接相减算剩余时间。
+        在服务端算成「已经过了多少秒」再传出去，前端拿到的就是可直接用的值。
+        （用 monotonic 算差值：墙钟会被系统时间调整打断。）
         """
         with self._lock:
+            started = self._loading["started"]
+            elapsed = None
+            if started is not None:
+                elapsed = max(0.0, time.monotonic() - started)
             return {
                 "active": self._loading["active"],
                 "done": self._loading["done"],
                 "total": self._loading["total"],
+                "elapsed": elapsed,
+                "finished": self._loading["finished"],
+                "started": started is not None,
             }
 
     def start_background_refresh(self, progress=None) -> None:
@@ -440,16 +461,21 @@ class PhotoLibrary:
 
             with self._lock:
                 if stamps == self._stamps:
+                    # 索引没变化 —— 不用重扫，直接报「已就绪」
                     self._loading.update({"active": False, "done": len(files),
-                                          "total": len(files)})
+                                          "total": len(files), "finished": True})
                     return
-                self._loading.update({"active": True, "done": 0, "total": len(files)})
+                self._loading.update({
+                    "active": True, "done": 0, "total": len(files),
+                    "started": time.monotonic(), "finished": False,
+                })
 
             self._rebuild_incremental(files, stamps, progress)
         except Exception as exc:  # noqa: BLE001 —— 扫描失败不能把服务带崩
             log.warning("后台扫描失败：%s", exc)
             with self._lock:
                 self._loading["active"] = False
+                self._loading["finished"] = True
 
     def _rebuild_incremental(
         self,
@@ -534,7 +560,8 @@ class PhotoLibrary:
             self._stamps = stamps
             self._version += 1
             self._rows_token += 1
-            self._loading.update({"active": False, "done": total, "total": total})
+            self._loading.update({"active": False, "done": total, "total": total,
+                                  "finished": True})
         self._save_index()
 
     def _commit_partial(

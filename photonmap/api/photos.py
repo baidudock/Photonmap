@@ -114,11 +114,17 @@ class PhotosApi:
         return {"ok": True, "roots": [str(item) for item in self.server.library.roots]}
 
     def _loading_payload(self) -> dict:
-        """后台加载进度：``{"active": 还在加载吗, "done": 已加载, "total": 总数}``。
+        """后台加载进度。
+
+        ``{"active": 还在加载吗, "done": 已加载, "total": 总数, "elapsed": 已用秒数}``
 
         启动时照片目录可能很大（几千张要生成缩略图）。以前要**全部生成完**
         服务才能起来，浏览器打不开，用户只能干等。现在后台加载，
         页面靠这个显示「已加载 N/M 张，可以先看地图」。
+
+        elapsed 是「已经过了多少秒」—— 前端拿它算剩余时间。
+        刻意不给 started（服务端 time.monotonic 基准，与浏览器时钟不同源，
+        前端没法直接相减）。
         """
         state = self.server.library.loading_state()
         return {
@@ -126,6 +132,9 @@ class PhotosApi:
             "active": bool(state.get("active")),
             "done": int(state.get("done") or 0),
             "total": int(state.get("total") or 0),
+            "elapsed": state.get("elapsed"),
+            "finished": bool(state.get("finished")),
+            "started": bool(state.get("started")),
         }
 
     def _browse_payload(self, payload: dict) -> dict:

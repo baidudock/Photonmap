@@ -258,6 +258,18 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
     self.handle_error(...)`，`self` 是**服务端**），
     不是 `BaseHTTPRequestHandler` 的方法 —— 覆写点搞错过两次。
   判异常类型用 `sys.exc_info()[1]`。
+- **HTML 的 `hidden` 属性会被 CSS 的 `display` 覆盖掉**：
+  `hidden` 靠浏览器默认样式表的 `display: none` 生效，
+  作者样式里任何 `display` 声明都会盖掉它 ——
+  于是 JS 设了 `el.hidden = true` 也藏不住，元素照样显示。
+  **凡是给 `hidden` 元素配了 `display` 的，都要补一条 `[hidden] { display: none; }`**
+  （本项目里 `#browse` / `#photo-preview` / `#locate` 都是这么写的）。
+  2026-12-10 就踩过：`#activity { display: flex; }` 让侧栏的
+  「处理中…」永远转圈停不掉。
+- **前端轮询的守卫要覆盖「还没开始」**：
+  只看 `active`（服务端此刻在处理）会漏掉「服务先起来、浏览器后打开」
+  这时序 —— 服务端报 `active=false`，轮询就永远不开始。
+  用「曾开始（started）|| 还没确认结束（!finished）」这类**正交标志**。
 - **静态资源清单只有一份**：`exporters/html_base.STATIC_ASSETS` 与 `live.install_static_files()` 共用同一常量，
   加新前端资源只改这一处，否则 serve 模式会 404。
 - **ffmpeg 不可用时整体降级**：不抽帧、不转码，照片功能不受影响。查找顺序是 imageio-ffmpeg 自带二进制 → PATH 里的系统 ffmpeg。

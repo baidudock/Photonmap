@@ -361,8 +361,36 @@ const JOB_LABELS = {
   '清空回收站': '正在清空回收站'
 };
 
-/* 加载进度（与 jobs 是两条独立通道：一个是后台任务，一个是启动扫描） */
-const LOADING_STATE = { active: false, done: 0, total: 0 };
+/* 加载进度（与 jobs 是两条独立通道：一个是后台任务，一个是启动扫描）
+ *
+ * **elapsed 与 active 是两回事**：
+ *   elapsed —— 已经加载了多久（>0 说明加载确实开始了）；
+ *   active  —— 服务端此刻还在处理。
+ * 页面打开时扫描往往还没启动（服务先起来、浏览器后打开），
+ * 此时服务端报 active=false。如果只用 active 判断要不要轮询，
+ * 页面就会永远等不到「加载开始」的那一刻 —— 活动条一直空着，
+ * 用户看到的是空列表加一个永远不动的界面。
+ * 所以判断「要不要继续轮询」要用 elapsed || active。
+ */
+const LOADING_STATE = {
+  active: false, done: 0, total: 0, elapsed: null, checked: false,
+  finished: false, started: false,
+};
+
+/* 剩余时间：按已用时间与已完成比例线性外推。
+ * 前几张慢一些（要建线程池），估出来的数偏保守 ——
+ * 宁可估得久一点，也不要给用户一个跳来跳去的数。 */
+function etaText(done, total, elapsed) {
+  if (!elapsed || elapsed <= 0) return '';
+  if (!done || !total || done >= total) return '';
+  /* elapsed 是服务端算好的「已经过了多少秒」——
+   * 服务端那边用 time.monotonic() 基准，跟浏览器时钟不同源，
+   * 前端直接相减会得到乱七八糟的数。 */
+  const remain = Math.max(0, total - done) * (elapsed / done);
+  if (remain < 1) return '即将完成';
+  if (remain < 60) return '预计还需 ' + Math.round(remain) + ' 秒';
+  return '预计还需 ' + Math.round(remain / 60) + ' 分钟';
+}
 
 function updateActivity(jobs) {
   const el = document.getElementById('activity');
@@ -381,11 +409,20 @@ function updateActivity(jobs) {
     el.hidden = false;
     return;
   }
-  if (LOADING_STATE.active) {
+  if (LOADING_STATE.started && !LOADING_STATE.finished) {
     /* 启动加载：告诉用户可以先看，不用干等 */
     const done = LOADING_STATE.done;
     const total = LOADING_STATE.total;
-    const head = total ? ('正在加载照片 ' + done + '/' + total + ' 张') : '正在加载照片…';
+    let head;
+    if (total) {
+      head = '正在加载照片 ' + done + '/' + total + ' 张';
+      const remain = total - done;
+      if (remain > 0) head += '，还剩 ' + remain + ' 张';
+    } else {
+      head = '正在加载照片…';
+    }
+    const eta = etaText(done, total, LOADING_STATE.elapsed);
+    if (eta) head += '，' + eta;
     text.textContent = head + '，可以先看地图，后台会继续加载。';
     el.hidden = false;
     return;
@@ -1408,13 +1445,43 @@ function renderLists() {
   const shownPending = filterPhotos(PENDING, terms);
   const filtering = terms.length > 0;
 
+  /* 照片与视频分开数：视频在库里是独立的一类（kind === 'video'），
+     混在一起数的话用户问「一共几张照片（视频）」时看不到答案。
+     单位也跟着变 —— 照片用「张」，视频用「个」。
+
+     **筛选态下斜杠两边必须是纯数字**：e2e 断言
+     ``/\\d+\\s*\\/\\s*\\d+/``（tools/e2e_photo_search.mjs）——
+     「3 张照片 / 8 张照片」匹配不上，描述要放到斜杠外面。 */
+  const splitCount = function (list) {
+    let photos = 0;
+    let videos = 0;
+    list.forEach(function (item) {
+      if (item && item.kind === 'video') videos += 1;
+      else photos += 1;
+    });
+    return { photos: photos, videos: videos };
+  };
+  const describe = function (list) {
+    const c = splitCount(list);
+    const parts = [];
+    if (c.photos) parts.push(c.photos + ' 张照片');
+    if (c.videos) parts.push(c.videos + ' 个视频');
+    return parts.length ? parts.join('、') : '0 张';
+  };
   if (filtering) {
+    /* 筛选态：斜杠两边必须是纯数字（e2e 断言 /\\d+\\s*\\/\\s*\\d+/），
+       所以这里用「命中/总数」，照片与视频的拆分放在后面。 */
+    const c1 = splitCount(shownPhotos);
+    const c0 = splitCount(PHOTOS);
+    const kinds = [];
+    if (c0.photos) kinds.push(c1.photos + ' / ' + c0.photos + ' 张照片');
+    if (c0.videos) kinds.push(c1.videos + ' / ' + c0.videos + ' 个视频');
     document.getElementById('count').textContent =
-      '筛选出 ' + shownPhotos.length + ' / ' + PHOTOS.length + ' 张已定位，'
+      '筛选出 ' + (kinds.length ? kinds.join('、') : '0 张') + '已定位，'
       + shownPending.length + ' / ' + PENDING.length + ' 张待确认';
   } else {
     document.getElementById('count').textContent =
-      '已定位 ' + PHOTOS.length + ' 张，待确认 ' + PENDING.length + ' 张';
+      '已定位 ' + describe(PHOTOS) + '，待确认 ' + describe(PENDING);
   }
 
   document.getElementById('pending-head').hidden = shownPending.length === 0;
@@ -4078,14 +4145,23 @@ async function poll() {
     /* 同上，下一轮再试 */
   }
   /* 加载进度：启动时目录大，照片在后台一批批出现。
-     只在还在加载时才查 —— 加载完了就别再每秒问一次。 */
-  if (LOADING_STATE.active) {
+     **条件不能只看 active**：页面打开时扫描往往还没开始（服务先起来、
+     浏览器后打开），服务端此时报 active=false —— 只看 active 的话
+     这一轮不查、下一轮也因为 active 还是 false 而不查，
+     **轮询永远不会开始**，活动条就一直停在「处理中…」。
+     所以用「started（已开始）|| !finished（还没确认结束）」。
+     加载完成（finished=true）后自然停下来。 */
+  if (LOADING_STATE.started || !LOADING_STATE.finished) {
     try {
       const res = await fetch('/api/loading', { cache: 'no-store' });
       const data = await res.json();
       LOADING_STATE.active = !!data.active;
       LOADING_STATE.done = data.done || 0;
       LOADING_STATE.total = data.total || 0;
+      LOADING_STATE.elapsed = data.elapsed || null;
+      LOADING_STATE.checked = true;
+      LOADING_STATE.finished = !!data.finished;
+      LOADING_STATE.started = !!data.started;
       updateActivity({});
     } catch (err) {
       /* 服务暂时不可用，下一轮再试 */
@@ -4110,6 +4186,10 @@ fetch('/api/loading', { cache: 'no-store' })
     LOADING_STATE.active = !!data.active;
     LOADING_STATE.done = data.done || 0;
     LOADING_STATE.total = data.total || 0;
+    LOADING_STATE.elapsed = data.elapsed || null;
+    LOADING_STATE.checked = true;
+    LOADING_STATE.finished = !!data.finished;
+    LOADING_STATE.started = !!data.started;
     updateActivity({});
   })
   .catch(function () { /* 服务还没就绪，下一轮轮询会再问 */ });

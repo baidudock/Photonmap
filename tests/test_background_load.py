@@ -117,6 +117,84 @@ def test_loading_endpoint_reports_progress(tmp_path):
         server.server_close()
 
 
+# ------------------------------------------------------------------ 加载状态的三态
+#
+# 2026-12-10 用户报「侧栏一直显示处理中…，也没有总数」。
+# 查出来根因之一是「扫描还没开始」与「已经扫完」在接口上分不开 ——
+# 两者都是 active=false、elapsed=null，前端没法判断还要不要继续轮询。
+#
+# 现在用三个正交标志：
+#   active   —— 服务端此刻还在处理
+#   started  —— 加载**曾经开始过**（区分「还没开始」与「已结束」）
+#   finished —— 加载**已经结束**
+
+
+def test_loading_state_distinguishes_not_started_from_finished(tmp_path):
+    """扫描没开始时 started/finished 都要是 False —— 前端据此继续等。"""
+    photos = tmp_path / "photos"
+    _make_photos(photos, 5)
+
+    server = build_server(
+        photos, TILES, workdir=tmp_path / "work", port=0, background_scan=True
+    )
+    try:
+        state = server.library.loading_state()
+        assert state["active"] is False, "还没扫描，不该说在处理"
+        assert state["started"] is False, "还没扫描，不该说已经开始"
+        assert state["finished"] is False, "还没扫描，不该说已经结束"
+        assert state["elapsed"] is None
+    finally:
+        server.server_close()
+
+
+def test_loading_state_reports_started_and_finished_after_scan(tmp_path):
+    """扫完之后 started 与 finished 都要为 True —— 前端据此收起提示条。"""
+    photos = tmp_path / "photos"
+    _make_photos(photos, 5)
+
+    server = build_server(
+        photos, TILES, workdir=tmp_path / "work", port=0, background_scan=True
+    )
+    try:
+        server.start_deferred_scan()
+        library = server.library
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            state = library.loading_state()
+            if state["finished"]:
+                break
+            time.sleep(0.05)
+        state = library.loading_state()
+        assert state["finished"] is True, "扫完了该报 finished"
+        assert state["started"] is True, "扫过了该报 started"
+        assert state["active"] is False
+        assert state["done"] == state["total"] == 5
+    finally:
+        server.server_close()
+
+
+def test_loading_endpoint_exposes_started_and_finished(tmp_path):
+    """/api/loading 要把三个标志都透出来。"""
+    photos = tmp_path / "photos"
+    _make_photos(photos, 3)
+
+    server = build_server(
+        photos, TILES, workdir=tmp_path / "work", port=0, background_scan=True
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        data = _get_json(base, "/api/loading")
+        assert "started" in data, "接口缺 started"
+        assert "finished" in data, "接口缺 finished"
+        assert data["started"] is False
+        assert data["finished"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 # ------------------------------------------------------------------ 后台任务进度
 
 
