@@ -50,8 +50,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from rewrite_local_paths import rewrite  # noqa: E402
 
-# 只改这一个文件 —— 历史里泄漏的就在它的注释里
-TARGET = "packaging/create_master_setup.py"
+# 要改的文件 —— 历史里泄漏的就在这些文件里。
+# 默认改打包脚本（4e42a9e 的泄漏在那儿）。
+# 可以传多个：``python tools/rewrite_history.py <起点> <文件1> <文件2>``
+DEFAULT_TARGETS = ("packaging/create_master_setup.py",)
 
 
 def git_bytes(*args: str, input_bytes: bytes | None = None, env: dict | None = None) -> bytes:
@@ -85,25 +87,29 @@ def read_commit(sha: str) -> tuple[bytes, str, list[str]]:
     return message, tree, parents
 
 
-def tree_with_fixed_file(tree: str, content: bytes, index_file: Path) -> str:
-    """用临时索引把 tree 里的 TARGET 换成 content，返回新 tree 的哈希。"""
+def tree_with_fixed_files(
+    tree: str, contents: dict[str, bytes], index_file: Path,
+) -> str:
+    """用临时索引把 tree 里的若干文件换成新内容，返回新 tree 的哈希。"""
     env = {**os.environ, "GIT_INDEX_FILE": str(index_file)}
     git_bytes("read-tree", tree, env=env)
     # --no-filters 必须加：core.autocrlf=true 时 hash-object 会做行尾转换，
     # 原本 LF 的文件被写成 CRLF，于是整个文件「每一行都变了」。
-    blob = git_bytes(
-        "hash-object", "-w", "--stdin", "--no-filters",
-        input_bytes=content, env=env,
-    ).strip().decode()
-    git_bytes("update-index", "--cacheinfo", f"100644,{blob},{TARGET}", env=env)
+    for target, content in contents.items():
+        blob = git_bytes(
+            "hash-object", "-w", "--stdin", "--no-filters",
+            input_bytes=content, env=env,
+        ).strip().decode()
+        git_bytes("update-index", "--cacheinfo", f"100644,{blob},{target}", env=env)
     return git_bytes("write-tree", env=env).strip().decode()
 
 
 def main() -> int:
     start = sys.argv[1] if len(sys.argv) > 1 else ""
     if not start:
-        print("用法：rewrite_history.py <起点提交>", file=sys.stderr)
+        print("用法：rewrite_history.py <起点提交> [要改的文件...]", file=sys.stderr)
         return 2
+    targets = tuple(sys.argv[2:]) or DEFAULT_TARGETS
 
     rev_list = git_bytes("rev-list", "--reverse", f"{start}^..HEAD").decode().split()
     if not rev_list:
@@ -124,12 +130,20 @@ def main() -> int:
             new_parents = [remap.get(p, p) for p in parents]
 
             new_tree = tree
-            content = git_bytes("show", f"{sha}:{TARGET}")
-            fixed = rewrite(content.decode("utf-8", errors="surrogateescape"))
-            fixed_bytes = fixed.encode("utf-8", errors="surrogateescape")
-            if fixed_bytes != content:
-                new_tree = tree_with_fixed_file(tree, fixed_bytes, index_file)
-                changed_files += 1
+            updates: dict[str, bytes] = {}
+            for target in targets:
+                # 文件可能在这个提交里还不存在（后面才加进来的）
+                try:
+                    content = git_bytes("show", f"{sha}:{target}")
+                except RuntimeError:
+                    continue
+                fixed = rewrite(content.decode("utf-8", errors="surrogateescape"))
+                fixed_bytes = fixed.encode("utf-8", errors="surrogateescape")
+                if fixed_bytes != content:
+                    updates[target] = fixed_bytes
+                    changed_files += 1
+            if updates:
+                new_tree = tree_with_fixed_files(tree, updates, index_file)
             if new_message != message:
                 changed_messages += 1
 
