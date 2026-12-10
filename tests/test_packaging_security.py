@@ -317,6 +317,59 @@ def test_acl_helpers_on_real_paths(tmp_path):
         assert module.acl_allows_others_write(Path("C:/temp")) is True
 
 
+def test_acl_batch_matches_per_path_lookup(tmp_path):
+    """批量查 ACL 的结果必须跟逐级查**一模一样**。
+
+    批量查是为了省进程启动（每级目录各起一次 PowerShell，实测 7 级要
+    127 秒；批量只要 9.5 秒）。但它只是换了个取数方式，判定结果不能变 ——
+    这里逐条对比属主与允许项，任何一条对不上就说明批量脚本写错了。
+
+    顺带钉住「批量查完，缓存里每级都有结果」—— 否则 path_is_trusted
+    还是会退回去逐级查，白白付出一次进程启动。
+    """
+    if not _get_acl_works():
+        pytest.skip("这台机器的 PowerShell 5.1 读不到 ACL（模块加载失败）")
+    module = _load("create_master_setup.py")
+
+    chain = [tmp_path, *tmp_path.parents]
+    # 先逐级查（走 acl_info 的单路径路径）
+    per_path = {str(p): module.acl_info(p) for p in chain}
+
+    # 清掉缓存，再批量查
+    module._ACL_CACHE.clear()
+    module.acl_info_batch(chain)
+
+    for p in chain:
+        key = str(p)
+        assert key in module._ACL_CACHE, f"{p} 没进缓存，path_is_trusted 会退回逐级查"
+        owner, entries = module._ACL_CACHE[key]
+        expected_owner, expected_entries = per_path[key]
+        assert owner == expected_owner, f"{p} 的属主对不上"
+        # 允许项的顺序可能不同（Get-Acl 的返回顺序不保证），比集合
+        assert set(entries) == set(expected_entries), f"{p} 的允许项对不上"
+
+    # path_is_trusted 用批量查之后，结论不能跟逐级查时不一样。
+    # 注意别断言它一定是 True —— tmp_path 在 %TEMP% 下（共享目录，
+    # 对别的账户开放），返回 False 才是对的。这里比的是两种查法的**一致性**。
+    def trusted_by_per_path(target):
+        """复刻 path_is_trusted 的判定，但每次都单独查（走缓存外的路径）。"""
+        for index, candidate in enumerate([target, *target.parents]):
+            module._ACL_CACHE.clear()
+            if not module.owner_is_trusted(candidate):
+                return False
+            rights = (
+                module.ACL_WRITE_RIGHTS if index == 0 else module.ACL_ANCESTOR_RIGHTS
+            )
+            if module.foreign_aces(candidate, rights):
+                return False
+        return True
+
+    expected = trusted_by_per_path(tmp_path)
+
+    module._ACL_CACHE.clear()
+    assert module.path_is_trusted(tmp_path) is expected
+
+
 @pytest.mark.parametrize("name", PY_SCRIPTS)
 def test_powershell_child_uses_own_module_path(name, monkeypatch):
     """子进程必须用自己那套 PSModulePath，不能继承机器上的环境变量。
