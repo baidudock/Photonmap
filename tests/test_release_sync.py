@@ -121,6 +121,106 @@ def _write_all_version_files(root: Path, version: str) -> None:
     )
 
 
+def test_set_version_changes_all_seven_locations(tmp_path, monkeypatch):
+    """--set-version 要把七处一起改掉。
+
+    这就是它存在的理由：人工改必然有漏的 —— 2026-12-10 发 v0.2.11
+    就差点漏了 filevers 与 prodvers（那两处才是写进 exe 文件属性的）。
+    """
+    monkeypatch.setattr(rs, "ROOT", tmp_path)
+    _write_all_version_files(tmp_path, "9.9.9")
+
+    changes = rs.set_version("9.9.10")
+    assert len(changes) == 7, f"应该改七处，实际改了 {len(changes)} 处"
+
+    # 改完七处必须自检通过（set_version 内部会跑）
+    rs.check_version_consistency("9.9.10")
+
+    # 逐个文件核对实际内容
+    assert 'version = "9.9.10"' in (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
+    assert '__version__ = "9.9.10"' in (
+        tmp_path / "photonmap" / "__init__.py"
+    ).read_text(encoding="utf-8")
+    assert '#define MyAppVersion "9.9.10"' in (
+        tmp_path / "packaging" / "photonmap.iss"
+    ).read_text(encoding="utf-8")
+    info = (tmp_path / "packaging" / "version_info.txt").read_text(encoding="utf-8")
+    assert "filevers=(9, 9, 10, 0)" in info
+    assert "prodvers=(9, 9, 10, 0)" in info
+    assert "StringStruct('FileVersion', '9.9.10')" in info
+    assert "StringStruct('ProductVersion', '9.9.10')" in info
+
+
+def test_set_version_dry_run_does_not_touch_files(tmp_path, monkeypatch):
+    """--dry-run 只说要改什么，一个字节都不动。"""
+    monkeypatch.setattr(rs, "ROOT", tmp_path)
+    _write_all_version_files(tmp_path, "9.9.9")
+    before = {
+        p: p.read_bytes()
+        for p in tmp_path.rglob("*")
+        if p.is_file()
+    }
+
+    changes = rs.set_version("9.9.10", dry_run=True)
+    assert len(changes) == 7
+    for path, content in before.items():
+        assert path.read_bytes() == content, f"{path} 被改了，--dry-run 不该动文件"
+
+
+def test_set_version_can_be_run_back(tmp_path, monkeypatch):
+    """改完还能改回来 —— 往返要一致。"""
+    monkeypatch.setattr(rs, "ROOT", tmp_path)
+    _write_all_version_files(tmp_path, "9.9.9")
+    rs.set_version("9.9.10")
+    rs.set_version("9.9.9")
+    rs.check_version_consistency("9.9.9")
+
+
+def test_set_version_rejects_bad_version(tmp_path, monkeypatch):
+    """版本号格式不对要当场拒绝，别改到一半才发现。"""
+    monkeypatch.setattr(rs, "ROOT", tmp_path)
+    _write_all_version_files(tmp_path, "9.9.9")
+    with pytest.raises(rs.ReleaseSyncError):
+        rs.set_version("不是版本号")
+    # 拒绝了也不能改坏文件
+    rs.check_version_consistency("9.9.9")
+
+
+def test_set_version_reports_when_format_changed(tmp_path, monkeypatch):
+    """文件格式变了（那一处找不到）要报错，不能默默跳过。"""
+    monkeypatch.setattr(rs, "ROOT", tmp_path)
+    _write_all_version_files(tmp_path, "9.9.9")
+    # 把 MyAppVersion 那行改成别的写法
+    path = tmp_path / "packaging" / "photonmap.iss"
+    path.write_text('#define AppVersion "9.9.9"\n', encoding="utf-8")
+    with pytest.raises(rs.ReleaseSyncError) as err:
+        rs.set_version("9.9.10")
+    assert "MyAppVersion" in str(err.value)
+
+
+def test_set_version_only_replaces_the_version_not_the_whole_line(tmp_path, monkeypatch):
+    """只换版本号，别把整行连引号带格式一起换掉。
+
+    早先的实现是「用正则的前缀后缀拼字符串」，结果把正则里的
+    转义符（\\s、\\( …）写进了文件；还有个版本把 span 的绝对偏移
+    当成相对偏移，切出来是 ``version = "9.9.9"9.9.10`` 这种鬼东西。
+    """
+    monkeypatch.setattr(rs, "ROOT", tmp_path)
+    _write_all_version_files(tmp_path, "9.9.9")
+    rs.set_version("9.9.10")
+
+    pyproject = (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
+    assert pyproject.strip().endswith('version = "9.9.10"')
+    assert "\\s" not in pyproject
+    assert "9.9.9" not in pyproject
+
+    info = (tmp_path / "packaging" / "version_info.txt").read_text(encoding="utf-8")
+    assert "filevers=(9, 9, 10, 0)" in info
+    assert "filevers=((9" not in info
+    assert "9, 9, 9," not in info
+
+
+
 # 版本号的六处：五个字符串 + 两个四元组 —— 一个都不能漏。
 # 2026-12-10 差点栽在这：改了 FileVersion 与 ProductVersion，
 # 漏了 filevers 与 prodvers（那才是写进 exe 文件属性的）。

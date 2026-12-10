@@ -85,9 +85,21 @@ VERSION_SOURCES = (
 # version_info.txt 里 FixedFileInfo 的两个四元组。它们不是普通的
 # 「版本号字符串」，而是 (主, 次, 修订, 0) 的数字形式 ——
 # 这两个才是真正写进 exe 文件属性的部分。
+#
+# **正则只有一个捕获组**，包住整个括号里的内容：替换时整体换掉，
+# 不会漏改其中某个数字。（早先用四个捕获组分别匹配数字，
+# 结果替换出来是 ((0, 2, 12, 0), 2, 11, 0) 这种鬼东西。）
 VERSION_TUPLES = (
-    ("packaging/version_info.txt", "filevers", r"filevers=\((\d+),\s*(\d+),\s*(\d+),\s*(\d+)\)"),
-    ("packaging/version_info.txt", "prodvers", r"prodvers=\((\d+),\s*(\d+),\s*(\d+),\s*(\d+)\)"),
+    (
+        "packaging/version_info.txt",
+        "filevers",
+        r"filevers=\((\d+,\s*\d+,\s*\d+,\s*\d+)\)",
+    ),
+    (
+        "packaging/version_info.txt",
+        "prodvers",
+        r"prodvers=\((\d+,\s*\d+,\s*\d+,\s*\d+)\)",
+    ),
 )
 
 
@@ -317,7 +329,8 @@ def check_version_consistency(version: str) -> None:
         if not match:
             problems.append(f"{rel} 的 {label} 没找到（应改成 {version} 对应的四元组）")
             continue
-        got = tuple(int(match.group(i)) for i in range(1, 5))
+        # 捕获组 1 是括号里的四个数字，如 "0, 2, 11, 0"
+        got = tuple(int(x) for x in re.findall(r"\d+", match.group(1)))
         if parts:
             want = (int(parts[1]), int(parts[2]), int(parts[3]), 0)
             if got != want:
@@ -334,6 +347,86 @@ def check_version_consistency(version: str) -> None:
 
 def asset_paths(version: str) -> list[Path]:
     return [DIST / template.format(version=version) for template in ASSET_TEMPLATES]
+
+
+def set_version(new_version: str, dry_run: bool = False) -> list[str]:
+    """把七处版本号一起改成 new_version，返回改动说明。
+
+    **为什么要有这个**：版本号散在四个文件的七处，人工改必然有漏的
+    —— 2026-12-10 发 v0.2.11 就差点漏了 `filevers` 与 `prodvers`
+    （那两处才是写进 exe 文件属性的）。既然「哪里该改」是确定的，
+    就让程序来改。
+
+    每一处都用**正则定位**而不是字符串替换：字符串替换会误伤
+    注释里的版本号、CHANGELOG 里的历史记录等等。
+
+    四元组（filevers / prodvers）按新版本号重新计算：
+    0.2.12 → (0, 2, 12, 0)。
+
+    改完会跑一遍 check_version_consistency 自检 —— 改完仍然对不上
+    就是这个函数自己的 bug，要当场发现。
+    """
+    parts = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", new_version)
+    if not parts:
+        raise ReleaseSyncError(
+            f"版本号 {new_version!r} 不对：要用三段数字的格式（如 0.2.12）"
+        )
+    # 捕获组包住的是括号**里面**的四个数字，所以这里不带括号
+    quad_inner = f"{int(parts[1])}, {int(parts[2])}, {int(parts[3])}, 0"
+
+    # (相对路径, 标签, 定位用的正则)
+    # 替换时不是拼字符串，而是**用正则的捕获组**：
+    # match.group(0) 是整段匹配，group(1) 是版本号本身，
+    # 用 group(0)[:start(1)] + 新值 + group(0)[end(1):] 拼回去 ——
+    # 这样保留原有的引号、括号、空格等一切格式细节，
+    # 也不会把正则里的转义符（\s、\( …）写进文件。
+    # 每个编辑项带一个「值类型」：字符串版换版本号本身，
+    # 四元组版换括号里的四个数字（括号本身保留）。
+    #
+    # 用 whole[:rel_start] + 新值 + whole[rel_end:] 拼回去，
+    # 而不是拼字符串 —— 这样保留原有的引号、括号、空格等格式细节，
+    # 也不会把正则里的转义符（\s、\( …）写进文件。
+    edits: list[tuple[str, str, str, str]] = []
+    for rel, pattern, label in VERSION_SOURCES:
+        edits.append((rel, label, pattern, "string"))
+    for rel, label, pattern in VERSION_TUPLES:
+        edits.append((rel, label, pattern, "tuple"))
+
+    # 按文件分组，一个文件只读一次、写一次
+    by_file: dict[str, list[tuple[str, str, str, str]]] = {}
+    for rel, label, pattern, kind in edits:
+        by_file.setdefault(rel, []).append((label, pattern, kind, ""))
+
+    changes: list[str] = []
+    for rel, items in by_file.items():
+        path = ROOT / rel
+        if not path.is_file():
+            raise ReleaseSyncError(f"缺文件 {rel}")
+        original = path.read_text(encoding="utf-8")
+        updated = original
+        for label, pattern, kind, _ in items:
+            match = re.search(pattern, updated, re.M)
+            if not match:
+                raise ReleaseSyncError(
+                    f"{rel} 的 {label} 没找到 —— 改不了。"
+                    f"是不是这个文件被改过格式了？"
+                )
+            whole = match.group(0)
+            new_value = new_version if kind == "string" else quad_inner
+            # span(1) 是**相对整个文件**的偏移，而 whole 只是片段 ——
+            # 要用相对 whole 的偏移，不能直接拿 span(1) 的绝对值去切 whole。
+            rel_start = match.start(1) - match.start(0)
+            rel_end = match.end(1) - match.start(0)
+            replaced = whole[:rel_start] + new_value + whole[rel_end:]
+            updated = updated.replace(whole, replaced, 1)
+            changes.append(f"{rel} 的 {label}: {whole} → {replaced}")
+        if updated != original and not dry_run:
+            path.write_text(updated, encoding="utf-8")
+
+    if not dry_run:
+        # 自检：改完必须七处全对，否则是这个函数自己的 bug
+        check_version_consistency(new_version)
+    return changes
 
 
 # --------------------------------------------------------------------------
@@ -1002,8 +1095,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", help="版本号；默认读 pyproject.toml 的 [project] version")
     parser.add_argument(
         "--check-version", action="store_true",
-        help="只检查版本号的六处是否一致（不发版、不联网）。"
+        help="只检查版本号的七处是否一致（不发版、不联网）。"
              "改了版本号之后先跑这个，别等发版时才发现漏改了一处。",
+    )
+    parser.add_argument(
+        "--set-version",
+        help="把版本号的七处一起改成这个版本号（如 0.2.12），"
+             "改完自动自检。配合 --dry-run 可以先看会改什么。",
     )
     parser.add_argument("--notes", help="Release 说明文件；默认 tmp/release_notes_v<版本>.md")
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不做任何写操作")
@@ -1154,6 +1252,27 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  ✓ {rel} 的 {label}")
         for rel, label, _pattern in VERSION_TUPLES:
             print(f"  ✓ {rel} 的 {label}")
+        return 0
+
+    # 改版本号：七处一起改，改完自检。
+    # 人工改必然有漏的 —— 这就是它存在的理由。
+    if args.set_version:
+        try:
+            changes = set_version(args.set_version, dry_run=args.dry_run)
+        except ReleaseSyncError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        if not changes:
+            print(f"版本号已经是 {args.set_version}，没有要改的。")
+            return 0
+        prefix = "将要改（--dry-run，没动文件）：" if args.dry_run else "已改："
+        print(f"{prefix}")
+        for line in changes:
+            print(f"  {line}")
+        if not args.dry_run:
+            print()
+            print(f"版本号已统一成 {args.set_version}，七处自检通过。")
+            print("接下来：git add 这四个文件并提交，再打 tag 发版。")
         return 0
 
     # 清理误传附件是独立动作：不影响正常发版流程，也不跑 preflight。
