@@ -19,12 +19,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'BaiduDock'),
             StringStruct('FileDescription', 'PhotonMap 照片地图'),
-            StringStruct('FileVersion', '0.2.10'),
+            StringStruct('FileVersion', '0.2.11'),
             StringStruct('InternalName', 'PhotonMap'),
             StringStruct('LegalCopyright', 'Copyright (C) 2026 BaiduDock'),
             StringStruct('OriginalFilename', 'PhotonMap.exe'),
             StringStruct('ProductName', 'PhotonMap 照片地图'),
-            StringStruct('ProductVersion', '0.2.10'),
+            StringStruct('ProductVersion', '0.2.11'),
           ],
         )
       ]

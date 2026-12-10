@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "photonmap"
-version = "0.2.10"
+version = "0.2.11"
 description = "把带 GPS 信息的照片在 Google Earth / Google Maps / 百度地图等平台上可视化"
 readme = "README.md"
 license = { file = "LICENSE" }
