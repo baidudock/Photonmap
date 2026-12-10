@@ -247,8 +247,24 @@ def main() -> int:
     if secrets:
         return 1
     if paths:
-        # 路径不阻塞 CI，但要让 CI 日志里看得见
-        return 0
+        # **本机路径也要返回非零**。
+        #
+        # 以前这里返回 0（注释写「路径不阻塞 CI」），于是 CI 的 security job
+        # 明明报了问题却是绿的 —— 而 tests/test_scan_secrets.py 的
+        # test_history_scan_finds_no_local_paths 又要求路径必须为空。
+        # **两处规则自相矛盾**：CI 看不出来，本地 pytest 却红。
+        # 2026-12-10 的 CI 里就有过这种情况：三个 Python job 全红，
+        # security job 反而绿着 —— 排查方向被带偏了一次。
+        #
+        # 本机路径不是密钥，但公开仓库里同样不该有：它暴露构建机器的
+        # 用户名与目录结构。所以它跟密钥一样该让 CI 失败。
+        print(
+            "\n路径泄漏与密钥同级 —— 公开仓库里同样不该有。"
+            "确实无法避免时，把路径泛化写成 ``%LOCALAPPDATA%`` / ``…`` "
+            "这样的占位写法。",
+            file=sys.stderr,
+        )
+        return 1
     print("未发现硬编码的密钥")
     return 0
 

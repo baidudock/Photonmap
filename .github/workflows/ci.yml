@@ -38,7 +38,17 @@ jobs:
         python: ["3.10", "3.12", "3.14"]
 
     steps:
+      # **必须拉全历史**：tests/test_scan_secrets.py 里的
+      # test_history_scan_finds_no_local_paths 要扫 Git 历史里的每一版内容
+      # （密钥与本机路径常常是很久以前提交进来的，只扫工作树会漏）。
+      #
+      # 用默认的浅克隆（fetch-depth: 1）的话，历史只有一个提交 ——
+      # 这项检查**测了个寂寞**，还会给人「历史是干净的」的错觉。
+      # 2026-12-10 就这么漏过：4e42a9e 的提交信息里写了
+      # C:\Users\<真实用户名>\...，本地跑 pytest 会红，CI 却全绿。
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: 装 Python ${{ matrix.python }}
         uses: actions/setup-python@v7

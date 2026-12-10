@@ -126,6 +126,41 @@ def test_worktree_has_no_hardcoded_local_paths():
     assert paths == [], "工作树里有本机路径：" + "; ".join(paths[:5])
 
 
+def test_main_returns_nonzero_when_paths_found(monkeypatch, capsys):
+    """发现本机路径时 main() 必须返回非零 —— 否则 CI 会被掩盖。
+
+    以前这里返回 0（注释写「路径不阻塞 CI」），于是：
+      - CI 的 security job 报了问题却是绿的；
+      - tests/test_scan_secrets.py 的断言又要求路径必须为空。
+    **两处规则自相矛盾**：CI 看不出来，本地 pytest 却红。
+    2026-12-10 的 CI 里就有过这种情况 —— 三个 Python job 全红，
+    security job 反而绿着，排查方向被带偏了。
+
+    这里直接钉住退出码，别再让它回到 0。
+    """
+    import scan_secrets
+
+    sample = "C:" + chr(92) + "Users" + chr(92) + "someone" + chr(92) + "AppData"
+    monkeypatch.setattr(
+        scan_secrets, "scan_worktree",
+        lambda: [("path", f"假命中 {sample}")],
+    )
+    monkeypatch.setattr(scan_secrets, "scan_history", lambda: [])
+
+    assert scan_secrets.main() == 1
+    assert "本机路径" in capsys.readouterr().err
+
+
+def test_main_returns_zero_when_clean(monkeypatch):
+    """没发现问题就返回 0。"""
+    import scan_secrets
+
+    monkeypatch.setattr(scan_secrets, "scan_worktree", lambda: [])
+    monkeypatch.setattr(scan_secrets, "scan_history", lambda: [])
+
+    assert scan_secrets.main() == 0
+
+
 def test_git_output_is_decoded_as_utf8(monkeypatch):
     """读 Git 历史必须显式按 UTF-8 解码，不能依赖系统默认编码。
 
