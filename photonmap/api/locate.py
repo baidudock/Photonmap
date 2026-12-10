@@ -362,9 +362,14 @@ class LocateApi:
         """
         session = parse_qs(urlparse(self.path).query).get("session", [""])[0]
         if session != self.server.session:
+            # 请求体读掉：HTTP/1.1 下连接会留给下一个请求用，
+            # 不读干净的话下一个请求会从 body 中间开始解析。
+            # sendBeacon 现在发的是空 body，但别指望它一直如此。
+            self._discard_request_body()
             self.send_error(403, "Forbidden")
             return
         self.server.bye_at = time.monotonic()
+        self._discard_request_body()
         self.send_response(204)
         self.end_headers()
 
