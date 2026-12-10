@@ -361,6 +361,86 @@ def check_dist_against_head(
     return problems
 
 
+def check_wheel_against_head(
+    wheel_path: Path, ref: str = "HEAD", repo_root: Path | None = None,
+) -> list[str]:
+    """校验 wheel 里的模板与 git ref 里的完全一致，返回问题列表。
+
+    为什么 wheel 也要查：wheel 是 pip 安装用的产物，里面也带着
+    `photonmap/templates/`。**构建时混进了未提交的改动**，装出来的就是
+    旧前端 —— 这跟 exe 的情况一样，只是发生在另一条路径上。
+
+    直接从 zip 里读，不解压到磁盘 —— 少一堆临时文件，也不怕路径穿越。
+
+    路径前缀不固定：wheel 里是 `photonmap/templates/...`，
+    绿色版 zip 里是 `PhotonMap/_internal/photonmap/templates/...`。
+    所以按**后缀**匹配 `photonmap/templates/` 之后的相对路径，
+    两种包都能用同一个函数校验。
+    """
+    import zipfile
+
+    if not wheel_path.is_file():
+        return [f"找不到 wheel：{wheel_path}"]
+
+    try:
+        head = _head_template_blobs(ref, repo_root=repo_root)
+    except Exception as exc:
+        return [f"读不到 {ref} 里的模板（{exc}）"]
+    if not head:
+        return [f"{ref} 里没有 photonmap/templates/ 下的文件"]
+
+    problems: list[str] = []
+    # 路径前缀有两种形态：
+    #   wheel      —— photonmap/templates/vendor/leaflet.js
+    #   绿色版 zip —— PhotonMap/_internal/photonmap/templates/vendor/leaflet.js
+    # 所以按**后缀**定位：找到 "photonmap/templates/" 这一段之后的部分
+    # 就是相对路径（用 rfind 取最后一次出现，避免目录名里再含同名段）。
+    marker = "photonmap/templates/"
+    try:
+        with zipfile.ZipFile(wheel_path) as archive:
+            members: dict[str, str] = {}
+            for name in archive.namelist():
+                idx = name.rfind(marker)
+                if idx < 0:
+                    continue
+                rel = name[idx + len(marker):]
+                if not rel or rel.endswith("/"):
+                    continue
+                members[rel] = name
+            for rel in sorted(head.keys()):
+                member = members.get(rel)
+                if member is None:
+                    problems.append(f"{rel}: 包里缺少该文件")
+                    continue
+                data = archive.read(member)
+                if not _same_bytes(head[rel], data, rel):
+                    problems.append(
+                        f"{rel}: 包里的内容与 {ref} 不一致"
+                        f"（{ref} {len(head[rel])} B / 包 {len(data)} B）"
+                    )
+    except (OSError, zipfile.BadZipFile) as exc:
+        return [f"读不了包 {wheel_path.name}：{exc}"]
+    return problems
+
+
+def _resolve_wheels(paths: list[Path]) -> list[Path]:
+    """把 --wheel 的参数展开成实际的 wheel 文件列表。
+
+    允许传目录（里面找 *.whl）—— CI 里 `$(ls dist-check/*.whl)` 这种
+    shell 展开在多个文件时会传成多个参数，容易出错；让脚本自己找更稳。
+    """
+    out: list[Path] = []
+    for path in paths:
+        if path.is_dir():
+            found = sorted(path.glob("*.whl"))
+            if not found:
+                raise FileNotFoundError(f"{path} 里没有 *.whl")
+            out.extend(found)
+        else:
+            out.append(path)
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="真渲染所有 Jinja2 模板，并核对打包副本与源码是否一致"
@@ -384,6 +464,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--head-ref", default="HEAD",
         help="配合 --check-head 使用，要比对的 git ref（默认 HEAD）",
+    )
+    parser.add_argument(
+        "--wheel", type=Path, action="append", default=None,
+        help="校验 wheel 里的模板与 --head-ref 一致，可多次。"
+             "wheel 是 pip 安装用的产物，里面也带着前端模板 —— "
+             "构建时混进未提交的改动，装出来就是旧前端。"
+             "也可以给一个目录（里面找 *.whl）。",
     )
     args = parser.parse_args(argv)
 
@@ -415,6 +502,12 @@ def main(argv: list[str] | None = None) -> int:
                 problems.append(
                     f"[副本 {_short_label(path)} vs {args.head_ref}] {issue}"
                 )
+
+    for wheel in _resolve_wheels(args.wheel or []):
+        for issue in check_wheel_against_head(wheel, args.head_ref):
+            problems.append(
+                f"[wheel {wheel.name} vs {args.head_ref}] {issue}"
+            )
 
     if problems:
         print("模板校验失败：", file=sys.stderr)

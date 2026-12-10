@@ -22,10 +22,15 @@ $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $iss = Join-Path $root "packaging\photonmap.iss"
 $srcDir = Join-Path $root "dist\PhotonMap"
 $distDir = Join-Path $root "dist"
+# 自检要用 check_templates.py 读 git，走同一个解释器
+$python = Join-Path $root ".venv\Scripts\python.exe"
 
 if (-not (Test-Path $iss)) { throw "找不到 $iss" }
 if (-not (Test-Path $srcDir)) {
     throw "找不到 $srcDir —— 先跑 .\build_exe.ps1 生成目录版程序"
+}
+if (-not (Test-Path $python)) {
+    throw "找不到虚拟环境解释器：$python —— 自检需要它来读 git"
 }
 
 # 版本号只认 iss 里的 MyAppVersion
@@ -66,6 +71,19 @@ try {
     }
 
     Compress-Archive -Path $stageRoot -DestinationPath $zipPath -CompressionLevel Optimal
+
+    # 产物自检：zip 里的模板必须与**已提交的状态**一致。
+    #
+    # 这个 zip 是真正发出去的文件（release_sync.py 就是校验它的）。
+    # PyInstaller 复制模板时是从**工作区**拿的 —— 同一个仓库被另一个会话
+    # 同时改时，它可能正拿着一份没提交的中间版本。2026-12-09 就这么把
+    # 一份带 bug 的 shell.js 打进了发布候选。
+    #
+    # 基准是 Git HEAD，不是工作区 —— 工作区恰恰是「出问题」的那个版本。
+    & $python "tools\check_templates.py" --check-head --wheel $zipPath
+    if ($LASTEXITCODE -ne 0) {
+        throw "产物自检失败：zip 里的代码与已提交的代码不一致（详见上面的错误）。不要拿这个包发版。"
+    }
 
     $mb = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
     Write-Host ""

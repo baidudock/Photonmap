@@ -151,6 +151,14 @@ jobs:
           print('wheel 内容完整：' + str(len(names)) + ' 个文件')
           PY
 
+      # wheel 里的模板必须与**已提交的代码**一致，不只是「文件在不在」。
+      # 「在」只能证明打包配置对，证明不了内容对 ——
+      # 2026-12-09 就发生过：构建时混进了未提交的工作区改动，
+      # 产物文件名齐全，内容却是错的。CI 是干净的 checkout，
+      # 这类问题在这里最容易暴露。
+      - name: 校验 wheel 里的模板与已提交的代码一致
+        run: python tools/check_templates.py --no-dist-check --check-head --wheel dist-check
+
   windows-package:
     name: Windows 安装包（PyInstaller + Inno Setup）
     runs-on: windows-latest

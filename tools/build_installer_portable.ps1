@@ -173,6 +173,24 @@ if (-not (Test-Path "dist\PhotonMap\PhotonMap.exe")) {
     throw "未找到 dist\PhotonMap\PhotonMap.exe —— 请先运行 .\build_exe.ps1"
 }
 
+# ---- 2.5 编译前的输入自检 ----
+#
+# 安装包的内容来自 dist\PhotonMap\，而那里装的是**工作区**的模板。
+# build_exe.ps1 已经自检过一次，但那是「打包那一刻」的状态 ——
+# 中间如果有人在同一仓库里改了文件（并行会话），编译进去的就是
+# 另一份代码。发布物与 tag 对不上是最难查的问题，所以在编译前再确认一次。
+#
+# 基准是 Git HEAD：工作区恰恰是可能出问题的地方。
+$python = Join-Path $root ".venv\Scripts\python.exe"
+if (-not (Test-Path $python)) {
+    throw "找不到虚拟环境解释器：$python —— 自检需要它来读 git"
+}
+Write-Host "[inno] 校验编译输入与已提交的代码一致…" -ForegroundColor Cyan
+& $python "tools\check_templates.py" --check-head
+if ($LASTEXITCODE -ne 0) {
+    throw "输入自检失败：dist\PhotonMap 里的代码与已提交的代码不一致（详见上面的错误）。不要编译这个包。"
+}
+
 # ---- 3. 编译 ----
 Write-Host "[inno] 开始编译安装包…" -ForegroundColor Cyan
 & $isccPath "packaging\photonmap.iss"

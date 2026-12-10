@@ -314,3 +314,67 @@ def test_early_return_branches_keep_connection_usable(photo_dir, tmp_path):
                 assert isinstance(json.loads(payload), dict), f"{label} 之后响应内容不对"
             finally:
                 conn.close()
+
+
+# --------------------------------------------------------------------------
+# 客户端断开连接不算错误
+# --------------------------------------------------------------------------
+# HTTP/1.1 之后连接会留着复用（keep-alive），浏览器关掉页面或空闲超时后
+# 会直接断开连接，服务端读下一条请求时收到 ConnectionResetError ——
+# 这是**正常行为**，不是错误。标准库默认会打一整屏 traceback，
+# 把真正的错误埋掉，所以 LiveServer 覆写了 handle_error。
+
+@pytest.mark.parametrize(
+    "exc_name",
+    ["ConnectionResetError", "BrokenPipeError", "ConnectionAbortedError"],
+)
+def test_client_disconnect_is_not_logged_as_error(exc_name, monkeypatch, capsys):
+    """连接被客户端关掉时不要刷栈。"""
+    import sys as _sys
+
+    import socketserver
+
+    from photonmap import live as live_mod
+
+    called: list[str] = []
+    # handle_error 是 socketserver.BaseServer 的方法 —— 标准库在
+    # BaseRequestHandler.__init__ 里捕获异常后调 self.server.handle_error。
+    # LiveServer 继承 ThreadingHTTPServer，所以覆写点在服务端那一侧。
+    monkeypatch.setattr(
+        socketserver.BaseServer, "handle_error",
+        lambda self, request, addr: called.append("super"),
+    )
+
+    handler = live_mod.LiveServer.__new__(live_mod.LiveServer)
+    exc = getattr(_sys.modules["builtins"], exc_name)
+    try:
+        raise exc("客户端断了")
+    except exc:
+        handler.handle_error(None, ("127.0.0.1", 12345))
+
+    assert called == [], f"{exc_name} 不该当成错误上报"
+    # 不能有 traceback 打到 stderr
+    assert capsys.readouterr().err == ""
+
+
+def test_real_errors_still_get_reported(monkeypatch):
+    """真正的异常仍然要上报 —— 不能为了安静把错误一起吞掉。"""
+    import sys as _sys
+
+    import socketserver
+
+    from photonmap import live as live_mod
+
+    called: list[str] = []
+    monkeypatch.setattr(
+        socketserver.BaseServer, "handle_error",
+        lambda self, request, addr: called.append("super"),
+    )
+
+    handler = live_mod.LiveServer.__new__(live_mod.LiveServer)
+    try:
+        raise ValueError("真的出错了")
+    except ValueError:
+        handler.handle_error(None, ("127.0.0.1", 12345))
+
+    assert called == ["super"], "真正的异常必须继续走标准库的错误处理"

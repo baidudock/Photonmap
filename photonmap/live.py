@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import webbrowser
@@ -912,6 +913,29 @@ class LiveServer(ThreadingHTTPServer):
     # 默认 backlog 只有 5：页面上千张图同时请求时，新连接会被直接拒掉
     # （浏览器报 ERR_CONNECTION_REFUSED）
     request_queue_size = 128
+
+    def handle_error(self, request, client_address) -> None:
+        """把「客户端把连接关了」当正常情况，别刷一屏栈。
+
+        HTTP/1.1 之后连接会留着复用（keep-alive），于是浏览器在关掉页面
+        或空闲超时后直接断开连接，服务端读下一条请求时就会收到
+        ConnectionResetError / BrokenPipeError —— **这是完全正常的**，
+        不是错误。
+
+        标准库的默认实现会打一整屏 traceback。e2e 的输出里能刷出几十行
+        这种东西，真正的错误反而被埋掉了。这里只对「连接被关」这类
+        静默处理，其他异常照旧报错 —— 不能为了安静把真错误一起吞掉。
+
+        注意覆写点在**服务端**而不是请求处理器：`handle_error` 是
+        `socketserver.BaseServer` 的方法，标准库在
+        `BaseRequestHandler.__init__` 里捕获异常后调用
+        `self.server.handle_error(...)`。
+        """
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):
+            log.debug("客户端断开连接：%s", client_address)
+            return
+        super().handle_error(request, client_address)
 
     def __init__(self, address, handler, library, assets_dir, shell, full_cache):
         super().__init__(address, handler)

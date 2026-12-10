@@ -210,11 +210,24 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   - 产物里的文件若**不在 git 历史里**（`git hash-object` 后查不到该 blob），
     就是混进去的工作区版本，必须重打；
   - **要改别人的文件时先问**，别默默改；也别在对方未提交的改动上打包。
+- **并行会话各自用 `git worktree` 开隔离检出**（`tools/wt.ps1`）：
+  主工作区是共享的，一个会话改了文件还没提交，另一个会话就会看到那份
+  半成品 —— 上面的事故就是这么发生的。隔离检出之间不共享工作树，
+  「误把别人的中间状态打进包」这一类问题就没有了。
+  - `.\tools\wt.ps1 new <名字>` —— 开一个基于当前 HEAD 的独立检出
+    （分支 `wt/<名字>`，落在 `tmp/worktrees/`）；
+  - `.\tools\wt.ps1 list` —— 列出所有检出与各自状态；
+  - `.\tools\wt.ps1 clean <名字>` —— 删一个检出（**有未提交改动会拒绝**）；
+  - `.\tools\wt.ps1 clean-all` —— 只删「已合入 main 且工作树干净」的，
+    有价值的东西不会被误删。
+  - **主工作区只用来合并与发版**；合并时同样别用 `git stash`。
+  - 注意：`tmp/worktrees/` 在 `tmp/` 里（已被 gitignore）。**不要放到
+    `.workbuddy/` 下** —— 那是项目记忆目录，不许删。
 - **`git stash` 在并行会话下是禁区**：stash 的是「当时的工作树」，对方在这期间
   的新改动会导致 pop 冲突与**半应用**（pop 部分成功，工作树变成混合状态）。
   要验证某个 commit 的状态，用 `git worktree add` 开独立检出。
-  （仓库里现存的 `%TEMP%\pm_wt2` / `pm_wt3` 就是这么来的 ——
-  它们对应的提交早已合入 main，是没清理的残留，删掉即可。）
+  （旧版本在 `%TEMP%\pm_wt2` / `pm_wt3` 留过检出残留，已清理；
+  现在统一用 `tools/wt.ps1`，检出落在 `tmp/worktrees/`。）
 - **`photonmap.server` 只导出公开名**：下划线前缀表示「模块内部」，兼容层再导出等于取消约定。
   要私有名就从 `photonmap.library` / `photonmap.live` 直接导入
   （后者可能是 null，标记已被回收）。
