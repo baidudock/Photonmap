@@ -469,8 +469,10 @@ class LiveHandler(
                 # 未知路由：先把请求体丢掉再回 404（见 _discard_request_body）
                 self._discard_request_body()
                 self.send_error(404, "Not Found")
-        except BrokenPipeError:
-            pass
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # 客户端在响应发完之前就把连接关了 —— HTTP/1.1 下这是常态
+            # （浏览器关页面、空闲超时、用户切走）。不是错误，别刷栈。
+            self.close_connection = True
         except Exception as exc:  # pragma: no cover - 兜底
             log.exception("处理 %s 失败", path)
             # HTTP 状态行只能放 latin-1 字符，提示语一律用英文
@@ -566,8 +568,9 @@ class LiveHandler(
                 # 未知路由：先把请求体丢掉再回 404（见 _discard_request_body）
                 self._discard_request_body()
                 self.send_error(404, "Not Found")
-        except BrokenPipeError:
-            pass
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # 客户端在响应发完之前就把连接关了 —— HTTP/1.1 下这是常态，不是错误
+            self.close_connection = True
         except Exception as exc:  # pragma: no cover - 兜底
             log.exception("处理 %s 失败", path)
             self.send_error(500, "Internal Server Error")

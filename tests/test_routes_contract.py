@@ -320,9 +320,13 @@ def test_early_return_branches_keep_connection_usable(photo_dir, tmp_path):
 # 客户端断开连接不算错误
 # --------------------------------------------------------------------------
 # HTTP/1.1 之后连接会留着复用（keep-alive），浏览器关掉页面或空闲超时后
-# 会直接断开连接，服务端读下一条请求时收到 ConnectionResetError ——
-# 这是**正常行为**，不是错误。标准库默认会打一整屏 traceback，
-# 把真正的错误埋掉，所以 LiveServer 覆写了 handle_error。
+# 会直接断开连接，服务端写响应时收到 BrokenPipeError / ConnectionResetError /
+# ConnectionAbortedError —— 这是**正常行为**，不是错误。
+#
+# 两处要处理，少一处就会刷栈：
+#   1. LiveHandler.do_GET / do_POST 里的 except —— 之前只捕 BrokenPipeError，
+#      另外两种漏了，一断就 log.exception 打一整屏栈；
+#   2. LiveServer.handle_error —— 标准库的默认实现会打 traceback。
 
 @pytest.mark.parametrize(
     "exc_name",
@@ -378,3 +382,29 @@ def test_real_errors_still_get_reported(monkeypatch):
         handler.handle_error(None, ("127.0.0.1", 12345))
 
     assert called == ["super"], "真正的异常必须继续走标准库的错误处理"
+
+
+def test_request_handler_swallows_connection_errors():
+    """do_GET / do_POST 的 except 必须接住三种连接类异常。
+
+    之前只捕 `BrokenPipeError`，`ConnectionResetError` 与
+    `ConnectionAbortedError` 会漏到兜底的 `except Exception`，
+    于是 `log.exception` 打一整屏栈 —— e2e 输出里一次能刷 6 处，
+    真正的错误反而被埋掉。
+
+    这里直接看源码里的 except 子句：比跑一次真实请求更稳，
+    也不受时序影响。
+    """
+    import inspect
+
+    from photonmap.live import LiveHandler
+
+    for name in ("do_GET", "do_POST"):
+        src = inspect.getsource(getattr(LiveHandler, name))
+        assert "except BrokenPipeError:" not in src, (
+            f"{name} 还在只捕 BrokenPipeError"
+        )
+        for exc_name in (
+            "BrokenPipeError", "ConnectionResetError", "ConnectionAbortedError",
+        ):
+            assert exc_name in src, f"{name} 没接住 {exc_name}"

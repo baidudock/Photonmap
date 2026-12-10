@@ -237,6 +237,27 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   主逻辑包进 `_pmOnAMapReady` / `_pmOnBaiduReady`，配 `preconnect`、`#pm-loading` 占位、
   失败/超时兜底，以及 `_pmMsgBuffer` 消息缓冲（壳页面在 iframe `load` 后就发消息，
   SDK 没就绪时订阅还没建好）。
+- **服务说 HTTP/1.1，响应必须带正确的 `Content-Length`**：
+  `LiveHandler.protocol_version = "HTTP/1.1"`（2026-12-09 改）。连接可复用
+  （keep-alive）省一次握手，也消掉了「响应发完就断」那类时序问题。
+  **前提是每个响应都带对的 Content-Length** —— 客户端按它读数据，
+  长度不对要么读多了（串到下一条响应），要么一直等下去（挂起）。
+  已核对过所有响应路径：`_send_bytes`（gzip 后用压缩后长度）、
+  `_stream_file`（与 Range 一致）、`send_error()`（标准库自带）、
+  204（按规范不带 body 也不带 Content-Length）。
+  **新增响应路径时记得带上 Content-Length。**
+- **「客户端断开连接」不是错误，别刷栈**：HTTP/1.1 下浏览器关页面、
+  空闲超时、用户切走都会直接断开连接，服务端写响应时收到
+  `BrokenPipeError` / `ConnectionResetError` / `ConnectionAbortedError`。
+  两处都要接住，漏一处就 `log.exception` 打一整屏栈：
+  - `LiveHandler.do_GET` / `do_POST` 的 `except` —— 三种异常都要列上
+    （原来只捕 `BrokenPipeError`，另外两种漏了）；
+  - `LiveServer.handle_error` —— 覆写点在这里。
+    **注意 `handle_error` 是 `socketserver.BaseServer` 的方法**
+    （标准库在 `process_request_thread` 里 `except Exception:
+    self.handle_error(...)`，`self` 是**服务端**），
+    不是 `BaseHTTPRequestHandler` 的方法 —— 覆写点搞错过两次。
+  判异常类型用 `sys.exc_info()[1]`。
 - **静态资源清单只有一份**：`exporters/html_base.STATIC_ASSETS` 与 `live.install_static_files()` 共用同一常量，
   加新前端资源只改这一处，否则 serve 模式会 404。
 - **ffmpeg 不可用时整体降级**：不抽帧、不转码，照片功能不受影响。查找顺序是 imageio-ffmpeg 自带二进制 → PATH 里的系统 ffmpeg。
