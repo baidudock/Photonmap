@@ -275,7 +275,15 @@ try {
 
         # ------------------------------------------------------------ 7. API
         Step "API 与派生资源"
-        $api = Invoke-RestMethod -Uri "$base/api/photos" -TimeoutSec 15
+        # CLI 的 serve 现在是「服务先起、照片后台加载」（见 2814037）。
+        # 首页 200 只说明服务起来了，不代表照片已经扫完 —— 必须轮询等
+        # /api/photos 真的返回内容，不能拿「服务就绪」当「数据就绪」。
+        $api = $null
+        for ($i = 0; $i -lt 60; $i++) {
+            $api = Invoke-RestMethod -Uri "$base/api/photos" -TimeoutSec 15
+            if ($api.photos -and $api.photos.Count -gt 0) { break }
+            Start-Sleep -Milliseconds 500
+        }
         if (-not $api.photos -or $api.photos.Count -eq 0) { Fail "/api/photos 没有返回照片" }
         if ($api.system -ne "wgs84") { Fail "坐标系不是 wgs84，是 $($api.system)" }
         $p0 = $api.photos[0]
