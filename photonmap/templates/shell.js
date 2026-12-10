@@ -26,6 +26,39 @@
 /* 服务端启动时配置的密钥（页面只在本机访问，暴露在这里是可以的） */
 
 let PHOTOS = [];
+
+/* 照片与视频分开数：视频在库里是独立的一类（kind === 'video'），
+   混在一起数的话用户问「一共几张照片（视频）」时看不到答案。
+   单位也跟着变 —— 照片用「张」，视频用「个」。
+
+   **顶层定义**：侧栏顶部、文件夹分组、分组统计都要用同一套措辞，
+   不然用户在不同地方看到不同的数，对不上。 */
+function splitCount(list) {
+  let photos = 0;
+  let videos = 0;
+  (list || []).forEach(function (item) {
+    if (item && item.kind === 'video') videos += 1;
+    else photos += 1;
+  });
+  return { photos: photos, videos: videos };
+}
+
+/* 把一组媒体说成「8 张照片、2 个视频」。 */
+function describeMedia(list) {
+  const c = splitCount(list);
+  const parts = [];
+  if (c.photos) parts.push(c.photos + ' 张照片');
+  if (c.videos) parts.push(c.videos + ' 个视频');
+  return parts.length ? parts.join('、') : '0 张';
+}
+
+/* 按后端给的 photo_count / video_count 说（分组统计用，它没有原始数组）。 */
+function describeCounts(photoCount, videoCount) {
+  const parts = [];
+  if (photoCount) parts.push(photoCount + ' 张照片');
+  if (videoCount) parts.push(videoCount + ' 个视频');
+  return parts.length ? parts.join('、') : '0 张';
+}
 let PENDING = [];
 let GROUPS = [];
 /* 定位后是否直接改写照片 EXIF（设置里的开关，存 localStorage） */
@@ -415,11 +448,13 @@ function updateActivity(jobs) {
     const total = LOADING_STATE.total;
     let head;
     if (total) {
-      head = '正在加载照片 ' + done + '/' + total + ' 张';
+      /* 加载的是**照片和视频**，别只写「照片」—— 视频数对不上，
+         用户会以为少了几个。 */
+      head = '正在加载 ' + done + '/' + total + ' 项（照片、视频）';
       const remain = total - done;
-      if (remain > 0) head += '，还剩 ' + remain + ' 张';
+      if (remain > 0) head += '，还剩 ' + remain + ' 项';
     } else {
-      head = '正在加载照片…';
+      head = '正在加载照片、视频…';
     }
     const eta = etaText(done, total, LOADING_STATE.elapsed);
     if (eta) head += '，' + eta;
@@ -1445,29 +1480,9 @@ function renderLists() {
   const shownPending = filterPhotos(PENDING, terms);
   const filtering = terms.length > 0;
 
-  /* 照片与视频分开数：视频在库里是独立的一类（kind === 'video'），
-     混在一起数的话用户问「一共几张照片（视频）」时看不到答案。
-     单位也跟着变 —— 照片用「张」，视频用「个」。
-
-     **筛选态下斜杠两边必须是纯数字**：e2e 断言
+  /* **筛选态下斜杠两边必须是纯数字**：e2e 断言
      ``/\\d+\\s*\\/\\s*\\d+/``（tools/e2e_photo_search.mjs）——
      「3 张照片 / 8 张照片」匹配不上，描述要放到斜杠外面。 */
-  const splitCount = function (list) {
-    let photos = 0;
-    let videos = 0;
-    list.forEach(function (item) {
-      if (item && item.kind === 'video') videos += 1;
-      else photos += 1;
-    });
-    return { photos: photos, videos: videos };
-  };
-  const describe = function (list) {
-    const c = splitCount(list);
-    const parts = [];
-    if (c.photos) parts.push(c.photos + ' 张照片');
-    if (c.videos) parts.push(c.videos + ' 个视频');
-    return parts.length ? parts.join('、') : '0 张';
-  };
   if (filtering) {
     /* 筛选态：斜杠两边必须是纯数字（e2e 断言 /\\d+\\s*\\/\\s*\\d+/），
        所以这里用「命中/总数」，照片与视频的拆分放在后面。 */
@@ -1481,7 +1496,7 @@ function renderLists() {
       + shownPending.length + ' / ' + PENDING.length + ' 张待确认';
   } else {
     document.getElementById('count').textContent =
-      '已定位 ' + describe(PHOTOS) + '，待确认 ' + describe(PENDING);
+      '已定位 ' + describeMedia(PHOTOS) + '，待确认 ' + describeMedia(PENDING);
   }
 
   document.getElementById('pending-head').hidden = shownPending.length === 0;
@@ -1519,8 +1534,15 @@ function renderLists() {
     img.loading = 'lazy';
     img.decoding = 'async';
     img.alt = '';
-    /* 没有缩略图时不设 src，但保留元素占位，布局才不会跳 */
-    if (photo.thumb) img.src = photo.thumb;
+    /* 没有缩略图时不设 src，但保留元素占位，布局才不会跳。
+     * **视频抽不出帧时要显出这是个视频** —— 空白方块看不出是什么，
+     * 用户会以为是加载坏了。给个占位类，用 CSS 画播放三角。 */
+    if (photo.thumb) {
+      img.src = photo.thumb;
+    } else if (photo.kind === 'video') {
+      img.className = 'video-placeholder';
+      img.title = '视频（暂时取不到封面）';
+    }
     row.appendChild(img);
     const body = document.createElement('div');
     const nm = document.createElement('div');
@@ -1573,7 +1595,8 @@ function renderLists() {
       const details = document.createElement('details');
       details.className = 'photo-folder';
       const summary = document.createElement('summary');
-      summary.textContent = folder + '（' + items.length + ' 张）';
+      /* 文件夹里照片和视频都有，分开数 */
+      summary.textContent = folder + '（' + describeMedia(items) + '）';
       summary.title = folder;
       details.appendChild(summary);
       const inner = document.createElement('div');
@@ -1877,6 +1900,8 @@ function buildGroupRows(actionable) {
       members: (group.members || []).slice(),
       keys: group.pending_members || [],
       count: group.count,
+      photo_count: group.photo_count || 0,
+      video_count: group.video_count || 0,
       pending: group.pending_count,
       thumb: group.thumb,
       guess: group.guess,
@@ -1951,6 +1976,8 @@ function buildPlaceRows(actionable) {
         members: (group.members || []).slice(),
         keys: (group.pending_members || []).slice(),
         count: group.count,
+      photo_count: group.photo_count || 0,
+      video_count: group.video_count || 0,
         pending: group.pending_count,
         thumb: group.thumb,
         guess: group.guess,
@@ -1979,6 +2006,8 @@ function buildPlaceRows(actionable) {
         lon: group.guess.lon,
         keys: (group.pending_members || []).slice(),
         count: group.count,
+      photo_count: group.photo_count || 0,
+      video_count: group.video_count || 0,
         pending: group.pending_count,
         thumb: group.thumb,
         guess: group.guess,
@@ -1998,6 +2027,8 @@ function buildPlaceRows(actionable) {
       members: (group.members || []).slice(),
       keys: group.pending_members || [],
       count: group.count,
+      photo_count: group.photo_count || 0,
+      video_count: group.video_count || 0,
       pending: group.pending_count,
       thumb: group.thumb,
       guess: null,
@@ -2075,7 +2106,8 @@ function renderGroups() {
           : '') +
         '<div><div class="nm">' + PhotoMap.esc(info.title) + '</div>' +
         (info.range ? '<div class="hint">' + PhotoMap.esc(info.range) + '</div>' : '') +
-        '<div class="hint">共 ' + info.count + ' 张，待确认 ' + info.pending + ' 张</div>' +
+        '<div class="hint">共 ' + describeCounts(info.photo_count, info.video_count)
+          + '，待确认 ' + info.pending + ' 张</div>' +
         '<div class="guess">' + PhotoMap.esc(guessText) + '</div></div>' +
       '</div>' +
       '<div class="acts"></div>';
@@ -2149,7 +2181,13 @@ function toggleGroupPhotos(row, info) {
     const img = document.createElement('img');
     img.loading = 'lazy';
     img.decoding = 'async';
-    img.src = photo.thumb || photo.marker || '';
+    const src = photo.thumb || photo.marker || '';
+    if (src) {
+      img.src = src;
+    } else if (photo.kind === 'video') {
+      img.className = 'video-placeholder';
+      img.title = '视频（暂时取不到封面）';
+    }
     img.alt = photo.name || '';
     img.title = photo.name || '';
     if (photo.status === 'pending') img.className = 'pending-shot';
@@ -3232,7 +3270,12 @@ function openTrashConfirm(keys) {
     img.loading = 'lazy';
     img.decoding = 'async';
     img.alt = '';
-    if (photo && photo.thumb) img.src = photo.thumb;
+    if (photo && photo.thumb) {
+      img.src = photo.thumb;
+    } else if (photo && photo.kind === 'video') {
+      img.className = 'video-placeholder';
+      img.title = '视频（暂时取不到封面）';
+    }
     const nm = document.createElement('span');
     nm.className = 'nm';
     nm.textContent = photo ? photo.name : key;

@@ -67,6 +67,16 @@ class PhotoGroup:
     def pending_count(self) -> int:
         return len(self.pending)
 
+    @property
+    def photo_count(self) -> int:
+        """簇里有多少张**照片**（不含视频）。"""
+        return sum(1 for photo in self.photos if photo.kind != "video")
+
+    @property
+    def video_count(self) -> int:
+        """簇里有多少个**视频**。"""
+        return sum(1 for photo in self.photos if photo.kind == "video")
+
 
 def _stamp(record: PhotoRecord | datetime) -> float:
     """取时间戳；比较时用它，避免 naive 与带时区的时间互相比较报错。"""

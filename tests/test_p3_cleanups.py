@@ -278,6 +278,11 @@ def test_dynamic_innerHTML_is_escaped(rel):
             "join",
             "length",
             "innerHTML",
+            # 计数措辞的辅助函数：只输出数字 + 固定中文（「8 张照片、2 个视频」），
+            # 不含任何用户数据。名字里的 describe 含 "desc"，会被关键词表误判。
+            "describeCounts",
+            "describeMedia",
+            "splitCount",
         }
         hits = sorted(
             i for i in ids

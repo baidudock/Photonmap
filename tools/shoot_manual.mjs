@@ -241,7 +241,9 @@ await evaluate(`(() => {
   const el = document.getElementById('activity');
   const text = document.getElementById('activity-text');
   if (!el || !text) return false;
-  text.textContent = '正在加载照片 120/800 张，可以先看地图，后台会继续加载。';
+  /* 文案要跟界面上真实显示的一致（2026-12-10 改了加载提示）：
+     现在会多一句「还剩 N 张」与「预计还需 X 秒」。 */
+  text.textContent = '正在加载照片 120/800 张，还剩 680 张，预计还需 18 秒，可以先看地图，后台会继续加载。';
   el.hidden = false;
   return true;
 })()`);

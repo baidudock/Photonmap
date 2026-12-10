@@ -104,8 +104,17 @@ function loadLists(photos, storageSeed) {
   const end = html.indexOf('/* ---------------------------------------------------------------- 待确认照片批量操作 */');
   assert.ok(start > 0 && end > start, 'shell.js 里找不到侧栏渲染那一段');
 
+  /* 计数措辞的几个辅助函数定义在文件**顶部**（splitCount / describeMedia /
+     describeCounts），但侧栏渲染段落要用它们。抽取时把这段也带上，
+     否则 renderLists 一跑就 `describeMedia is not defined`。
+     注意：这是从真实源码里抠，不是复制逻辑。 */
+  const helperStart = html.indexOf('/* 照片与视频分开数');
+  const helperEnd = html.indexOf('let PENDING');
+  assert.ok(helperStart > 0 && helperEnd > helperStart, 'shell.js 里找不到顶部的计数辅助函数');
+  const helpers = html.slice(helperStart, helperEnd);
+
   /* 只取到 renderLists 为止：后面的批量操作用到别的外部函数 */
-  const source = html.slice(start, end);
+  const source = helpers + html.slice(start, end);
 
   const document = new StubDocument();
   const storage = new Map(Object.entries(storageSeed || {}));
@@ -205,7 +214,7 @@ test('照片列表：展开一级块才列出各个文件夹', () => {
   const body = groupBox.children[1];
   assert.equal(body.childElementCount, 3, '展开后应列出三个文件夹');
   const labels = body.children.map((d) => d.children[0].textContent);
-  assert.deepEqual(labels, ['旅行（12 张）', '工作（5 张）', '家（3 张）']);
+  assert.deepEqual(labels, ['旅行（12 张照片）', '工作（5 张照片）', '家（3 张照片）']);
 });
 
 test('照片列表：二级文件夹点开才建照片行', () => {
@@ -273,5 +282,5 @@ test('照片列表：没有文件夹名时归到「（根目录）」', () => {
   const groupBox = listOf(document).children[0];
   groupBox.setOpen(true);
   const labels = groupBox.children[1].children.map((d) => d.children[0].textContent);
-  assert.deepEqual(labels, ['（根目录）（4 张）']);
+  assert.deepEqual(labels, ['（根目录）（4 张照片）']);
 });

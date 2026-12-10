@@ -104,7 +104,11 @@ function loadSearch(photos, pending) {
   const end = html.indexOf('/* ---------------------------------------------------------------- 待确认照片批量操作 */');
   assert.ok(start > 0 && end > start, 'shell.js 里找不到侧栏渲染那一段');
 
-  const source = html.slice(start, end);
+  /* 计数措辞的辅助函数在文件顶部定义，侧栏渲染段要用，抽取时一并带上。 */
+  const helperStart = html.indexOf('/* 照片与视频分开数');
+  const helperEnd = html.indexOf('let PENDING');
+  assert.ok(helperStart > 0 && helperEnd > helperStart, 'shell.js 里找不到顶部的计数辅助函数');
+  const source = html.slice(helperStart, helperEnd) + html.slice(start, end);
 
   const document = new StubDocument();
   const storage = new Map();
@@ -350,7 +354,10 @@ test('筛选后点开照片定位到的是对的那张', () => {
   const html = fs.readFileSync(SHELL, 'utf8');
   const start = html.indexOf('/* ---------------------------------------------------------------- 侧栏 */');
   const end = html.indexOf('/* ---------------------------------------------------------------- 待确认照片批量操作 */');
-  const source = html.slice(start, end);
+  /* 顶部计数辅助函数一并抽进来，理由同上。 */
+  const helperStart = html.indexOf('/* 照片与视频分开数');
+  const helperEnd = html.indexOf('let PENDING');
+  const source = html.slice(helperStart, helperEnd) + html.slice(start, end);
 
   const document = new StubDocument();
   const storage = new Map();

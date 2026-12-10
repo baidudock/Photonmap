@@ -274,6 +274,7 @@
   .group .row { cursor: pointer; }
   .group-photos { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 16px 10px; }
   .group-photos img { width: 72px; height: 72px; object-fit: cover; border-radius: 4px;
+  .group-photos img.video-placeholder { width: 72px; height: 72px; border-radius: 4px; }
                       border: 1px solid #2f3740; cursor: pointer; }
   .group-photos img.pending-shot { border-color: #f0a63c; }
 
@@ -346,6 +347,29 @@
   .group .row { display: flex; gap: 8px; align-items: flex-start; }
   .group img.thumb { width: 44px; height: 44px; object-fit: cover; border-radius: 3px;
                       border: 1px solid #2f3740; flex: none; }
+  /* 占位元素的类名不是 thumb，拿不到上面的尺寸 —— 单独给一份 */
+  .group img.video-placeholder { width: 44px; height: 44px; border-radius: 3px; flex: none; }
+  /* 视频取不到封面时的占位：CSS 画一个播放三角。
+     空白方块看不出是什么，用户会以为是加载坏了。
+     地图侧用 SVG 占位图（photo_map.js 的 VIDEO_PLACEHOLDER），
+     侧栏用这个纯 CSS 的 —— 不额外占资源，两边都能看得出是视频。 */
+  /* 视频取不到封面时的占位：CSS 画一个播放三角。
+     空白方块看不出是什么，用户会以为是加载坏了。
+     地图侧用 SVG 占位图（photo_map.js 的 VIDEO_PLACEHOLDER），
+     侧栏用这个纯 CSS 的 —— 不额外占资源，两边都能看得出是视频。
+     尺寸各不相同（列表 44 / 网格 72 / 回收站 40），所以用百分比定位，
+     不写死三角形的大小。 */
+  img.video-placeholder {
+    border: 1px solid #4a5560; background: #1d242b;
+    position: relative; object-fit: none;
+  }
+  img.video-placeholder::after {
+    content: ''; position: absolute; left: 50%; top: 50%;
+    width: 0; height: 0;
+    margin: -0.28em 0 0 -0.2em;
+    border-left: 0.44em solid #c3c9d0;
+    border-top: 0.28em solid transparent; border-bottom: 0.28em solid transparent;
+  }
   .group .nm { font-size: 12px; color: #e8eaed; }
   .group .hint { font-size: 11px; color: #9aa0a6; margin-top: 2px; line-height: 1.5; }
   .group .guess { font-size: 11px; color: #8ab4f8; margin-top: 2px; line-height: 1.5; }
@@ -387,6 +411,7 @@
   .pm-file-list { display: flex; flex-direction: column; gap: 4px; }
   .pm-file-row { display: flex; gap: 8px; align-items: center; font-size: 12px; color: #e8eaed; }
   .pm-file-row img { width: 40px; height: 40px; object-fit: cover; border-radius: 3px;
+  .pm-file-row img.video-placeholder { width: 40px; height: 40px; border-radius: 3px; }
                      border: 1px solid #2f3740; flex: none; background: #101418; }
   .pm-file-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
                      white-space: nowrap; }

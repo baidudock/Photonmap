@@ -1221,6 +1221,8 @@ class PhotoLibrary:
                 "start": group.start.strftime("%Y-%m-%d %H:%M:%S") if group.start else "",
                 "end": group.end.strftime("%Y-%m-%d %H:%M:%S") if group.end else "",
                 "count": group.count,
+                "photo_count": group.photo_count,
+                "video_count": group.video_count,
                 "pending_count": group.pending_count,
                 "members": [asset_key(photo.path) for photo in group.photos],
                 "located_members": [asset_key(photo.path) for photo in group.located],
