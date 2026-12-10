@@ -220,13 +220,103 @@ def scan_commit_messages() -> list[tuple[str, str]]:
     return problems
 
 
+def scan_uncommitted() -> list[tuple[str, str]]:
+    """扫**未提交的改动**里新增的行。
+
+    **为什么单独扫这一遍**：scan_worktree 扫的是文件**当前的全部内容**，
+    scan_history 扫的是已经提交的历史。夹在中间的是「刚改完还没提交」
+    的那部分 —— 恰恰是最容易犯错的时机（注释里顺手写了
+    ``C:\\Users\\<用户名>\\...``，还没提交，人自己都忘了）。
+
+    2026-12-10 就栽在这：我在 `acl_info_batch` 的 docstring 里写了
+    本机路径，改完就提交了 —— 是 `test_history_scan_finds_no_local_paths`
+    在事后才发现的。要是当时有「未提交改动」这道关，当场就能看到。
+
+    扫的是**新增行**（diff 里的 '+'），不是整个文件 ——
+    这样报出来的问题精确指向「这次改动引入的」，
+    不会把文件里早就存在的旧问题混进来淹没重点。
+
+    未跟踪的新文件（git status 里的 ??）也扫 —— 那些是全新写的，
+    一行都是新的。
+    """
+    problems: list[tuple[str, str]] = []
+
+    def scan_lines(rel: str, lines: list[str]) -> None:
+        if rel in SKIP_FILES:
+            return
+        if any(part in SKIP_DIRS for part in Path(rel).parts):
+            return
+        for line in lines:
+            for hit, severity in scan_text(line):
+                problems.append((severity, f"未提交的改动 {rel} — {hit}"))
+
+    # 1) 已跟踪文件的改动（暂存区 + 工作区，相对 HEAD）
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(ROOT), "diff", "HEAD", "--no-color", "-U0"],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError) as err:
+        return [("path", f"读不了 Git 改动：{err}")]
+
+    current_file = ""
+    added: list[str] = []
+    for line in result.stdout.splitlines():
+        if line.startswith("+++ b/"):
+            if current_file:
+                scan_lines(current_file, added)
+            current_file = line[6:].strip()
+            added = []
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            added.append(line[1:])
+    if current_file:
+        scan_lines(current_file, added)
+
+    # 2) 未跟踪的新文件：整个文件都是新增的
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "--others", "--exclude-standard"],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return problems
+    for rel in result.stdout.splitlines():
+        rel = rel.strip()
+        if not rel:
+            continue
+        if rel in SKIP_FILES:
+            continue
+        if any(part in SKIP_DIRS for part in Path(rel).parts):
+            continue
+        path = ROOT / rel
+        if not path.is_file() or path.suffix.lower() in SKIP_SUFFIX:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for hit, severity in scan_text(text):
+            problems.append((severity, f"未跟踪的新文件 {rel} — {hit}"))
+
+    return problems
+
+
 def main() -> int:
     print("扫工作树…")
     worktree = scan_worktree()
+    print("扫未提交的改动…")
+    uncommitted = scan_uncommitted()
     print("扫 Git 历史…")
     history = scan_history()
 
-    problems = worktree + history
+    problems = worktree + uncommitted + history
     secrets = [text for severity, text in problems if severity == "secret"]
     paths = [text for severity, text in problems if severity == "path"]
 
