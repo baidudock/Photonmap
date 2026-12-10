@@ -164,7 +164,7 @@ def acl_info_batch(paths) -> None:
     """一次性读完一批路径的 ACL，结果填进缓存。
 
     **为什么需要批量**：`path_is_trusted` 要逐级检查祖先目录
-    （``LOCALAPPDATA\PhotonMap\build`` 一共 7 级），
+    （``%LOCALAPPDATA%\\PhotonMap\\build`` 往下到盘符一共 7 级），
     每级都要查一次属主和允许项。而**每查一个路径就要起一个
     PowerShell 进程** —— 进程启动本身就要十几秒（要配 PSModulePath、
     加载 Microsoft.PowerShell.Security 模块）。
