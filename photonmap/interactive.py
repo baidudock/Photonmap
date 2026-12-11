@@ -267,9 +267,10 @@ def _action_scan() -> None:
 
 def _action_export() -> None:
     """导出地图文件。"""
-    source = _ask_dir("照片目录", str(Path.home() / "Pictures"))
+    source = _ask_source_dir("照片目录", str(Path.home() / "Pictures"))
     if not source:
         return
+    # 输出目录可能还不存在，自绘选择器只认已存在的文件夹，所以这边仍是手输
     output = _ask_dir("导出到哪个目录", str(Path(source) / "_photonmap_export"))
     if not output:
         return
@@ -304,7 +305,7 @@ def _action_serve() -> None:
 
 def _action_locate() -> None:
     """手工补录位置。"""
-    source = _ask_dir("照片目录", str(Path.home() / "Pictures"))
+    source = _ask_source_dir("照片目录", str(Path.home() / "Pictures"))
     if not source:
         return
     print("  1) 按最佳候选自动补位")

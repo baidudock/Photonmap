@@ -51,6 +51,7 @@ python -m photonmap.cli export <照片目录> -o out -f leaflet -f kml
 
 # 给 Google Earth 网页版（earth.google.com/web）导入：图片走公开地址
 # 导出后把 out/files 里的缩略图传到这个地址对应的目录下
+# 默认会自检第一张图片直链（失败只提醒）；离线时加 --skip-image-url-check
 python -m photonmap.cli export <照片目录> -o out -f earth_web \
   --image-base-url https://cdn.example.com/photos/
 

@@ -142,6 +142,7 @@ def _build_exporters(args) -> list:
                     image_base_url=getattr(args, "image_base_url", None),
                     group_by_date=not args.no_group_by_date,
                     with_route=not args.no_route,
+                    verify_image_url=not getattr(args, "skip_image_url_check", False),
                 )
             )
         elif fmt == "geojson":
@@ -194,6 +195,14 @@ def cmd_export(args) -> int:
         base_url = getattr(exporter, "image_base_url", None)
         if base_url:
             print(f"    还需要：把 {out_dir / 'files'} 里的图片传到 {base_url} 才能看到照片")
+        check = getattr(exporter, "image_url_check", None)
+        if check is not None:
+            if check.ok:
+                print(f"    图片地址自检通过：{check.message}（{check.url}）")
+            else:
+                print(f"    注意：图片地址自检未通过 —— {check.message}")
+                print(f"    检查地址：{check.url}")
+                print("    文件已照常生成；确认能匿名打开这张图后再导入 Google Earth 网页版")
 
     suffix = f"，跳过 {skipped} 个无位置的文件" if skipped else ""
     print(f"共导出 {len(photos)} 张照片{suffix}")
@@ -658,6 +667,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="URL",
         help="earth_web 的 url 模式用：图片所在目录的公开地址，如 https://example.com/photos/",
+    )
+    p_export.add_argument(
+        "--skip-image-url-check",
+        action="store_true",
+        help=(
+            "跳过图片直链自检（默认会 HEAD 一张真实缩略图，确认地址能匿名访问且返回的是图片；"
+            "离线或图床不吃 HEAD 时可关掉，自检失败只警告不拦导出）"
+        ),
     )
     p_export.add_argument(
         "--embed-thumbnails", action="store_true", help="GeoJSON 内嵌缩略图（文件会变大）"

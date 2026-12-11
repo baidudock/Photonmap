@@ -181,6 +181,36 @@ def test_picker_quotes_stripped(recorded, monkeypatch):
     assert recorded == [["scan", "D:\\My Photos"]]
 
 
+def test_export_uses_folder_picker(recorded, monkeypatch):
+    """菜单 3：源目录走图形选择；输出目录可能还不存在，仍是手输。"""
+    seen: list[tuple[str, str]] = []
+
+    def fake_pick(initial, title):
+        seen.append((initial, title))
+        return "D:/旅行照片"
+
+    monkeypatch.setattr(interactive, "_pick_dir", fake_pick)
+    fake = FakeInput("3", "D:/导出结果", "kml", "0")
+    monkeypatch.setattr(builtins, "input", fake)
+    assert interactive.run_interactive() == 0
+    assert recorded == [
+        ["export", "D:/旅行照片", "-o", "D:/导出结果", "-f", "kml"]
+    ]
+    assert seen and seen[0][1] == "照片目录"
+    assert not any("照片目录" in p for p in fake.prompts)
+    assert any("导出到哪个目录" in p for p in fake.prompts)
+
+
+def test_locate_uses_folder_picker(recorded, monkeypatch):
+    """菜单 5：源目录走图形选择，后面的操作照常问。"""
+    monkeypatch.setattr(interactive, "_pick_dir", lambda initial, title: "D:/旅行照片")
+    fake = FakeInput("5", "1", "0")
+    monkeypatch.setattr(builtins, "input", fake)
+    assert interactive.run_interactive() == 0
+    assert recorded == [["locate", "D:/旅行照片", "--apply-candidates"]]
+    assert not any("照片目录" in p for p in fake.prompts)
+
+
 def test_export_item(recorded, monkeypatch):
     fake = FakeInput("3", "C:/photos", "C:/out", "kml geojson", "0")
     monkeypatch.setattr(builtins, "input", fake)

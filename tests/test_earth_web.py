@@ -198,6 +198,8 @@ def test_cli_earth_web_with_base_url(photo_dir, tmp_path, capsys):
             "earth_web",
             "--image-base-url",
             "https://cdn.example.com/p/",
+            # 这个用例只验 KML 内容，别让它真去探一个不存在的域名
+            "--skip-image-url-check",
         ]
     )
     assert code == 0

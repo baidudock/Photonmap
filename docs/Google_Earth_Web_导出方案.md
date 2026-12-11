@@ -12,9 +12,18 @@
 按 `--image-mode={url,base64,none}` 切换图片形态，`--image-base-url` 指定公开地址前缀。
 **现有 `kml` 格式一行没动**（桌面版用户不受影响）。测试在 `tests/test_earth_web.py`，
 钉住三件事：图片引用的形态、图片必须带显式宽高、点位与轨迹同桌面版 KML 完全一致。
+`url` 模式另加了图片直链自检（`check_image_url` / `--skip-image-url-check`，用例在
+`tests/test_image_url_check.py`）：导出时探一张真实会写进 KML 的缩略图，地址不通、
+返回 404 或返回的不是图片就提前提醒，避免「导入不报错但弹窗全空白」；失败只警告、
+不拦导出，库调用者默认也不发这个请求。
 
-**Phase 0 实证仍未做**：`base64` 模式（照片编进 KML、不上传）到底能不能在网页版弹窗里渲染，
-没有实测结论 —— 所以它只是「可选」，默认仍是 `url`。要做的话就是下面 Phase 0 的三个样本。
+**Phase 0 样本包已就绪、实证待做**：`base64` 模式（照片编进 KML、不上传）到底能不能在
+网页版弹窗里渲染，仍没有实测结论，所以默认仍是 `url`。
+`tools/make_earth_web_samples.py` 已产出四份**控制变量**样本（默认落在
+`tmp/earth_web_samples/`，同时打一份 zip），离线结构校验在 `tests/test_earth_web_samples.py`：
+四份只改图片引用形态，坐标结构、显式宽高、白底 `BalloonStyle`、编号图完全一致。
+生成机访问 `earth.google.com` 返回 000（本机代理不转发 Google 域名），网页版导入这一步
+必须在能访问 Google 的网络上按包内 `README.md` 完成，结论回填记录表后再定默认模式。
 
 ---
 
@@ -144,14 +153,16 @@ Google Earth Pro 解压 zip、                └─ 服务端/前端会剥离 K
 
 ### Phase 0：实证（决定后续所有实现，先做这一步）
 
-用无头 Chrome 打开 `earth.google.com/web`，分别导入 3 个最小 KMZ/KML 样本，看弹窗是否出图：
-1. 相对路径 `files/a.jpg`（对照组，预期不显示）
-2. 公开 URL `https://.../a.jpg`（预期显示）
-3. Base64 `data:image/jpeg;base64,...`（关键实验项）
+依次导入 4 份最小样本，点开地标看弹窗是否出图：
+1. `01_kmz_local_files.kmz` — KMZ 内嵌 + 相对路径 `files/sample.jpg`（预期不显示）
+2. `02_public_url.kml` — 公开 URL（对照组，预期显示）
+3. `03_base64.kml` — `data:image/jpeg;base64,...`（关键实验项）
+4. `04_ground_overlay.kmz` — 同一张内嵌图改挂 `GroundOverlay`（验证 2017 年博客说的兜底形态）
 
-同时记录：是否需要登录 Google 账号；「本地 KML 文件」模式与「项目导入」模式表现是否不同；
-`GroundOverlay` 用 KMZ 内嵌图片是否真如 2017 年博客所说可用（可作方案 B 的兜底形态）。
-产出一张结论表，**据此确定 `earth_web` 导出器的默认图片模式**。
+样本由 `python tools/make_earth_web_samples.py` 生成，包内 `README.md` 有逐步操作与记录表；
+`tests/test_earth_web_samples.py` 先在离线侧钉住「四份只有 src 不同」，避免样本本身造错
+导致误判。同时记录：是否需要登录 Google 账号；「本地 KML 文件」模式与「项目导入」模式
+表现是否不同。**据此确定 `earth_web` 导出器的默认图片模式**。
 
 ### Phase 1：实现导出器（低风险、独立）
 

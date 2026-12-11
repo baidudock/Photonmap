@@ -22,6 +22,12 @@
 - 弹窗图片必须**显式写 width/height** —— 网页版不会在图片加载完后重排弹窗，
   不给尺寸第一次打开就是错的；
 - 统一挂 ``BalloonStyle``（白底黑字），否则照片弹窗的背景是半透明的，看不清。
+
+``url`` 模式还有一道**图片直链自检** :func:`check_image_url`：导出时挑一张真实会写进
+KML 的缩略图，HEAD 一下拼出来的完整地址，看是不是 2xx 且 ``Content-Type`` 是图片。
+填错前缀、忘记传文件、图床要登录这几种情况，导入后全是空白弹窗、极难排查，
+所以提前给一句人话。**自检失败只警告、不拦导出**：离线、代理波动、图床不吃 HEAD
+都不该让本地文件生成不了。命令行用 ``--skip-image-url-check`` 可关掉。
 """
 
 from __future__ import annotations
@@ -29,9 +35,12 @@ from __future__ import annotations
 import base64
 import html
 import logging
+from dataclasses import dataclass
 from collections import defaultdict
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
+from urllib.request import Request, urlopen
 from xml.etree import ElementTree as ET
 
 from ..models import PhotoRecord
@@ -48,6 +57,81 @@ IMAGE_HEIGHT = 360
 # 「每次导入最多 50 张轮播图」是官方帮助里的上限，超了只提醒、不拦截：
 # 上限的具体口径随版本变过，硬失败会让大相册完全用不了。
 CAROUSEL_HINT = 50
+# 自检是「顺手探一下」，不能让导出卡在网络上；3 秒足够判死一个不通的地址
+IMAGE_URL_TIMEOUT = 3.0
+# 有些图床 / CDN 不实现 HEAD，退化成 GET 再判一次（仍不读正文）
+_HEAD_FALLBACK_CODES = (405, 501)
+
+
+@dataclass(frozen=True)
+class ImageUrlCheck:
+    """一次图片直链自检的结果。``ok=False`` 只用于警告，不影响导出。"""
+
+    url: str
+    ok: bool
+    status: int | None
+    content_type: str
+    message: str
+
+
+def check_image_url(
+    url: str,
+    timeout: float = IMAGE_URL_TIMEOUT,
+    opener=None,
+) -> ImageUrlCheck:
+    """探一下图片直链：状态码是不是 2xx、``Content-Type`` 是不是图片。
+
+    - 只发 HEAD，**不下载正文**（公网上的原图可能很大）；服务器不吃 HEAD
+      （405/501）时退化成 GET，但也只读响应头。
+    - 任何失败都返回 ``ok=False`` + 一句可操作的话，**不抛异常**：离线、DNS 挂了、
+      代理波动都不该让导出失败。
+    - ``opener`` 可注入，单测不用真联网。
+    """
+    call = opener or urlopen
+    for method in ("HEAD", "GET"):
+        request = Request(url, method=method, headers={"User-Agent": "PhotonMap/1.0"})
+        try:
+            with call(request, timeout=timeout) as response:
+                status = response.getcode()
+                headers = getattr(response, "headers", None)
+                raw_type = headers.get("Content-Type") if headers else ""
+                ctype = (raw_type or "").split(";", 1)[0].strip().lower()
+        except HTTPError as exc:
+            if method == "HEAD" and exc.code in _HEAD_FALLBACK_CODES:
+                continue
+            return ImageUrlCheck(
+                url,
+                False,
+                exc.code,
+                "",
+                f"返回 HTTP {exc.code}，导入后弹窗会是空白",
+            )
+        except (URLError, TimeoutError, OSError, ValueError) as exc:
+            return ImageUrlCheck(
+                url,
+                False,
+                None,
+                "",
+                f"连不上或超时（{type(exc).__name__}），没法确认地址是否可用",
+            )
+
+        if status is None or not 200 <= status < 300:
+            return ImageUrlCheck(
+                url, False, status, ctype, f"返回 HTTP {status}，导入后弹窗会是空白"
+            )
+        if not ctype.startswith("image/"):
+            return ImageUrlCheck(
+                url,
+                False,
+                status,
+                ctype,
+                f"返回的不是图片（Content-Type={ctype or '未知'}），"
+                "多半是登录页 / 防盗链 / 前缀填成了目录页",
+            )
+        return ImageUrlCheck(
+            url, True, status, ctype, f"可达（HTTP {status}，{ctype}）"
+        )
+    return ImageUrlCheck(url, False, None, "", "HEAD 与 GET 都没能完成验证")
 
 
 class EarthWebExporter(BaseExporter):
@@ -62,6 +146,7 @@ class EarthWebExporter(BaseExporter):
         image_base_url: str | None = None,
         group_by_date: bool = True,
         with_route: bool = True,
+        verify_image_url: bool = False,
         **options,
     ):
         super().__init__(
@@ -69,6 +154,7 @@ class EarthWebExporter(BaseExporter):
             image_base_url=image_base_url,
             group_by_date=group_by_date,
             with_route=with_route,
+            verify_image_url=verify_image_url,
             **options,
         )
         if image_mode not in IMAGE_MODES:
@@ -92,6 +178,9 @@ class EarthWebExporter(BaseExporter):
         self.image_base_url = base
         self.group_by_date = group_by_date
         self.with_route = with_route
+        self.verify_image_url = verify_image_url
+        # 最近一次导出的自检结果；CLI 会读它决定要不要在终端打一句提醒
+        self.image_url_check: ImageUrlCheck | None = None
 
     # ------------------------------------------------------------------ 图片
     def _image_src(self, photo: PhotoRecord) -> str | None:
@@ -177,6 +266,7 @@ class EarthWebExporter(BaseExporter):
     def export(self, photos: list[PhotoRecord], output_dir: Path) -> Path:
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
+        self.image_url_check = None
 
         if self.image_mode == "none":
             prepared = list(photos)
@@ -190,6 +280,16 @@ class EarthWebExporter(BaseExporter):
                     len(prepared),
                     CAROUSEL_HINT,
                 )
+
+            # url 模式填错前缀时，导入后所有弹窗都是空白、几乎没法反查。
+            # 挑一张真的会写进 KML 的缩略图探一下；失败只警告，不拦着出文件。
+            if self.verify_image_url and prepared and prepared[0].thumbnail:
+                url = self.image_base_url + quote(Path(prepared[0].thumbnail).name)
+                self.image_url_check = check_image_url(url)
+                if not self.image_url_check.ok:
+                    log.warning(
+                        "图片地址自检未通过：%s（%s）", self.image_url_check.message, url
+                    )
 
         root = ET.Element(_tag("kml"))
         root.append(self._build_document(prepared))

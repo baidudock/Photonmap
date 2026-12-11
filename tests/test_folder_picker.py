@@ -28,7 +28,10 @@ def test_list_drives_includes_current_drive():
     here = Path.cwd().drive
     if not here:
         pytest.skip("当前目录不在盘符上")
-    assert here + "\\" in folder_picker.list_drives()
+    # 从 Git Bash 起 pytest 时 os.getcwd() 可能回小写盘符（d:\...），而
+    # list_drives() 按 string.ascii_uppercase 生成的是大写。Windows 盘符大小写
+    # 不敏感，比较前统一大写，别把「从哪个 shell 启动」误判成产品 bug。
+    assert (here + "\\").upper() in folder_picker.list_drives()
 
 
 def test_list_subdirs_only_returns_directories(tmp_path):
