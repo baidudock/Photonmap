@@ -24,7 +24,7 @@ from .tiles import tiles_with_max_zoom
 
 log = logging.getLogger("photonmap")
 
-FORMATS = ("kml", "geojson", "leaflet", "google", "baidu", "amap")
+FORMATS = ("kml", "geojson", "earth_web", "leaflet", "google", "baidu", "amap")
 
 
 def _ensure_utf8_stdio() -> None:
@@ -122,6 +122,7 @@ def _build_exporters(args) -> list:
     from .exporters import (
         AmapMapExporter,
         BaiduMapExporter,
+        EarthWebExporter,
         GeoJsonExporter,
         GoogleMapsExporter,
         KmlExporter,
@@ -133,6 +134,15 @@ def _build_exporters(args) -> list:
         if fmt == "kml":
             exporters.append(
                 KmlExporter(group_by_date=not args.no_group_by_date, with_route=not args.no_route)
+            )
+        elif fmt == "earth_web":
+            exporters.append(
+                EarthWebExporter(
+                    image_mode=getattr(args, "image_mode", "url"),
+                    image_base_url=getattr(args, "image_base_url", None),
+                    group_by_date=not args.no_group_by_date,
+                    with_route=not args.no_route,
+                )
             )
         elif fmt == "geojson":
             exporters.append(GeoJsonExporter(embed_thumbnails=args.embed_thumbnails))
@@ -165,14 +175,25 @@ def cmd_export(args) -> int:
         )
         return 1
 
+    # 参数组合由导出器自己校验（比如 earth_web 的 url 模式缺图片地址），
+    # 在这里转成一句人话退出，别让 traceback 糊到用户脸上
+    try:
+        exporters = _build_exporters(args)
+    except ValueError as exc:
+        print(f"导出参数有误：{exc}", file=sys.stderr)
+        return 2
+
     out_dir.mkdir(parents=True, exist_ok=True)
-    for exporter in _build_exporters(args):
+    for exporter in exporters:
         try:
             path = exporter.export(photos, out_dir)
         except Exception as exc:
             log.error("导出 %s 失败: %s", exporter.name, exc)
             continue
         print(f"  {exporter.name:<12} → {path}")
+        base_url = getattr(exporter, "image_base_url", None)
+        if base_url:
+            print(f"    还需要：把 {out_dir / 'files'} 里的图片传到 {base_url} 才能看到照片")
 
     suffix = f"，跳过 {skipped} 个无位置的文件" if skipped else ""
     print(f"共导出 {len(photos)} 张照片{suffix}")
@@ -621,6 +642,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.add_argument("--no-recursive", action="store_true", help="不递归子目录")
     p_export.add_argument("--no-group-by-date", action="store_true", help="KML 不按日期分组")
     p_export.add_argument("--no-route", action="store_true", help="KML 不画拍摄轨迹")
+    p_export.add_argument(
+        "--image-mode",
+        choices=["url", "base64", "none"],
+        default="url",
+        help=(
+            "earth_web 格式的图片形态：url 指向公网地址（默认，需配 --image-base-url）；"
+            "base64 把缩略图编进 KML（照片不出本机，网页版是否显示尚待实测）；none 只出点位"
+        ),
+    )
+    p_export.add_argument(
+        "--image-base-url",
+        default=None,
+        metavar="URL",
+        help="earth_web 的 url 模式用：图片所在目录的公开地址，如 https://example.com/photos/",
+    )
     p_export.add_argument(
         "--embed-thumbnails", action="store_true", help="GeoJSON 内嵌缩略图（文件会变大）"
     )

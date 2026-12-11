@@ -232,12 +232,19 @@ def _action_export() -> None:
     output = _ask_dir("导出到哪个目录", str(Path(source) / "_photonmap_export"))
     if not output:
         return
-    print("  可选格式：kml geojson leaflet google baidu amap（空格分隔）")
+    print("  可选格式：kml geojson earth_web leaflet google baidu amap（空格分隔）")
     raw = _ask("导出哪些格式", "kml")
     formats = [item for item in raw.replace(",", " ").split() if item]
     argv = ["export", source, "-o", output]
     for item in formats:
         argv += ["-f", item]
+    if "earth_web" in formats:
+        print("  earth_web 供 Google Earth 网页版导入：图片得是公网能访问的地址，网页版读不到本机文件")
+        base = _ask("图片的公开地址前缀（留空＝把缩略图编进 KML，照片不出本机）")
+        if base:
+            argv += ["--image-base-url", base]
+        else:
+            argv += ["--image-mode", "base64"]
     _run(argv)
 
 

@@ -11,9 +11,14 @@
 
 ## 功能
 
-- **导出**：KML / KMZ / GeoJSON / Leaflet 网页 / Google Maps 网页 / 百度地图网页
+- **导出**：KML / KMZ / GeoJSON / Leaflet 网页 / Google Maps 网页 / 百度地图网页 /
+  Google Earth 网页版（`earth_web`）
   - KML 里带**带时间的拍摄轨迹**（`gx:Track`）：拖时间轴就能看这一趟是怎么走的，
     Google Earth / 高德 / 百度都认；同时保留一条普通轨迹线给不认该扩展的软件
+  - `earth_web` 是给 earth.google.com/web **导入**用的：网页版不解压 KMZ、也读不到本机文件，
+    图片得用公开地址（`--image-base-url`，把导出目录里的 `files/` 传上去）或编进 KML
+    （`--image-mode base64`，照片不出本机，网页版是否显示尚待实测）。详见
+    [方案文档](docs/Google_Earth_Web_导出方案.md)
 - **本地服务**（`serve`）：浏览器里实时看照片目录，往目录里丢照片会自动出现
 - **补录定位**：按拍摄时间推断候选位置，支持逐张确认、批量定位、时间簇推断、拖动标记改位置、地图上多选后整批移动
 - **多地图引擎**：Leaflet / Google Maps / 高德（免密钥） / 百度（需 AK），支持底图切换与「照片标记」显隐
@@ -43,6 +48,11 @@ python -m photonmap.cli scan <照片目录>
 
 # 导出成网页地图
 python -m photonmap.cli export <照片目录> -o out -f leaflet -f kml
+
+# 给 Google Earth 网页版（earth.google.com/web）导入：图片走公开地址
+# 导出后把 out/files 里的缩略图传到这个地址对应的目录下
+python -m photonmap.cli export <照片目录> -o out -f earth_web \
+  --image-base-url https://cdn.example.com/photos/
 
 # 起本地服务，浏览器里实时查看
 python -m photonmap.cli serve <照片目录> --port 8765
