@@ -176,7 +176,15 @@ def test_assets_are_kept_when_version_is_unknown(tmp_path):
 
 
 def test_version_parsing():
-    assert cleanup.current_version(ROOT) == (0, 2, 11)
+    """从 pyproject.toml 抠出来的版本号，得和包里的 __version__ 一致。
+
+    **别在这里写死版本号**：2026-12-11 升 0.2.12 时，这里硬编码的 (0, 2, 11)
+    让全量 pytest 直接红了一条，跟功能一点关系都没有。
+    """
+    from photonmap import __version__
+
+    expected = tuple(int(part) for part in __version__.split("."))
+    assert cleanup.current_version(ROOT) == expected
     assert cleanup._asset_version("PhotonMap-0.2.10-win32-x64-portable.zip") == (0, 2, 10)
     assert cleanup._asset_version("PhotonMap_Setup_0.2.11.exe") == (0, 2, 11)
     assert cleanup._asset_version("no-version-here") == ()
