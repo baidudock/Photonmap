@@ -640,8 +640,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="导出格式，可重复指定（默认 kml）",
     )
     p_export.add_argument("--no-recursive", action="store_true", help="不递归子目录")
-    p_export.add_argument("--no-group-by-date", action="store_true", help="KML 不按日期分组")
-    p_export.add_argument("--no-route", action="store_true", help="KML 不画拍摄轨迹")
+    p_export.add_argument(
+        "--no-group-by-date", action="store_true", help="KML / earth_web 不按日期分组"
+    )
+    p_export.add_argument("--no-route", action="store_true", help="KML / earth_web 不画拍摄轨迹")
     p_export.add_argument(
         "--image-mode",
         choices=["url", "base64", "none"],
