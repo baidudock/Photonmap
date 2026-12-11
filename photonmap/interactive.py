@@ -73,6 +73,36 @@ def _ask_dir(prompt: str, default: str = "") -> str:
     return raw
 
 
+def _pick_dir(initial: str, title: str) -> str:
+    """弹图形化文件夹选择器；没有桌面环境时返回空串，交给调用方回退。
+
+    跟 GUI 启动器用的是同一个自绘选择器（左边直接列盘符，不用先点「此电脑」）。
+    CLI 是控制台程序，但 Windows 上照样能弹 Tk 窗口；打包时两个 exe 都带了
+    tkinter 运行时钩子。无 DISPLAY、tcl 缺失、远程会话等情况下不能让它把菜单带崩。
+    """
+    try:
+        from .folder_picker import pick_directory
+
+        return pick_directory(initial=initial, title=title)
+    except Exception as exc:  # pragma: no cover - 取决于运行环境
+        # 别静默降级：用户会以为「点了没反应」。说清楚为什么又回到输路径。
+        print(f"（图形选择窗口打不开，改用手输路径：{type(exc).__name__}: {exc}）")
+        return ""
+
+
+def _ask_source_dir(prompt: str, default: str = "") -> str:
+    """选一个「已经存在的照片目录」：优先图形窗口，取消则回退到粘贴路径。
+
+    只用于输入目录。输出目录（导出到哪、下载到哪）可能还不存在，
+    自绘选择器只认已存在的文件夹，所以那边保留手输 + 默认值。
+    """
+    picked = _pick_dir(default, prompt)
+    if picked:
+        print(f"已选择：{picked}")
+        return picked.strip().strip('"')
+    return _ask_dir(f"{prompt}（回车用默认值，或粘贴完整路径）", default)
+
+
 def _ask_int(prompt: str, default: int = 0) -> int:
     raw = _ask(prompt, str(default) if default else "")
     if not raw:
@@ -149,7 +179,18 @@ def _action_yike() -> None:
 
     client = yike.YikeClient(cookie or "", bdstoken="")
     print("正在读取相册列表…")
-    albums = client.list_albums()
+    try:
+        albums = client.list_albums()
+    except yike.YikeAuthError as exc:
+        # 最常见的故障：Cookie 过期。以前会一路抛到主菜单，只显示「出错了：errno=-6」，
+        # 用户根本不知道要重新登录。这里把该做的事说清楚，并指出该改哪个文件。
+        print(f"一刻相册登录失效：{exc}")
+        if cookie_file:
+            print(f"  当前 Cookie 文件：{cookie_file}")
+            print("  用新 Cookie 覆盖这个文件，再重新选 1 即可。")
+        else:
+            print("  当前 Cookie 来自环境变量或手输，更新后重新选 1。")
+        return
     if not albums:
         print("一个相册都没有（Cookie 可能已经失效）")
         return
@@ -218,7 +259,7 @@ def _action_yike() -> None:
 
 def _action_scan() -> None:
     """扫描本地目录。"""
-    source = _ask_dir("照片目录", str(Path.home() / "Pictures"))
+    source = _ask_source_dir("照片目录", str(Path.home() / "Pictures"))
     if not source:
         return
     _run(["scan", source])
@@ -250,7 +291,7 @@ def _action_export() -> None:
 
 def _action_serve() -> None:
     """启动本地服务（阻塞，Ctrl+C 结束）。"""
-    source = _ask_dir("照片目录", str(Path.home() / "Pictures"))
+    source = _ask_source_dir("照片目录", str(Path.home() / "Pictures"))
     if not source:
         return
     port = _ask_int("端口", 8765)

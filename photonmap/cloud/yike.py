@@ -58,6 +58,13 @@ class YikeAuthError(YikeError):
     """Cookie 失效或没登录。"""
 
 
+# 接口返回的业务码里，这些是「登录态没了」而不是普通失败：
+# 百度网盘错误码表把 -6 写作「请重新登录」，-4「登录信息有误」，-11「验证 cookie 无效」；
+# 开放平台也明确 errno=-6 = 接口鉴权失败。AList 挂一刻相册时同样以 -6 报 Cookie 失效。
+# 单独认出来是为了给用户一句能照着做的提示，而不是甩一个「errno=-6」。
+AUTH_ERRNOS = frozenset({-6, -4, -5, -11, 3, 36004, 36005})
+
+
 class YikeDownloadError(YikeError):
     """下载直链被拒（多半是直链过期，不是登录态问题）。
 
@@ -362,8 +369,20 @@ class YikeClient:
             raise YikeError(f"接口返回的不是 JSON：{body[:200]}") from exc
 
         errno = payload.get("errno")
-        if errno not in (None, 0):
-            raise YikeError(f"errno={errno} {payload.get('errmsg', '')}".strip())
+        if errno not in (None, 0, "0"):
+            errmsg = str(payload.get("errmsg") or "").strip()
+            detail = f"errno={errno}" + (f" {errmsg}" if errmsg else "")
+            try:
+                errno_num = int(errno)
+            except (TypeError, ValueError):
+                errno_num = None
+            if errno_num in AUTH_ERRNOS:
+                raise YikeAuthError(
+                    f"{detail}：登录状态失效（Cookie 过期、复制不完整或已退出登录）。"
+                    "请重新在浏览器登录 https://photo.baidu.com，"
+                    "F12 → Network → 刷新 → 复制请求头里整串 Cookie（要含 BDUSS）后重试"
+                )
+            raise YikeError(detail)
         return payload
 
     def _get_location(self, url: str, params: dict) -> str:

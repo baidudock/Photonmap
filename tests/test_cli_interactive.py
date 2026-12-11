@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from photonmap import interactive
-from photonmap.cloud.yike import YikeAlbum
+from photonmap.cloud.yike import YikeAlbum, YikeAuthError
 
 
 class FakeInput:
@@ -50,6 +50,9 @@ def no_cookie(monkeypatch, tmp_path):
     monkeypatch.delenv("YIKE_COOKIE", raising=False)
     monkeypatch.setattr(interactive, "DEFAULT_COOKIE_FILE", tmp_path / "none.txt")
     monkeypatch.setattr(interactive, "_open_gui", lambda directory: False)
+    # 测试环境没有桌面：统一让图形选择器「取消」，旧用例照旧走手输。
+    # 要测图形分支的用例自己再把这个替换掉。
+    monkeypatch.setattr(interactive, "_pick_dir", lambda initial, title: "")
 
 
 # ---------------------------------------------------------------- 菜单骨架
@@ -119,6 +122,63 @@ def test_scan_item(recorded, monkeypatch):
     monkeypatch.setattr(builtins, "input", fake)
     assert interactive.run_interactive() == 0
     assert recorded == [["scan", "C:/photos"]]
+
+
+def test_scan_uses_folder_picker(recorded, monkeypatch):
+    """菜单 2：图形选中后直接用它，不再要求粘贴路径。"""
+    seen: list[tuple[str, str]] = []
+
+    def fake_pick(initial, title):
+        seen.append((initial, title))
+        return "D:/旅行照片"
+
+    monkeypatch.setattr(interactive, "_pick_dir", fake_pick)
+    fake = FakeInput("2", "0")
+    monkeypatch.setattr(builtins, "input", fake)
+    assert interactive.run_interactive() == 0
+    assert recorded == [["scan", "D:/旅行照片"]]
+    assert seen and seen[0][1] == "照片目录"
+    assert not any("照片目录" in p for p in fake.prompts)
+
+
+def test_serve_uses_folder_picker(recorded, monkeypatch):
+    """菜单 4：同样走图形选择，后面只再问端口。"""
+    monkeypatch.setattr(interactive, "_pick_dir", lambda initial, title: "D:/旅行照片")
+    fake = FakeInput("4", "8765", "0")
+    monkeypatch.setattr(builtins, "input", fake)
+    assert interactive.run_interactive() == 0
+    assert recorded == [["serve", "D:/旅行照片", "--port", "8765"]]
+    assert not any("照片目录" in p for p in fake.prompts)
+
+
+def test_picker_cancel_falls_back_to_typing(recorded, monkeypatch):
+    """用户关掉选择窗口（或没有桌面）时，仍可粘贴路径 / 回车用默认值。"""
+    monkeypatch.setattr(interactive, "_pick_dir", lambda initial, title: "")
+    fake = FakeInput("2", "C:/photos", "0")
+    monkeypatch.setattr(builtins, "input", fake)
+    assert interactive.run_interactive() == 0
+    assert recorded == [["scan", "C:/photos"]]
+    assert any("回车用默认值" in p for p in fake.prompts)
+
+
+def test_picker_no_display_returns_empty(monkeypatch):
+    """无 DISPLAY / tcl 缺失时 _pick_dir 吞掉异常，不能把菜单带崩。"""
+    from photonmap import folder_picker
+
+    def boom(**_kwargs):
+        raise RuntimeError("no display name and no $DISPLAY environment variable")
+
+    monkeypatch.setattr(folder_picker, "pick_directory", boom)
+    assert interactive._pick_dir("C:/", "照片目录") == ""
+
+
+def test_picker_quotes_stripped(recorded, monkeypatch):
+    """选择窗口偶尔也会带回引号（从资源管理器粘的），照样去掉。"""
+    monkeypatch.setattr(interactive, "_pick_dir", lambda initial, title: '"D:\\My Photos"')
+    fake = FakeInput("2", "0")
+    monkeypatch.setattr(builtins, "input", fake)
+    assert interactive.run_interactive() == 0
+    assert recorded == [["scan", "D:\\My Photos"]]
 
 
 def test_export_item(recorded, monkeypatch):
@@ -280,3 +340,27 @@ def test_yike_cookie_never_lands_in_argv(recorded, monkeypatch, tmp_path):
     monkeypatch.setattr(builtins, "input", fake)
     assert interactive.run_interactive() == 0
     assert recorded == []
+
+
+def test_yike_auth_error_shows_guidance(recorded, monkeypatch, tmp_path, capsys):
+    """回归：Cookie 过期时不能只显示「出错了：errno=-6」。
+
+    要说清是登录态没了，并指出该覆盖哪个 Cookie 文件。
+    """
+    cookie_file = tmp_path / "cookie.txt"
+    cookie_file.write_text("BDUSS=stale", encoding="utf-8")
+    monkeypatch.setattr(interactive, "DEFAULT_COOKIE_FILE", cookie_file)
+
+    class Expired(FakeClient):
+        def list_albums(self, limit=0):
+            raise YikeAuthError("errno=-6：登录状态失效")
+
+    monkeypatch.setattr("photonmap.cloud.yike.YikeClient", Expired)
+    fake = FakeInput("1", "0")
+    monkeypatch.setattr(builtins, "input", fake)
+    assert interactive.run_interactive() == 0
+    assert recorded == []
+    captured = capsys.readouterr()
+    assert "登录失效" in captured.out
+    assert str(cookie_file) in captured.out
+    assert "出错了" not in captured.err

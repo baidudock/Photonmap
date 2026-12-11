@@ -159,6 +159,37 @@ def test_errno_becomes_error():
     assert "50820" in str(excinfo.value)
 
 
+def test_errno_minus6_is_auth_error():
+    """errno=-6 = 请重新登录；要给用户能照着做的提示，别只甩个数字。"""
+    client, _ = make_client({
+        "/album/v1/list": json_response({"errno": -6, "errmsg": ""}),
+    })
+    with pytest.raises(yike.YikeAuthError) as excinfo:
+        client.list_albums()
+    text = str(excinfo.value)
+    assert "-6" in text
+    assert "Cookie" in text
+    assert "photo.baidu.com" in text
+
+
+def test_errno_string_minus6_is_auth_error():
+    """接口偶尔把 errno 当字符串返回，也得认出来。"""
+    client, _ = make_client({
+        "/album/v1/list": json_response({"errno": "-6"}),
+    })
+    with pytest.raises(yike.YikeAuthError):
+        client.list_albums()
+
+
+def test_errno_string_zero_is_not_error():
+    client, _ = make_client({
+        "/album/v1/list": json_response(
+            {"errno": "0", "has_more": 0, "cursor": "", "list": []}
+        ),
+    })
+    assert client.list_albums() == []
+
+
 def test_401_is_auth_error():
     client, _ = make_client({
         "/album/v1/list": urllib.error.HTTPError(
