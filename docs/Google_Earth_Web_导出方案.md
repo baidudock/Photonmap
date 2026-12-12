@@ -25,6 +25,19 @@
 生成机访问 `earth.google.com` 返回 000（本机代理不转发 Google 域名），网页版导入这一步
 必须在能访问 Google 的网络上按包内 `README.md` 完成，结论回填记录表后再定默认模式。
 
+**实测材料怎么带去别的网络**：`tmp/earth_web_samples.zip`（约 28 KB，含 4 份样本 +
+包内 `README.md` 记录表 + `sample.jpg`）；`tmp/` 不入版本库，换机器时用生成脚本现做也行：
+
+```bash
+python tools/make_earth_web_samples.py                       # 默认输出 tmp/earth_web_samples/
+python tools/make_earth_web_samples.py --out D:/samples      # 指定目录，同时打 zip
+python tools/make_earth_web_samples.py --public-image-url https://你的图床/sample.jpg
+```
+
+脚本只依赖 Pillow + 标准库，生成的样本**自带编号图**（01/02/03/04），
+点开弹窗看编号就知道哪种形态出图；包内 `README.md` 逐步操作与判定口径都写好了，
+实测结果回填记录表即可，不用再读本文前半段的调研细节。
+
 ---
 
 ## 一、结论速览
