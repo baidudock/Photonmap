@@ -221,25 +221,30 @@ def test_cli_skip_flag_disables_check(photo_dir, tmp_path, monkeypatch, capsys):
     assert "自检" not in capsys.readouterr().out
 
 
-def test_check_not_run_for_base64_mode(photo_dir, tmp_path, monkeypatch):
-    """base64 / none 没有公网地址，别去探。"""
+@pytest.mark.parametrize("mode", ["base64", "none"])
+def test_check_not_run_for_non_url_modes(photo_dir, tmp_path, monkeypatch, caplog, mode):
+    """base64 / none 没有公网地址，别去探，更不能拿 None 去拼 URL。"""
 
     def boom(*_args, **_kwargs):
-        raise AssertionError("base64 模式不该发请求")
+        raise AssertionError(f"{mode} 模式不该发请求")
 
     monkeypatch.setattr(earth_web, "check_image_url", boom)
+    out = tmp_path / "out"
     assert (
         main(
             [
                 "export",
                 str(photo_dir),
                 "-o",
-                str(tmp_path / "out"),
+                str(out),
                 "-f",
                 "earth_web",
                 "--image-mode",
-                "base64",
+                mode,
             ]
         )
         == 0
     )
+    # CLI 的导出异常只 log.error 并继续，退出码仍是 0 —— 必须检查文件真的出来了
+    assert (out / "earth_web.kml").exists(), caplog.text
+    assert "导出 earth_web 失败" not in caplog.text

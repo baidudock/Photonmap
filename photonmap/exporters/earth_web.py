@@ -283,7 +283,12 @@ class EarthWebExporter(BaseExporter):
 
             # url 模式填错前缀时，导入后所有弹窗都是空白、几乎没法反查。
             # 挑一张真的会写进 KML 的缩略图探一下；失败只警告，不拦着出文件。
-            if self.verify_image_url and prepared and prepared[0].thumbnail:
+            if (
+                self.image_mode == "url"
+                and self.verify_image_url
+                and prepared
+                and prepared[0].thumbnail
+            ):
                 url = self.image_base_url + quote(Path(prepared[0].thumbnail).name)
                 self.image_url_check = check_image_url(url)
                 if not self.image_url_check.ok:
