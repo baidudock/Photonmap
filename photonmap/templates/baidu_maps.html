@@ -114,6 +114,9 @@
 <script>
 /* ---- 消息缓冲：SDK 就绪前收到的 postMessage 先存队列，就绪后回放 ---- */
 var _pmMsgBuffer = [];
+/* 发给父页面的目标 origin：静态导出走 file:// 时只能 '*' */
+const PARENT_ORIGIN = (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+  ? window.location.origin : '*';
 var _pmMsgFlushed = false;
 function postToParent(message) {
   if (window.parent === window) return;
@@ -133,9 +136,6 @@ function _pmFlushBuffer() {
 /* ---- 主逻辑：SDK 就绪回调里执行 ---- */
 window._pmOnBaiduReady = function () {
   const LIVE = {{ options.live|tojson }};
-  /* 发给父页面的目标 origin：静态导出走 file:// 时只能 '*' */
-  const PARENT_ORIGIN = (window.location.protocol === 'http:' || window.location.protocol === 'https:')
-    ? window.location.origin : '*';
 
   let PHOTOS = {{ photos|tojson }};
   let PENDING = {{ (pending or [])|tojson }};
@@ -823,6 +823,7 @@ window.addEventListener('message', function (event) {
 
 /* 刷新缓冲区：SDK 就绪后把之前收到的消息回放给父页面 */
 _pmFlushBuffer();
+};
 </script>
 </body>
 </html>

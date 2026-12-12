@@ -124,6 +124,9 @@
 <script>
 /* ---- 消息缓冲：SDK 就绪前收到的 postMessage 先存队列，就绪后回放 ---- */
 var _pmMsgBuffer = [];
+/* 发给父页面的目标 origin：静态导出走 file:// 时只能 '*' */
+const PARENT_ORIGIN = (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+  ? window.location.origin : '*';
 var _pmMsgFlushed = false;
 function postToParent(message) {
   if (window.parent === window) return;
@@ -143,9 +146,6 @@ function _pmFlushBuffer() {
 /* ---- 主逻辑：SDK 就绪回调里执行 ---- */
 window._pmOnAMapReady = function () {
   const LIVE = {{ options.live|tojson }};
-  /* 发给父页面的目标 origin：静态导出走 file:// 时只能 '*' */
-  const PARENT_ORIGIN = (window.location.protocol === 'http:' || window.location.protocol === 'https:')
-    ? window.location.origin : '*';
 
   let PHOTOS = {{ photos|tojson }};
   const PENDING = {{ (pending or [])|tojson }};
@@ -178,11 +178,6 @@ window._pmOnAMapReady = function () {
   const adapter = {
     container: document.getElementById('map'),
     getZoom: function () { return map.getZoom(); },
-    /* 把地图移到某个点（播放轨迹时用）。zoom 不给就保持当前级别。 */
-    panTo: function (lat, lon, zoom) {
-      if (typeof zoom === 'number') map.setZoomAndCenter(zoom, [lon, lat]);
-      else map.setCenter([lon, lat]);
-    },
     toPixel: function (lat, lon) {
       const pixel = map.lngLatToContainer(new AMap.LngLat(lat, lon));
       return { x: pixel.x, y: pixel.y };
@@ -408,645 +403,308 @@ window._pmOnAMapReady = function () {
       const lng = pts.reduce(function (a, p) { return a + p.lon / pts.length; }, 0);
       const lat = pts.reduce(function (a, p) { return a + p.lat / pts.length; }, 0);
       map.setZoomAndCenter(zoom, [lng, lat]);
-    }
-  });
-
-  /* 聚类视图：把同一坐标的多张照片合并显示，放大到一定级别自动散开 */
-  /* 轨迹播放：按拍摄时间依次走过每一张照片。
-   公共逻辑在 photo_map.js 的 createTour 里，这里只给适配器与「打开大图」的回调。 */
-const tour = PhotoMap.createTour({
-  adapter: adapter,
-  onOpenPhoto: function (photo) {
-    const index = PHOTOS.findIndex(function (p) { return p.key === photo.key; });
-    if (index >= 0) lightbox.open(index);
-  }
-});
-
-const clusterView = new PhotoMap.ClusterView(PHOTOS, adapter, {
-    onSelect: function (photoIndex, indices, scoped) {
-      /* 聚类用的是可能被过滤的 activePhotos，胶片栏按 PHOTOS 下标取照片 */
-      const index = PHOTOS.indexOf(activePhotos[photoIndex]);
-      if (list && index >= 0) PhotoMap.highlight(list, index);
-      if (scoped) {
-        /* 散开的簇（圈内）：直接以子集打开灯箱，不弹胶卷 */
-        const mapped = indices
-          .map(function (i) { return PHOTOS.indexOf(activePhotos[i]); })
-          .filter(function (i) { return i >= 0; });
-        const at = mapped.indexOf(index);
-        lightbox.setPhotos(mapped.map(function (i) { return PHOTOS[i]; }), at >= 0 ? at : 0);
-        return;
-      }
-      if (indices.length < 2) {
-        lightbox.open(index);
-        return;
-      }
-      const mapped = indices
-        .map(function (i) { return PHOTOS.indexOf(activePhotos[i]); })
-        .filter(function (i) { return i >= 0; });
-      currentCluster = mapped;
-      strip.open(mapped);
     },
-    createMarker: adapter.createMarker,
-    createVideoMarker: adapter.createVideoMarker,
-    setMarkerVisible: adapter.setMarkerVisible,
-    removeMarker: adapter.removeMarker,
-    setMarkerPosition: adapter.setMarkerPosition
+    canEdit: LIVE,
+    onMoveSelected: LIVE ? function (indices) {
+      const keys = indices.map(function (i) { return PHOTOS[i] && PHOTOS[i].key; })
+                          .filter(Boolean);
+      if (!keys.length) return;
+      postToParent({ type: 'photonmap:move-photos', keys: keys });
+    } : null,
+    onAddPhotos: LIVE ? function (indices) {
+      const point = medianPoint(indices);
+      if (!point) return;
+      const first = PHOTOS[indices[0]] || {};
+      postToParent({
+        type: 'photonmap:add-photos',
+        lat: point.lat, lon: point.lon, system: COORD_SYSTEM,
+        folder: first.folder || ''
+      });
+    } : null,
+    onTrashSelected: LIVE ? function (indices) {
+      const keys = indices.map(function (i) { return PHOTOS[i] && PHOTOS[i].key; })
+                          .filter(Boolean);
+      if (!keys.length) return;
+      postToParent({ type: 'photonmap:trash-photos', keys: keys });
+    } : null
   });
 
-  /* serve 模式：父页面推送完整 PHOTOS 替换 */
-  window.addEventListener('message', function (event) {
-    if (event.origin !== PARENT_ORIGIN && PARENT_ORIGIN !== '*') return;
-    const data = event.data;
-    if (!data || !data.type) return;
-
-    if (data.type === 'photonmap:photos') {
-      PHOTOS = data.photos;
-      lightbox.setPhotos(PHOTOS);
-      clusterView.update(PHOTOS);
-    } else if (data.type === 'photonmap:pending') {
-      clusterView.setPending(data.pending || []);
-    } else if (data.type === 'photonmap:coord-system') {
-      clusterView.setCoordSystem(data.system);
-    } else if (data.type === 'photonmap:edit-location') {
-      const photo = PHOTOS.find(function (p) { return p.key === data.key; });
-      if (!photo) return;
-      removeEditMarker();
-      editMarker = adapter.createMarker(data.lat, data.lon, photo, function () {}, -1);
-      map.setCenter([data.lon, data.lat]);
-    } else if (data.type === 'photonmap:load-geofiles') {
-      if (data.geofiles) {
-        geo.clear();
-        data.geofiles.forEach(function (gf) { geo.addGeoFile(gf); });
-      }
-    } else if (data.type === 'photonmap:toggle-geo') {
-      adapter.setGeoVisible(data.visible);
-    } else if (data.type === 'photonmap:add-photos') {
-      // serve 模式由壳页面处理
+  /* 一组照片的中心点：取中位数而不是均值，抗离群点 */
+  function medianPoint(indices) {
+    const rows = indices.map(function (i) { return PHOTOS[i]; })
+      .filter(function (p) { return p && isFinite(p.lat) && isFinite(p.lon); });
+    if (!rows.length) return null;
+    function median(list) {
+      const sorted = list.slice().sort(function (a, b) { return a - b; });
+      const mid = sorted.length >> 1;
+      return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
     }
+    return {
+      lat: median(rows.map(function (p) { return p.lat; })),
+      lon: median(rows.map(function (p) { return p.lon; }))
+    };
+  }
+
+  /* 聚类输入：可能被过滤的照片子集。百度模板有「照片/视频」开关，
+     高德页没有开关，但 onDrag / onMarkerContext 也按它映射下标，
+     所以这里必须定义并在 applyPhotos 里同步，否则拖动标记直接抛错。 */
+  let activePhotos = PHOTOS.slice();
+
+  /* 点地图空白处自动收起胶卷 */
+  map.on('click', function () { strip.close(); });
+
+  const clusterView = new PhotoMap.ClusterView(activePhotos, adapter, {
+    gap: 80,
+    onSelect: function (photoIndex, group, scoped) {
+      if (list) PhotoMap.highlight(list, photoIndex);
+      /* 散开的圈：直接开灯箱，上一张/下一张只在这一圈的照片里循环，不弹胶卷 */
+      if (scoped) {
+        const subset = group.map(function (i) { return PHOTOS[i]; }).filter(Boolean);
+        const at = group.indexOf(photoIndex);
+        lightbox.setPhotos(subset, at >= 0 ? at : 0);
+        return;
+      }
+      if (group.length < 2) {
+        lightbox.open(photoIndex);
+        return;
+      }
+      currentCluster = group;
+      stripZoomBefore = map.getZoom();
+      strip.open(group);
+    },
+    onDrag: LIVE ? function (photoIndex, point) {
+      onPhotoDragged(PHOTOS.indexOf(activePhotos[photoIndex]), point);
+    } : null,
+    onMarkerContext: LIVE ? function (index, cx, cy) {
+      photoMenu(cx, cy, activePhotos[index], false);
+    } : null
   });
 
-  /* 侧栏列表：列表项点击 -> 高亮对应标记 */
+  /* 待确认定位的照片：按候选位置显示一个带「?」角标的标记 */
+  const pendingView = new PhotoMap.PendingView(PENDING, adapter, {
+    onSelect: function (photoIndex, photo) {
+      if (window.parent && window.parent !== window) {
+        postToParent({ type: 'photonmap:pending-click', key: photo.key });
+      }
+    },
+    onMarkerContext: LIVE ? function (index, cx, cy) {
+      photoMenu(cx, cy, PENDING[index], true);
+    } : null
+  });
+
+  function fitAll() {
+    if (!PHOTOS.length) return;
+    if (PhotoMap.coordCount(PHOTOS) === 1) {
+      map.setZoomAndCenter(15, [PHOTOS[0].lon, PHOTOS[0].lat]);
+    } else {
+      const overlays = PHOTOS.map(function (p) { return new AMap.LngLat(p.lat, p.lon); });
+      map.setFitView(overlays, false, [60, 60, 60, 60]);
+    }
+  }
+
+  let fitted = false;
+
+  function applyPhotos(rows, pendingRows) {
+    PHOTOS = rows;
+    lightbox.setAllPhotos(PHOTOS);
+    strip.setPhotos(PHOTOS);
+    if (list) {
+      const scroll = list.scrollTop;
+      PhotoMap.renderList(list, PHOTOS, function (i) {
+        lightbox.open(i);
+        map.setZoomAndCenter(map.getZoom(), [PHOTOS[i].lon, PHOTOS[i].lat]);
+      });
+      list.scrollTop = scroll;
+    }
+    activePhotos = PHOTOS.slice();
+    clusterView.setPhotos(activePhotos);
+    pendingView.setPhotos(pendingRows || []);
+    if (!fitted && PHOTOS.length) {
+      fitted = true;
+      fitAll();
+    }
+  }
+
+  {% if not options.live %}
   if (list) {
-    /* 用 PhotoMap.renderList —— PhotoMap.List 这个导出并不存在，
-       写成 PhotoMap.List.mount 会在 serve 模式直接抛 TypeError。 */
     PhotoMap.renderList(list, PHOTOS, function (i) {
       lightbox.open(i);
-      clusterView.select(i);
+      map.setZoomAndCenter(map.getZoom(), [PHOTOS[i].lon, PHOTOS[i].lat]);
     });
   }
+  fitAll();
+  {% else %}
+  let version = {{ version|tojson }};
 
-  /* 待确认视图：PENDING 为空时不挂载 */
-  if (PENDING && PENDING.length) {
-    PhotoMap.Pending.mount(document.getElementById('map'), adapter, PENDING, {
-      coordLabel: COORD_LABEL,
-      onConfirm: function (candidate) {
-        postToParent({ type: 'photonmap:confirm-pending', candidate: candidate });
+  async function loadPhotos(system, force) {
+    const res = await fetch('/api/photos?system=' + system, { cache: 'no-store' });
+    const data = await res.json();
+    if ((data.system || system) !== COORD_SYSTEM) return;
+    if (force || data.version !== version) {
+      version = data.version;
+      applyPhotos(data.photos || [], data.pending || []);
+    }
+  }
+
+  async function poll() {
+    try {
+      await loadPhotos(COORD_SYSTEM, false);
+    } catch (err) {
+      /* 服务暂时不可用，等下一轮 */
+    }
+    setTimeout(poll, POLL_MS);
+  }
+
+  applyPhotos(PHOTOS, PENDING);
+  poll();
+  {% endif %}
+
+  /* ---------------------------------------------------------------- 拖动标记改位置 */
+  let dragPending = null;
+  const dragBar = document.getElementById('pm-drag-bar');
+  const dragText = dragBar.querySelector('.pm-drag-text');
+  const dragSave = dragBar.querySelector('.pm-drag-save');
+  const dragCancel = dragBar.querySelector('.pm-drag-cancel');
+
+  function onPhotoDragged(photoIndex, point) {
+    if (!LIVE) return;
+    const photo = PHOTOS[photoIndex];
+    if (!photo || !photo.key) return;
+    dragPending = {
+      index: photoIndex,
+      key: photo.key,
+      lat: point.lat,
+      lon: point.lon,
+      from: [photo.lat, photo.lon]
+    };
+    dragText.textContent = '移动到 ' + point.lat.toFixed(6) + ', ' + point.lon.toFixed(6) + '？';
+    dragSave.disabled = false;
+    dragCancel.disabled = false;
+    dragBar.hidden = false;
+  }
+
+  function cancelDrag() {
+    if (dragPending) {
+      /* 用 getMarker 而不是直接摸 markers[]：懒加载下标记可能被回收过，
+         直接拿会拿到 null，标记就回不到原位了。 */
+      const handle = clusterView.getMarker(dragPending.index);
+      if (handle && adapter.setMarkerPosition) {
+        adapter.setMarkerPosition(handle, dragPending.from[0], dragPending.from[1]);
       }
-    });
+    }
+    dragPending = null;
+    dragBar.hidden = true;
   }
 
-  /* 恢复父页面可能已缓存的地理文件 */
+  dragSave.addEventListener('click', function () {
+    if (!dragPending) return;
+    const pending = dragPending;
+    dragSave.disabled = true;
+    dragCancel.disabled = true;
+    dragText.textContent = '保存中…';
+    postToParent({
+      type: 'photonmap:drag-move',
+      key: pending.key,
+      lat: pending.lat,
+      lon: pending.lon,
+      system: COORD_SYSTEM
+    });
+  });
+
+  dragCancel.addEventListener('click', cancelDrag);
+
+  /* 壳页面来的消息 */
   window.addEventListener('message', function (event) {
-    if (event.origin !== PARENT_ORIGIN && PARENT_ORIGIN !== '*') return;
+    /* 只认同源父页面发来的消息 */
+    if (event.origin !== window.location.origin) return;
+    if (window.parent !== window && event.source !== window.parent) return;
     const data = event.data;
-    if (data && data.type === 'photonmap:restore-geofiles' && data.geofiles) {
-      data.geofiles.forEach(function (gf) { geo.addGeoFile(gf); });
+    if (!data) return;
+    /* 拖动保存的结果：成功就收起确认条，失败恢复原位置 */
+    if (data.type === 'photonmap:move-result') {
+      if (!dragPending) return;
+      if (data.ok) {
+        dragPending = null;
+        dragBar.hidden = true;
+      } else {
+        alert('保存失败：' + (data.error || '未知错误'));
+        cancelDrag();
+      }
+      return;
+    }
+    /* 视频首帧由壳页面截取并缓存，这里只换掉标记图标 */
+    if (data.type === 'photonmap:thumb-ready') {
+      const selector = 'img[data-pm-key="' +
+        (window.CSS && CSS.escape ? CSS.escape(data.key || '') : data.key || '') + '"]';
+      document.querySelectorAll(selector).forEach(function (img) { img.src = data.thumb; });
+      return;
+    }
+    /* 地址搜索的结果：给的是 WGS-84，落到当前底图的基准上再定位 */
+    if (data.type === 'photonmap:goto') {
+      const point = PhotoMap.coord.convert(data.lat, data.lon, COORD_SYSTEM);
+      map.setZoomAndCenter(data.zoom || 16, [point.lon, point.lat]);
+      return;
+    }
+    if (data.type === 'photonmap:load-geofiles') {
+      geo.clear();
+      geo.loadEntries(data.entries || []);
+      /* 回一个确认：壳页面收到才算这条消息真的送到了。
+         以前壳页面「发出去就算数」，给还没就绪的 iframe 发消息会静默丢掉，
+         指纹却已经记上 —— 后面内容没变就再也不发，地点列表永远空着。 */
+      postToParent({ type: 'photonmap:geofiles-ack' });
+      return;
+    }
+    /* 就地改位置：在主地图上放一个可拖动的标记 */
+    if (data.type === 'photonmap:edit-start') {
+      if (!LIVE) return;
+      removeEditMarker();
+      editMarker = new AMap.Marker({
+        position: [data.lon, data.lat],
+        content: '<div class="pm-locate-pin"></div>',
+        offset: new AMap.Pixel(-9, -9),
+        draggable: true,
+        zIndex: 900
+      });
+      map.add(editMarker);
+      editMarker.on('dragend', function () {
+        const position = editMarker.getPosition();
+        postToParent({ type: 'photonmap:edit-point', lat: position.lat, lon: position.lng, system: COORD_SYSTEM });
+      });
+      map.setZoomAndCenter(Math.max(map.getZoom(), 16), [data.lon, data.lat]);
+      postToParent({ type: 'photonmap:edit-point', lat: data.lat, lon: data.lon, system: COORD_SYSTEM });
+      return;
+    }
+    if (data.type === 'photonmap:edit-move') {
+      if (!LIVE) return;
+      if (editMarker) {
+        editMarker.setPosition([data.lon, data.lat]);
+        map.setZoomAndCenter(Math.max(map.getZoom(), 16), [data.lon, data.lat]);
+        postToParent({ type: 'photonmap:edit-point', lat: data.lat, lon: data.lon, system: COORD_SYSTEM });
+      }
+      return;
+    }
+    if (data.type === 'photonmap:edit-end') {
+      if (!LIVE) return;
+      removeEditMarker();
+      return;
+    }
+    /* 壳页面问「地图现在看的是哪儿」→ 回 WGS-84 中心点 */
+    if (data.type === 'photonmap:get-view') {
+      const center = map.getCenter();
+      const wgs = PhotoMap.coord.convert(center.lat, center.lng, 'wgs84', COORD_SYSTEM);
+      postToParent({ type: 'photonmap:view', lat: wgs.lat, lon: wgs.lon, system: COORD_SYSTEM });
+      return;
+    }
+    /* 壳页面点了侧栏里的照片 → 由这边打开灯箱 */
+    if (data.type === 'photonmap:open-photo') {
+      const index = PHOTOS.findIndex(function (p) { return p.key === data.key; });
+      if (index >= 0) lightbox.open(index);
     }
   });
 
   /* 刷新缓冲区：SDK 就绪后把之前收到的消息回放给父页面 */
   _pmFlushBuffer();
 };
-
-/* 高德官方的控件：工具条（左下）、比例尺（右下）、路网/卫星切换（右上） */
-map.plugin(['AMap.ToolBar', 'AMap.MapType', 'AMap.Scale'], function () {
-  map.addControl(new AMap.ToolBar({ position: 'LB' }));
-  map.addControl(new AMap.Scale({ position: 'RB' }));
-  map.addControl(new AMap.MapType({ defaultType: 0, position: 'RT' }));
-});
-
-/* 地图适配器：把三套地图各自的坐标/像素 API 抹平成同一套接口。
-   高德的坐标数组是 [lng, lat]，和本项目内部的 (lat, lon) 相反 —— 翻转只在这里做。 */
-const adapter = {
-  container: document.getElementById('map'),
-  getZoom: function () { return map.getZoom(); },
-  toPixel: function (lat, lon) {
-    const pixel = map.lngLatToContainer(new AMap.LngLat(lat, lon));
-    return { x: pixel.x, y: pixel.y };
-  },
-  fromPixel: function (x, y) {
-    const ll = map.containerToLngLat(new AMap.Pixel(x, y));
-    return { lat: ll.lat, lon: ll.lng };
-  },
-  createMarker: function (lat, lon, photo, onClick, zIndexOffset, onContextMenu) {
-    const markerSrc = photo.marker || (photo.kind === 'video' ? PhotoMap.VIDEO_PLACEHOLDER : '');
-    const marker = new AMap.Marker({
-      position: [lon, lat],
-      content: '<img class="pm-marker-img" loading="lazy" decoding="async" src="' +
-        PhotoMap.esc(markerSrc) + '" alt="" />',
-      offset: new AMap.Pixel(-32, -32),
-      zIndex: zIndexOffset || 0,
-      cursor: 'pointer'
-    });
-    marker.on('click', onClick);
-    map.add(marker);
-    return marker;
-  },
-  createVideoMarker: function (lat, lon, photo, onClick) {
-    const markerSrc = photo.marker || PhotoMap.VIDEO_PLACEHOLDER;
-    const marker = new AMap.Marker({
-      position: [lon, lat],
-      content: '<img class="pm-marker-img pm-video-marker" loading="lazy" decoding="async" src="' +
-        PhotoMap.esc(markerSrc) + '" alt="" />',
-      offset: new AMap.Pixel(-32, -32),
-      cursor: 'pointer'
-    });
-    marker.on('click', onClick);
-    map.add(marker);
-    return marker;
-  },
-  setMarkerPosition: function (marker, lat, lon) { marker.setPosition([lon, lat]); },
-  setMarkerDraggable: function (marker, draggable, onDrop) {
-    if (!marker) return;
-    if (draggable) {
-      marker.setDraggable(true);
-      marker.on('dragend', function () {
-        const position = marker.getPosition();
-        onDrop({ lat: position.lat, lon: position.lng });
-      });
-    } else {
-      marker.setDraggable(false);
-    }
-  },
-  setMarkerVisible: function (marker, visible) {
-    if (visible) marker.show();
-    else marker.hide();
-  },
-  removeMarker: function (marker) { map.remove(marker); },
-  onZoomChange: function (cb) {
-    map.on('zoomend', cb);
-    return function () { map.off('zoomend', cb); };
-  },
-  onMove: function (cb) {
-    map.on('mapmove', cb);
-    return function () { map.off('mapmove', cb); };
-  },
-  /* ---------------- 导入的地理内容 ---------------- */
-  createGeoPoint: function (lat, lon, style, onClick) {
-    const marker = new AMap.Marker({
-      position: [lon, lat],
-      content: '<div class="pm-geo-dot"></div>',
-      offset: new AMap.Pixel(-6, -6),
-      cursor: 'pointer'
-    });
-    if (onClick) marker.on('click', onClick);
-    map.add(marker);
-    geoHandles.push(marker);
-    return marker;
-  },
-  createGeoLine: function (coords, style) {
-    const line = new AMap.Polyline({
-      path: coords.map(function (c) { return [c[1], c[0]]; }),
-      strokeColor: style.color,
-      strokeWeight: style.width,
-      strokeOpacity: 0.9,
-      zIndex: 50
-    });
-    map.add(line);
-    geoHandles.push(line);
-    return line;
-  },
-  createGeoArea: function (coords, style) {
-    const area = new AMap.Polygon({
-      path: coords.map(function (c) { return [c[1], c[0]]; }),
-      strokeColor: style.color,
-      strokeWeight: style.width,
-      fillColor: style.fill,
-      fillOpacity: 0.35,
-      zIndex: 40
-    });
-    map.add(area);
-    geoHandles.push(area);
-    return area;
-  },
-  removeGeo: function (handle) {
-    map.remove(handle);
-    const index = geoHandles.indexOf(handle);
-    if (index >= 0) geoHandles.splice(index, 1);
-  },
-  fitBounds: function (minLat, minLon, maxLat, maxLon) {
-    map.setFitView([
-      new AMap.LngLat(minLat, minLon),
-      new AMap.LngLat(maxLat, maxLon)
-    ], false, [60, 60, 60, 60]);
-  },
-  setGeoVisible: function (visible) {
-    geoHandles.forEach(function (handle) {
-      if (visible) handle.show();
-      else handle.hide();
-    });
-  }
-};
-
-/* 导入地理文件：解析与绘制都在 geo_import.js 里 */
-const geo = PhotoMap.Geo.mount(document.getElementById('map'), adapter, {
-  convert: PhotoMap.coord.convert,
-  system: COORD_SYSTEM,
-  live: LIVE,
-  /* serve 模式 PHOTOS 会被整体替换，导出时现取，不能用挂载时的引用 */
-  getPhotos: function () { return PHOTOS; },
-  /* 有服务端：导入统一入库到服务端注册表（重启后仍在），
-     文件本体由地图页递给壳页面 */
-  persist: true,
-  /* 地图左上角「导入」按钮选好的文件交给壳页面入库。
-     相对路径单独带上：postMessage 的结构化克隆不保留 webkitRelativePath。 */
-  onPickFiles: function (files) {
-    postToParent({ type: 'photonmap:geo-files-picked', files: files });
-  },
-  /* 导入的地点列表交给壳页面显示在左侧栏 */
-  onPlaces: function (places) { postToParent({ type: 'photonmap:places', places: places }); }
-});
-
-/* 照片密度热力图：四引擎共用 photo_map.js 的实现，走 adapter 投影 */
-PhotoMap.createHeatmap(adapter.container, adapter, function () { return PHOTOS; });
-
-/* ---------------------------------------------------------------- 右键菜单
-   只有 live 模式有写盘的通路：菜单画在 iframe 里，动作一律 postToParent 交给壳页面。 */
-let suppressMapMenuUntil = 0;
-const menu = LIVE ? new PhotoMap.ContextMenu() : null;
-
-function copyCoord(lat, lon) {
-  const text = Number(lat).toFixed(6) + ', ' + Number(lon).toFixed(6);
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(
-      function () { PhotoMap.toast('已复制坐标 ' + text); },
-      function () { PhotoMap.toast('坐标 ' + text); }
-    );
-  } else {
-    PhotoMap.toast('坐标 ' + text);
-  }
-}
-
-function photoMenu(clientX, clientY, photo, pending) {
-  if (!menu || !photo || !photo.key) return;
-  suppressMapMenuUntil = Date.now() + 250;
-  const point = pending ? photo.candidate : photo;
-  menu.open(clientX, clientY, [
-    { label: pending ? '定位到这里…' : '改动位置', onSelect: function () {
-        postToParent({ type: 'photonmap:edit-location', key: photo.key });
-      } },
-    { label: '复制坐标',
-      disabled: !(point && isFinite(point.lat) && isFinite(point.lon)),
-      onSelect: function () { copyCoord(point.lat, point.lon); } },
-    { label: '删除照片', danger: true, onSelect: function () {
-        postToParent({ type: 'photonmap:trash-photos', keys: [photo.key] });
-      } }
-  ]);
-}
-
-if (LIVE) {
-  const container = document.getElementById('map');
-  container.addEventListener('contextmenu', function (event) {
-    event.preventDefault();
-    if (Date.now() < suppressMapMenuUntil) return;
-    const rect = container.getBoundingClientRect();
-    const point = adapter.fromPixel(event.clientX - rect.left, event.clientY - rect.top);
-    if (!point) return;
-    menu.open(event.clientX, event.clientY, [
-      { label: '在这里添加照片', onSelect: function () {
-          postToParent({
-            type: 'photonmap:add-photos',
-            lat: point.lat, lon: point.lon, system: COORD_SYSTEM
-          });
-        } },
-      { label: '复制坐标', onSelect: function () { copyCoord(point.lat, point.lon); } }
-    ]);
-  });
-}
-
-/* 就地改位置用的标记 */
-let editMarker = null;
-function removeEditMarker() {
-  if (editMarker) { map.remove(editMarker); editMarker = null; }
-}
-
-let currentCluster = null;
-/* 打开胶卷时的缩放级别：「返回」回到它，不把地图缩小 */
-let stripZoomBefore = null;
-
-const strip = new PhotoMap.Filmstrip(PHOTOS, {
-  onPick: function (k, photoIndex, indices) {
-    const group = (indices && indices.length) ? indices : [photoIndex];
-    const subset = group.map(function (idx) { return PHOTOS[idx]; }).filter(Boolean);
-    const at = group.indexOf(photoIndex);
-    lightbox.setPhotos(subset, at >= 0 ? at : 0);
-  },
-  onClose: function () { currentCluster = null; },
-  onReturn: function () {
-    if (!currentCluster || !currentCluster.length) return;
-    const pts = currentCluster.map(function (i) { return PHOTOS[i]; }).filter(Boolean);
-    if (!pts.length) return;
-    /* 回到打开胶卷时的缩放级别，只挪位置不缩小 */
-    const zoom = stripZoomBefore === null ? map.getZoom() : stripZoomBefore;
-    if (pts.length === 1) {
-      map.setZoomAndCenter(zoom, [pts[0].lon, pts[0].lat]);
-      return;
-    }
-    const lng = pts.reduce(function (a, p) { return a + p.lon / pts.length; }, 0);
-    const lat = pts.reduce(function (a, p) { return a + p.lat / pts.length; }, 0);
-    map.setZoomAndCenter(zoom, [lng, lat]);
-  },
-  canEdit: LIVE,
-  onMoveSelected: LIVE ? function (indices) {
-    const keys = indices.map(function (i) { return PHOTOS[i] && PHOTOS[i].key; })
-                        .filter(Boolean);
-    if (!keys.length) return;
-    postToParent({ type: 'photonmap:move-photos', keys: keys });
-  } : null,
-  onAddPhotos: LIVE ? function (indices) {
-    const point = medianPoint(indices);
-    if (!point) return;
-    const first = PHOTOS[indices[0]] || {};
-    postToParent({
-      type: 'photonmap:add-photos',
-      lat: point.lat, lon: point.lon, system: COORD_SYSTEM,
-      folder: first.folder || ''
-    });
-  } : null,
-  onTrashSelected: LIVE ? function (indices) {
-    const keys = indices.map(function (i) { return PHOTOS[i] && PHOTOS[i].key; })
-                        .filter(Boolean);
-    if (!keys.length) return;
-    postToParent({ type: 'photonmap:trash-photos', keys: keys });
-  } : null
-});
-
-/* 一组照片的中心点：取中位数而不是均值，抗离群点 */
-function medianPoint(indices) {
-  const rows = indices.map(function (i) { return PHOTOS[i]; })
-    .filter(function (p) { return p && isFinite(p.lat) && isFinite(p.lon); });
-  if (!rows.length) return null;
-  function median(list) {
-    const sorted = list.slice().sort(function (a, b) { return a - b; });
-    const mid = sorted.length >> 1;
-    return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-  }
-  return {
-    lat: median(rows.map(function (p) { return p.lat; })),
-    lon: median(rows.map(function (p) { return p.lon; }))
-  };
-}
-
-/* 点地图空白处自动收起胶卷 */
-map.on('click', function () { strip.close(); });
-
-const clusterView = new PhotoMap.ClusterView(PHOTOS, adapter, {
-  gap: 80,
-  onSelect: function (photoIndex, group, scoped) {
-    if (list) PhotoMap.highlight(list, photoIndex);
-    /* 散开的圈：直接开灯箱，上一张/下一张只在这一圈的照片里循环，不弹胶卷 */
-    if (scoped) {
-      const subset = group.map(function (i) { return PHOTOS[i]; }).filter(Boolean);
-      const at = group.indexOf(photoIndex);
-      lightbox.setPhotos(subset, at >= 0 ? at : 0);
-      return;
-    }
-    if (group.length < 2) {
-      lightbox.open(photoIndex);
-      return;
-    }
-    currentCluster = group;
-    stripZoomBefore = map.getZoom();
-    strip.open(group);
-  },
-  onDrag: LIVE ? function (photoIndex, point) {
-    onPhotoDragged(PHOTOS.indexOf(activePhotos[photoIndex]), point);
-  } : null,
-  onMarkerContext: LIVE ? function (index, cx, cy) {
-    photoMenu(cx, cy, activePhotos[index], false);
-  } : null
-});
-
-/* 待确认定位的照片：按候选位置显示一个带「?」角标的标记 */
-const pendingView = new PhotoMap.PendingView(PENDING, adapter, {
-  onSelect: function (photoIndex, photo) {
-    if (window.parent && window.parent !== window) {
-      postToParent({ type: 'photonmap:pending-click', key: photo.key });
-    }
-  },
-  onMarkerContext: LIVE ? function (index, cx, cy) {
-    photoMenu(cx, cy, PENDING[index], true);
-  } : null
-});
-
-function fitAll() {
-  if (!PHOTOS.length) return;
-  if (PhotoMap.coordCount(PHOTOS) === 1) {
-    map.setZoomAndCenter(15, [PHOTOS[0].lon, PHOTOS[0].lat]);
-  } else {
-    const overlays = PHOTOS.map(function (p) { return new AMap.LngLat(p.lat, p.lon); });
-    map.setFitView(overlays, false, [60, 60, 60, 60]);
-  }
-}
-
-let fitted = false;
-
-function applyPhotos(rows, pendingRows) {
-  PHOTOS = rows;
-  lightbox.setAllPhotos(PHOTOS);
-  strip.setPhotos(PHOTOS);
-  if (list) {
-    const scroll = list.scrollTop;
-    PhotoMap.renderList(list, PHOTOS, function (i) {
-      lightbox.open(i);
-      map.setZoomAndCenter(map.getZoom(), [PHOTOS[i].lon, PHOTOS[i].lat]);
-    });
-    list.scrollTop = scroll;
-  }
-  clusterView.setPhotos(PHOTOS);
-  pendingView.setPhotos(pendingRows || []);
-  if (!fitted && PHOTOS.length) {
-    fitted = true;
-    fitAll();
-  }
-}
-
-{% if not options.live %}
-if (list) {
-  PhotoMap.renderList(list, PHOTOS, function (i) {
-    lightbox.open(i);
-    map.setZoomAndCenter(map.getZoom(), [PHOTOS[i].lon, PHOTOS[i].lat]);
-  });
-}
-fitAll();
-{% else %}
-let version = {{ version|tojson }};
-
-async function loadPhotos(system, force) {
-  const res = await fetch('/api/photos?system=' + system, { cache: 'no-store' });
-  const data = await res.json();
-  if ((data.system || system) !== COORD_SYSTEM) return;
-  if (force || data.version !== version) {
-    version = data.version;
-    applyPhotos(data.photos || [], data.pending || []);
-  }
-}
-
-async function poll() {
-  try {
-    await loadPhotos(COORD_SYSTEM, false);
-  } catch (err) {
-    /* 服务暂时不可用，等下一轮 */
-  }
-  setTimeout(poll, POLL_MS);
-}
-
-applyPhotos(PHOTOS, PENDING);
-poll();
-{% endif %}
-
-/* ---------------------------------------------------------------- 拖动标记改位置 */
-let dragPending = null;
-const dragBar = document.getElementById('pm-drag-bar');
-const dragText = dragBar.querySelector('.pm-drag-text');
-const dragSave = dragBar.querySelector('.pm-drag-save');
-const dragCancel = dragBar.querySelector('.pm-drag-cancel');
-
-function onPhotoDragged(photoIndex, point) {
-  if (!LIVE) return;
-  const photo = PHOTOS[photoIndex];
-  if (!photo || !photo.key) return;
-  dragPending = {
-    index: photoIndex,
-    key: photo.key,
-    lat: point.lat,
-    lon: point.lon,
-    from: [photo.lat, photo.lon]
-  };
-  dragText.textContent = '移动到 ' + point.lat.toFixed(6) + ', ' + point.lon.toFixed(6) + '？';
-  dragSave.disabled = false;
-  dragCancel.disabled = false;
-  dragBar.hidden = false;
-}
-
-function cancelDrag() {
-  if (dragPending) {
-    /* 用 getMarker 而不是直接摸 markers[]：懒加载下标记可能被回收过，
-       直接拿会拿到 null，标记就回不到原位了。 */
-    const handle = clusterView.getMarker(dragPending.index);
-    if (handle && adapter.setMarkerPosition) {
-      adapter.setMarkerPosition(handle, dragPending.from[0], dragPending.from[1]);
-    }
-  }
-  dragPending = null;
-  dragBar.hidden = true;
-}
-
-dragSave.addEventListener('click', function () {
-  if (!dragPending) return;
-  const pending = dragPending;
-  dragSave.disabled = true;
-  dragCancel.disabled = true;
-  dragText.textContent = '保存中…';
-  postToParent({
-    type: 'photonmap:drag-move',
-    key: pending.key,
-    lat: pending.lat,
-    lon: pending.lon,
-    system: COORD_SYSTEM
-  });
-});
-
-dragCancel.addEventListener('click', cancelDrag);
-
-/* 壳页面来的消息 */
-window.addEventListener('message', function (event) {
-  /* 只认同源父页面发来的消息 */
-  if (event.origin !== window.location.origin) return;
-  if (window.parent !== window && event.source !== window.parent) return;
-  const data = event.data;
-  if (!data) return;
-  /* 拖动保存的结果：成功就收起确认条，失败恢复原位置 */
-  if (data.type === 'photonmap:move-result') {
-    if (!dragPending) return;
-    if (data.ok) {
-      dragPending = null;
-      dragBar.hidden = true;
-    } else {
-      alert('保存失败：' + (data.error || '未知错误'));
-      cancelDrag();
-    }
-    return;
-  }
-  /* 视频首帧由壳页面截取并缓存，这里只换掉标记图标 */
-  if (data.type === 'photonmap:thumb-ready') {
-    const selector = 'img[data-pm-key="' +
-      (window.CSS && CSS.escape ? CSS.escape(data.key || '') : data.key || '') + '"]';
-    document.querySelectorAll(selector).forEach(function (img) { img.src = data.thumb; });
-    return;
-  }
-  /* 地址搜索的结果：给的是 WGS-84，落到当前底图的基准上再定位 */
-  if (data.type === 'photonmap:goto') {
-    const point = PhotoMap.coord.convert(data.lat, data.lon, COORD_SYSTEM);
-    map.setZoomAndCenter(data.zoom || 16, [point.lon, point.lat]);
-    return;
-  }
-  if (data.type === 'photonmap:load-geofiles') {
-    geo.clear();
-    geo.loadEntries(data.entries || []);
-    /* 回一个确认：壳页面收到才算这条消息真的送到了。
-       以前壳页面「发出去就算数」，给还没就绪的 iframe 发消息会静默丢掉，
-       指纹却已经记上 —— 后面内容没变就再也不发，地点列表永远空着。 */
-    postToParent({ type: 'photonmap:geofiles-ack' });
-    return;
-  }
-  /* 就地改位置：在主地图上放一个可拖动的标记 */
-  if (data.type === 'photonmap:edit-start') {
-    if (!LIVE) return;
-    removeEditMarker();
-    editMarker = new AMap.Marker({
-      position: [data.lon, data.lat],
-      content: '<div class="pm-locate-pin"></div>',
-      offset: new AMap.Pixel(-9, -9),
-      draggable: true,
-      zIndex: 900
-    });
-    map.add(editMarker);
-    editMarker.on('dragend', function () {
-      const position = editMarker.getPosition();
-      postToParent({ type: 'photonmap:edit-point', lat: position.lat, lon: position.lng, system: COORD_SYSTEM });
-    });
-    map.setZoomAndCenter(Math.max(map.getZoom(), 16), [data.lon, data.lat]);
-    postToParent({ type: 'photonmap:edit-point', lat: data.lat, lon: data.lon, system: COORD_SYSTEM });
-    return;
-  }
-  if (data.type === 'photonmap:edit-move') {
-    if (!LIVE) return;
-    if (editMarker) {
-      editMarker.setPosition([data.lon, data.lat]);
-      map.setZoomAndCenter(Math.max(map.getZoom(), 16), [data.lon, data.lat]);
-      postToParent({ type: 'photonmap:edit-point', lat: data.lat, lon: data.lon, system: COORD_SYSTEM });
-    }
-    return;
-  }
-  if (data.type === 'photonmap:edit-end') {
-    if (!LIVE) return;
-    removeEditMarker();
-    return;
-  }
-  /* 壳页面问「地图现在看的是哪儿」→ 回 WGS-84 中心点 */
-  if (data.type === 'photonmap:get-view') {
-    const center = map.getCenter();
-    const wgs = PhotoMap.coord.convert(center.lat, center.lng, 'wgs84', COORD_SYSTEM);
-    postToParent({ type: 'photonmap:view', lat: wgs.lat, lon: wgs.lon, system: COORD_SYSTEM });
-    return;
-  }
-  /* 壳页面点了侧栏里的照片 → 由这边打开灯箱 */
-  if (data.type === 'photonmap:open-photo') {
-    const index = PHOTOS.findIndex(function (p) { return p.key === data.key; });
-    if (index >= 0) lightbox.open(index);
-  }
-});
 </script>
 </body>
 </html>
