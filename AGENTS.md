@@ -27,9 +27,15 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
     `islzma*.exe` / `Languages\*.isl`）随展开一并带出。
   - `packaging\build_installer.ps1` 是旧版：把 Inno Setup **装进系统**，要管理员权限，
     末尾还有 `Read-Host` 等回车 —— CI 与后台任务里会卡住。新脚本取代它。
+- **只推 GitHub（2026-12-13 用户约定）**：源码与 tag 只推 `origin`；Gitee 的源码/tag 由
+  `.github/workflows/sync-gitee.yml` 在每次 push 后（及每日 02:30 定时）用 `--force --prune`
+  自动镜像，**不要再手动 `git push gitee`**（重复且与 workflow 的强推互相覆盖）。
+  该 workflow **只同步代码，不管 Release 与资产** —— 两端 Release 与安装包/绿色版仍由
+  `release_sync.py` 建与传。因 Gitee Release 按 tag/commit 建，脚本推完 GitHub 后会用
+  `wait_for_gitee_tag()` 只读轮询等 workflow 把 tag 镜像过去（默认最多 900s）再建 Release。
 - 发版同步：`GITEE_TOKEN=<令牌> .venv/Scripts/python.exe tools/release_sync.py --version <版本>`
   （先加 `--dry-run` 预览：完全离线、不联网不写）。脚本校验四处版本号一致、tag 指向 HEAD、
-  dist 下两个包齐全，推 `origin` / `gitee` 的 main 与 tag，创建或更新两端 Release 并上传
+  dist 下两个包齐全，推 `origin` 的 main 与 tag，创建或更新两端 Release 并上传
   绿色版 + 安装版，最后从 Gitee 下载回传校验 sha256。重跑安全：同名同大小附件跳过，
   `--force` 强制覆盖。`--skip-github` / `--skip-gitee` / `--skip-git` 可只跑一端。
   `--fix-gitee-prerelease` 把 Gitee Release 从预发布改为正式发布（默认只提醒不改）：
@@ -44,8 +50,8 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   （会影响你所有仓库）。代理端口每个会话都会变，别硬编码任何端口。
   **推荐入口是 `tools/run_release_sync.ps1`**（用户在自己终端跑）；令牌自动发现，
   顺序：环境变量 → `tmp/.gitee_token` → **Windows 凭据管理器** → 用户级注册表
-  `HKCU\Environment`。另有 `-SyncSource`（只快进 gitee 源码，不碰资产）与
-  `-FixGiteePrerelease` 两个开关。
+  `HKCU\Environment`。另有 `-SyncSource`（应急手动快进 gitee 源码，不碰资产；
+  正常情况下源码靠 workflow 自动同步，不需要它）与 `-FixGiteePrerelease` 两个开关。
   - **令牌的根治办法**：`.\tools\setup_gitee_token.ps1` 在用户终端粘贴一次，
     令牌存入 Windows 凭据管理器（DPAPI 加密，当前用户+当前机器才解得开）。
     之后**任何进程**（含双击的 exe、从别处启动的工作台）都能自动取到，

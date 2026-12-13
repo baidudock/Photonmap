@@ -819,7 +819,10 @@ def test_main_dry_run_has_no_side_effects(tmp_path, monkeypatch, capsys):
     assert rs.main(["--version", "9.9.9", "--dry-run"]) == 0
     output = capsys.readouterr().out
     assert "dry-run 结束" in output
-    assert "git push gitee main" in output
+    # 源码/tag 只推 GitHub；Gitee 源码靠 workflow，脚本只上传资产
+    assert "推 main 到 origin(GitHub) → git push origin main" in output
+    assert "git push gitee main" not in output
+    assert "等待 GitHub workflow 把 tag v9.9.9 同步到 Gitee" in output
     assert "未做任何改动" in output
 
 
@@ -1399,3 +1402,86 @@ def test_删附件_缺令牌直接失败(monkeypatch, capsys):
 
     assert rc == 1
     assert fake.deleted == []
+
+
+# --------------------------------------------------------------------------
+# 只推 GitHub + 等 Gitee tag 自动同步（2026-12-13 约定）
+# --------------------------------------------------------------------------
+
+def test_sync_git_only_pushes_origin(monkeypatch):
+    calls = []
+
+    class Recorder:
+        def run(self, cmd, label, **_kwargs):
+            calls.append(cmd)
+            return rs.subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    rs.sync_git(Recorder(), "0.2.16")
+
+    assert calls == [
+        ["git", "push", "origin", "main"],
+        ["git", "push", "origin", "v0.2.16"],
+    ]
+    assert all("gitee" not in cmd for cmd in calls)
+
+
+def test_wait_for_gitee_tag_dry_run_no_subprocess(monkeypatch):
+    """dry-run 只列计划，绝不执行外部命令。"""
+    class NoExternal:
+        CompletedProcess = rs.subprocess.CompletedProcess
+
+        @staticmethod
+        def run(*_args, **_kwargs):
+            raise AssertionError("等待 Gitee tag 时 dry-run 不该起子进程")
+
+    monkeypatch.setattr(rs, "subprocess", NoExternal)
+    runner = rs.Runner(dry_run=True, token=FAKE_TOKEN)
+    rs.wait_for_gitee_tag(runner, "0.2.16")
+    assert any("v0.2.16" in p for p in runner.planned)
+
+
+class _StubbingRunner:
+    """runner.run 的可编程替身：按调用次序返回预设 stdout。"""
+
+    def __init__(self, outputs):
+        self.outputs = list(outputs)
+        self.queries = []
+        self.ok_messages = []
+        self.dry_run = False
+        self.token = FAKE_TOKEN
+
+    def run(self, cmd, label, **kwargs):
+        self.queries.append((list(cmd), kwargs))
+        out = self.outputs.pop(0) if self.outputs else ""
+        return rs.subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    def say(self, message):
+        pass
+
+    def ok(self, message):
+        self.ok_messages.append(message)
+
+
+def test_wait_for_gitee_tag_polls_until_present(monkeypatch):
+    ref = "refs/tags/v0.2.16"
+    stub = _StubbingRunner([
+        "",  # 第一次还没同步
+        f"abc123\t{ref}\n",  # 第二次出现
+    ])
+    sleeps = []
+    monkeypatch.setattr(rs.time, "sleep", lambda s: sleeps.append(s))
+    rs.wait_for_gitee_tag(stub, "0.2.16", timeout=100, interval=7)
+
+    assert len(stub.queries) == 2
+    assert stub.queries[0][0] == ["git", "ls-remote", "--tags", "gitee", ref]
+    assert stub.queries[0][1].get("readonly") is True
+    assert sleeps == [7]
+    assert stub.ok_messages and "v0.2.16" in stub.ok_messages[-1]
+
+
+def test_wait_for_gitee_tag_times_out(monkeypatch):
+    stub = _StubbingRunner(["", "", ""])
+    monkeypatch.setattr(rs.time, "sleep", lambda _s: None)
+    # deadline 立即到：timeout=0，第一次查不到就超时
+    with pytest.raises(rs.ReleaseSyncError, match="Gitee 仍没有 tag v0.2.16"):
+        rs.wait_for_gitee_tag(stub, "0.2.16", timeout=0, interval=1)

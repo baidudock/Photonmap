@@ -1,6 +1,11 @@
 # -*- coding: utf-8 -*-
 """把已构建好的 PhotonMap 版本一键同步到 GitHub 与 Gitee。
 
+源码/tag 只推 GitHub（origin）；Gitee 的源码/tag 由
+.github/workflows/sync-gitee.yml 在每次 push 后（及每日定时）自动镜像。
+本脚本负责：GitHub Release + 两端资产上传 + Gitee Release（资产 workflow 不管）。
+建 Gitee Release 前会等 workflow 把 tag 同步到 Gitee（只读轮询，有超时）。
+
 职责边界：本脚本只负责「同步」，不改版本号、不构建产物。
 发版前请先完成：改四处版本号 → 提交 → 打 v<版本> tag → 用 build_exe.ps1 与
 packaging/build_installer.ps1 产出 dist 下两个包 → 写 tmp/release_notes_v<版本>.md
@@ -12,7 +17,8 @@ packaging/build_installer.ps1 产出 dist 下两个包 → 写 tmp/release_notes
     .venv\\Scripts\\python.exe tools\\release_sync.py --version 0.2.1 --dry-run
     .venv\\Scripts\\python.exe tools\\release_sync.py --version 0.2.1
 
-只同步源码与 tag、只发某一端时，用 --skip-github / --skip-gitee / --skip-git。
+只发某一端时用 --skip-github / --skip-gitee；--skip-git 跳过推源码/tag
+（补跑已发布版本、HEAD 已越过 tag 时用，此时不要求 tag == HEAD）。
 
 安全约定：
   * 令牌按「进程环境变量 → Windows 凭据管理器 → 用户级注册表环境变量 →
@@ -34,6 +40,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -856,10 +863,54 @@ class Gitee:
 # --------------------------------------------------------------------------
 
 def sync_git(runner: Runner, version: str) -> None:
+    """源码与 tag 只推 GitHub（origin）。
+
+    Gitee 的源码/tag 由 .github/workflows/sync-gitee.yml 在每次 push 后
+    （及每日定时）自动强推镜像，脚本不再手动推 gitee —— 两边都推会重复，
+    且 workflow 用 --force，可能与这里的推送互相覆盖。资产仍由 sync_gitee
+    上传（workflow 只同步代码，不管 Release 与附件）。
+    """
     tag = f"v{version}"
-    for remote in ("origin", "gitee"):
-        runner.run(["git", "push", remote, "main"], f"推 main 到 {remote}")
-        runner.run(["git", "push", remote, tag], f"推 tag {tag} 到 {remote}")
+    runner.run(["git", "push", "origin", "main"], "推 main 到 origin(GitHub)")
+    runner.run(["git", "push", "origin", tag], f"推 tag {tag} 到 origin(GitHub)")
+
+
+def wait_for_gitee_tag(
+    runner: Runner, version: str, timeout: int = 900, interval: int = 20,
+) -> None:
+    """等 GitHub 的自动同步 workflow 把 tag 镜像到 Gitee。
+
+    脚本不再手动推 gitee 源码/tag，改由 .github/workflows/sync-gitee.yml 在
+    push 后异步强推。但 Gitee 的 Release 是按 tag / target_commitish 建的 ——
+    tag 还没到 Gitee 就建 Release，轻则指向旧提交，重则接口报错。所以建
+    Gitee Release 前先轮询等到 tag 出现。
+
+    用只读的 git ls-remote 查询，不改任何远端状态。dry-run 下只列计划，
+    不执行外部命令（见 test_main_dry_run_has_no_side_effects）。
+    """
+    tag = f"v{version}"
+    ref = f"refs/tags/{tag}"
+    if runner.dry_run:
+        runner.plan(f"等待 GitHub workflow 把 tag {tag} 同步到 Gitee（只读轮询）")
+        return
+    runner.say(f"  → 等待 Gitee 自动同步 tag {tag}（最多 {timeout}s）")
+    deadline = time.monotonic() + timeout
+    while True:
+        proc = runner.run(
+            ["git", "ls-remote", "--tags", "gitee", ref],
+            f"查 Gitee 是否已有 tag {tag}",
+            readonly=True,
+        )
+        if ref in (proc.stdout or ""):
+            runner.ok(f"Gitee 已同步 tag {tag}")
+            return
+        if time.monotonic() >= deadline:
+            raise ReleaseSyncError(
+                f"等待 {timeout}s 后 Gitee 仍没有 tag {tag}；"
+                "请检查 GitHub Actions 的 Sync to Gitee 是否成功，"
+                "或确认仓库已启用该 workflow（必要时 --skip-gitee 先发 GitHub）"
+            )
+        time.sleep(interval)
 
 
 def sync_github(
@@ -1081,7 +1132,7 @@ def verify_gitee(runner: Runner, cfg: Config, version: str, assets: list[Path]) 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="把已构建好的 PhotonMap 版本同步到 GitHub 与 Gitee",
+        description="把已构建好的 PhotonMap 版本同步到 GitHub 与 Gitee（源码只推 GitHub，Gitee 由 workflow 镜像）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "前提：四处版本号已改、tag 已打并指向 HEAD、dist 下两个包已构建、\n"
@@ -1107,7 +1158,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不做任何写操作")
     parser.add_argument("--force", action="store_true", help="强制覆盖 Gitee 上同名附件")
     parser.add_argument("--allow-dirty", action="store_true", help="允许工作树有未提交改动")
-    parser.add_argument("--skip-git", action="store_true", help="跳过推源码/tag")
+    parser.add_argument("--skip-git", action="store_true", help="跳过推源码/tag 到 GitHub（补跑已发布版本时用）")
     parser.add_argument("--skip-github", action="store_true", help="跳过 GitHub Release")
     parser.add_argument("--skip-gitee", action="store_true", help="跳过 Gitee Release")
     parser.add_argument("--skip-verify", action="store_true", help="跳过下载回传 sha256 校验")
@@ -1346,6 +1397,8 @@ def main(argv: list[str] | None = None) -> int:
         if not cfg.skip_github:
             sync_github(runner, cfg, version, assets, notes, notes_path)
         if not cfg.skip_gitee:
+            # tag/源码靠 GitHub workflow 异步镜像到 Gitee，建 Release 前先等它到位
+            wait_for_gitee_tag(runner, version)
             sync_gitee(runner, cfg, version, assets, notes, commit)
             if not cfg.skip_verify:
                 verify_gitee(runner, cfg, version, assets)
