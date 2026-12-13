@@ -29,14 +29,21 @@ def safe_stem(path: Path) -> str:
 
 
 def _save_atomic(img, destination: Path, **options) -> None:
-    """先写临时文件再改名，避免留下半截文件被当成成品缓存。"""
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    """先写临时文件再改名，避免留下半截文件被当成成品缓存。
+
+    目录由调用方（ensure_thumbnails / ensure_marker_thumbnails / PhotoLibrary）
+    在每轮开头建一次；这里不再每张照片 mkdir，否则又是几百次 stat。
+    """
     temp = destination.with_name(destination.name + ".part")
+    moved = False
     try:
         img.save(temp, "JPEG", **options)
         replace_with_retry(temp, destination)
+        moved = True
     finally:
-        if temp.exists():
+        # 成功路径上 temp 已经被 replace 走了，再 exists() 是白跑一次 stat；
+        # 500 张缩略图 + 标记图就是 1000 次无意义的磁盘访问。
+        if not moved and temp.exists():
             discard(temp)
 
 
@@ -151,11 +158,13 @@ def prepare_full_image(source: Path, destination: Path, quality: int = 90) -> Pa
         destination.parent.mkdir(parents=True, exist_ok=True)
         if source.suffix.lower() in (".jpg", ".jpeg"):
             temp = destination.with_name(destination.name + ".part")
+            moved = False
             try:
                 shutil.copyfile(source, temp)
                 replace_with_retry(temp, destination)
+                moved = True
             finally:
-                if temp.exists():
+                if not moved and temp.exists():
                     discard(temp)
         else:
             with open_image(source) as img:

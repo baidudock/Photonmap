@@ -114,7 +114,7 @@ def test_模块与二进制齐全时通过(tmp_path):
     dist = _make_dist(
         tmp_path,
         modules=list(vp.REQUIRED_MODULES),
-        binaries=["ffmpeg-win-x86_64-v9.0.2.exe"],
+        binaries=["Python.Runtime.dll"],
     )
     assert vp.main(["--dist", str(dist)]) == 0
 
@@ -122,18 +122,26 @@ def test_模块与二进制齐全时通过(tmp_path):
 @needs_pyinstaller
 def test_缺模块时报错并指出缺哪个(tmp_path, capsys):
     modules = [m for m in vp.REQUIRED_MODULES if m != "piexif"]
-    dist = _make_dist(tmp_path, modules=modules, binaries=["ffmpeg-x.exe"])
+    dist = _make_dist(tmp_path, modules=modules, binaries=["Python.Runtime.dll"])
     assert vp.main(["--dist", str(dist)]) == 1
     err = capsys.readouterr().err
     assert "piexif" in err
 
 
 @needs_pyinstaller
-def test_缺ffmpeg二进制时报错(tmp_path, capsys):
+def test_缺pythonnet运行时报错(tmp_path, capsys):
     dist = _make_dist(tmp_path, modules=list(vp.REQUIRED_MODULES), binaries=[])
     assert vp.main(["--dist", str(dist)]) == 1
     err = capsys.readouterr().err
-    assert "ffmpeg" in err
+    assert "Python.Runtime.dll" in err
+
+
+@needs_pyinstaller
+def test_没有ffmpeg也算通过(tmp_path, capsys):
+    """ffmpeg 改成按需下载了，缺它不能再让打包校验变红。"""
+    dist = _make_dist(tmp_path, modules=list(vp.REQUIRED_MODULES), binaries=["Python.Runtime.dll"])
+    assert vp.main(["--dist", str(dist)]) == 0
+    assert "ffmpeg" not in capsys.readouterr().err
 
 
 @needs_pyinstaller
@@ -173,7 +181,7 @@ def test_缺base_library时报错(tmp_path, capsys):
     dist = _make_dist(
         tmp_path,
         modules=list(vp.REQUIRED_MODULES),
-        binaries=["ffmpeg-win-x86_64-v9.0.2.exe"],
+        binaries=["Python.Runtime.dll"],
     )
     (dist / "PhotonMap" / "_internal" / "base_library.zip").unlink()
     assert vp.main(["--dist", str(dist)]) == 1

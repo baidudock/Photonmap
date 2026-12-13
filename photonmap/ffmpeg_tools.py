@@ -3,9 +3,12 @@
 拿不到 ffmpeg 时全部降级：`get_ffmpeg()` 返回 None，抽帧/转码直接返回 False，
 调用方保持原行为（照片功能不受影响）。
 
-找 ffmpeg 的顺序：imageio-ffmpeg 包里自带的二进制 → 它自己的探测 → PATH 里的系统 ffmpeg。
-imageio-ffmpeg 是可选依赖，但**打包时会被一起打进去**（HEVC 的 livp 要靠它转码，
-二进制有 100MB，是 exe 变大的主因）；系统里装了 ffmpeg 同样能用。
+找 ffmpeg 的顺序：imageio-ffmpeg 包里自带的二进制 → 它自己的探测 → PATH 里的系统 ffmpeg
+→ 用户缓存里按需下载的便携版。
+
+安装包**不再带 imageio-ffmpeg 的 100 MB 二进制**：那是 exe 变大的主因。
+打包版第一次遇到视频时按需下载官方构建并缓存（见 ffmpeg_download.py）；
+源码/测试环境默认不联网，本机没有 ffmpeg 时视频功能降级，照片功能不受影响。
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import subprocess
 import threading
 from pathlib import Path
 
+from . import ffmpeg_download
 from .fsutil import replace_with_retry
 
 log = logging.getLogger(__name__)
@@ -90,7 +94,13 @@ def _cleanup(path: Path) -> None:
 def _run(args: list[str], part: Path) -> bool:
     ffmpeg = get_ffmpeg()
     if not ffmpeg:
-        return False
+        # 打包版第一次处理视频时才会走到这里下载；源码/测试里默认不联网。
+        installed = ffmpeg_download.ensure_installed()
+        if not installed:
+            return False
+        with _ffmpeg_lock:
+            _ffmpeg_path = installed
+        ffmpeg = installed
     part.parent.mkdir(parents=True, exist_ok=True)
     try:
         result = subprocess.run(

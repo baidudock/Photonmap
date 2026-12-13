@@ -12,10 +12,9 @@ try {
     & $python -m pip install -q "pyinstaller>=6.22"
     if ($LASTEXITCODE -ne 0) { throw "安装 PyInstaller 失败" }
 
-    # imageio-ffmpeg 自带 ffmpeg 二进制，要打进 exe 里：
-    # HEVC 的 livp（vivo 的动图）得转成 H.264 浏览器才播得出来
-    & $python -m pip install -q "imageio-ffmpeg"
-    if ($LASTEXITCODE -ne 0) { throw "安装 imageio-ffmpeg 失败" }
+    # 不再安装 imageio-ffmpeg：它自带的 101 MB ffmpeg 二进制曾占安装包 73%。
+    # 打包版第一次处理视频时会按需下载官方便捷版到 %LOCALAPPDATA% 并缓存。
+    # 需要本地调试「包里带 ffmpeg」时，手动装它并设 PHOTONMAP_BUNDLE_FFMPEG=1。
 
     # piexif 同理：spec 里列了 hiddenimports=["piexif", ...]，
     # 但缺了它 PyInstaller 只在 warn 文件里留一行「not found」，打包照样成功 ——
@@ -23,6 +22,11 @@ try {
     # 所以这里显式装上，别指望开发机的 venv 里碰巧已经有了。
     & $python -m pip install -q "piexif>=1.1.3"
     if ($LASTEXITCODE -ne 0) { throw "安装 piexif 失败" }
+
+    # 桌面窗口用 pywebview + 系统 WebView2（pythonnet 是桥）。
+    # spec 里 collect_all 这三个模块，缺一个打出来的 exe 就会退回浏览器模式。
+    & $python -m pip install -q "pywebview>=6.0" "pythonnet>=3.0"
+    if ($LASTEXITCODE -ne 0) { throw "安装 pywebview/pythonnet 失败" }
 
     # 正在运行的 PhotonMap.exe 会锁住 dist\PhotonMap 里的 .pyd 等文件，
     # PyInstaller 删旧产物时只会报一句「拒绝访问」，看不出是谁锁的

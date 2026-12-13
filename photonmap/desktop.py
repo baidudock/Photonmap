@@ -1,0 +1,180 @@
+"""原生桌面窗口模式：用系统 WebView2 承载现有本地页面，不再开浏览器。
+
+为什么单独成一个模块而不是直接改 launcher：
+- launcher 是「Tk 小面板 + 系统浏览器」的老形态，命令行和测试都还在用；
+- 桌面模式要走 pywebview 自己的事件循环（Windows 上必须在主线程），
+  两个 mainloop 不能同时跑。所以由本模块接管主流程，失败时再退回老形态。
+
+打包用的是系统自带的 WebView2 Runtime（Win10/11 基本都有），
+不往包里塞 Chromium；没有 pywebview / WebView2 时自动退回浏览器，
+不让程序直接打不开。
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+import webbrowser
+from pathlib import Path
+
+from . import launcher
+
+log = logging.getLogger("photonmap.desktop")
+
+
+def available() -> bool:
+    """能不能用原生窗口。只探导入，不在这里起 GUI。"""
+    try:
+        import webview  # noqa: F401
+    except Exception as exc:  # ImportError / DLL 加载失败 / CLR 初始化失败
+        log.info("pywebview 不可用，退回浏览器模式：%s", exc)
+        return False
+    return True
+
+
+def _storage_dir() -> str:
+    """WebView2 用户数据目录。
+
+    private_mode=False 是为了留住 localStorage —— 地图 key、底图选择这些设置
+    存在页面里，关掉窗口再打开不该重填。
+    """
+    return str(launcher._log_dir() / "webview")
+
+
+def run(root_path, *, view=None, server_factory=None) -> int:
+    """起本地服务并打开一个原生窗口；窗口关掉就停服务。"""
+    if view is None:
+        import webview as view
+    if server_factory is None:
+        server_factory = launcher.LauncherServer
+
+    server = server_factory(root_path)
+    current = {"server": server}
+    server.start()
+
+    def stop_server() -> None:
+        active = current["server"]
+        current["server"] = None
+        if active is not None:
+            try:
+                active.stop()
+            except Exception:
+                launcher._log_exception()
+
+    def open_browser() -> None:
+        active = current["server"]
+        if active is not None:
+            webbrowser.open(active.url)
+
+    def change_dir() -> None:
+        """菜单里的「换照片目录」：先起新服务成功，再切窗口地址。"""
+        choice = launcher._ask_directory()
+        if not choice:
+            return
+        path = Path(choice)
+        if not path.is_dir():
+            launcher._error_box(f"照片目录不存在：{path}")
+            return
+        try:
+            new_server = server_factory(path)
+            new_server.start()
+        except Exception as exc:
+            launcher._log_exception()
+            launcher._error_box(f"换目录失败：{exc}")
+            return
+        old = current["server"]
+        current["server"] = new_server
+        window.load_url(new_server.url)
+        new_server.start_scan()
+        try:
+            launcher._save_folders(new_server.server.library.roots)
+        except Exception:
+            launcher._log_exception()
+        if old is not None:
+            try:
+                old.stop()
+            except Exception:
+                launcher._log_exception()
+
+    def quit_app() -> None:
+        window.destroy()
+
+    # pywebview 的菜单要 Menu / MenuAction 对象，不能塞裸元组
+    menu_items = [
+        view.menu.MenuAction("更换照片目录…", change_dir),
+        view.menu.MenuAction("在浏览器中打开", open_browser),
+        view.menu.MenuSeparator(),
+        view.menu.MenuAction("退出", quit_app),
+    ]
+    window = view.create_window(
+        "PhotonMap 照片地图",
+        url=server.url,
+        width=1280,
+        height=820,
+        min_size=(900, 600),
+        menu=[view.menu.Menu("文件", menu_items)],
+    )
+
+    def on_ready() -> None:
+        """页面已经能看了，再让照片一批批加载。"""
+        try:
+            active = current["server"]
+            if active is not None:
+                active.start_scan()
+        except Exception:
+            launcher._log_exception()
+
+    def on_closed() -> None:
+        stop_server()
+
+    window.events.closed += on_closed
+    try:
+        # start 会阻塞到窗口关闭；func 在 GUI 起来之后回调。
+        view.start(
+            func=on_ready,
+            private_mode=False,
+            storage_path=_storage_dir(),
+        )
+    finally:
+        # 万一窗口没发 closed 事件（GUI 崩了），服务也不能留在后台。
+        stop_server()
+    return 0
+
+
+def main(argv: list[str] | None = None, dialog=None) -> int:
+    """双击入口：选目录 → 原生窗口；没有 WebView2 就退回浏览器。"""
+    argv = list(sys.argv if argv is None else argv)
+    launcher._setup_logging()
+    launcher._enable_dpi_awareness()
+
+    # 逃生开关：桌面窗口有问题时照样能用老办法
+    browser_args = [item for item in argv[1:] if item in ("--browser", "--browser-mode")]
+    args = [item for item in argv if item not in browser_args]
+    if browser_args or not available():
+        return launcher.main(args, dialog)
+
+    folders: list[Path] = []
+    if len(args) > 1 and args[1].strip():
+        folders = [Path(args[1].strip().strip('"'))]
+    else:
+        folders = launcher._load_saved_folders()
+        if not folders:
+            choice = (dialog or launcher._ask_directory)()
+            if not choice:
+                return 0
+            folders = [Path(choice)]
+
+    valid = [item for item in folders if item.is_dir()]
+    if not valid:
+        launcher._error_box(f"照片目录不存在：{folders[0]}")
+        return 1
+    try:
+        return run(valid)
+    except Exception as exc:
+        launcher._log_exception()
+        launcher._write_log([f"桌面窗口启动失败，退回浏览器模式：{exc!r}\n"])
+        return launcher.main(args, dialog)
+
+
+if __name__ == "__main__":  # pragma: no cover - 手动调试用
+    raise SystemExit(main())

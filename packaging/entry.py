@@ -1,4 +1,4 @@
-from photonmap.launcher import main
+from photonmap.desktop import main
 
 if __name__ == "__main__":
     raise SystemExit(main())

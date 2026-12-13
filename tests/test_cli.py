@@ -32,6 +32,40 @@ def test_export_kml_and_geojson(photo_dir, tmp_path, capsys):
     assert len(data["features"]) == 3
 
 
+def test_export_failure_returns_nonzero_but_keeps_going(photo_dir, tmp_path, monkeypatch, caplog, capsys):
+    """一个格式炸了不能吞掉；其它格式照常导出，退出码必须是 1。"""
+    from photonmap.exporters import KmlExporter
+
+    def boom(self, photos, out_dir):
+        raise RuntimeError("磁盘满了")
+
+    monkeypatch.setattr(KmlExporter, "export", boom)
+    out_dir = tmp_path / "out"
+    code = main(["export", str(photo_dir), "-o", str(out_dir), "-f", "kml", "-f", "geojson"])
+    assert code == 1
+    assert (out_dir / "photos.geojson").exists()
+    assert "导出 kml 失败: 磁盘满了" in caplog.text
+    captured = capsys.readouterr()
+    assert "1 个格式导出失败：kml" in captured.err
+    assert "共导出 3 张照片" in captured.out
+
+
+def test_export_all_formats_failed_lists_them(photo_dir, tmp_path, monkeypatch, capsys):
+    from photonmap.exporters import GeoJsonExporter, KmlExporter
+
+    def boom(self, photos, out_dir):
+        raise RuntimeError("炸了")
+
+    monkeypatch.setattr(KmlExporter, "export", boom)
+    monkeypatch.setattr(GeoJsonExporter, "export", boom)
+    code = main([
+        "export", str(photo_dir), "-o", str(tmp_path / "out"),
+        "-f", "kml", "-f", "geojson",
+    ])
+    assert code == 1
+    assert "2 个格式导出失败：kml, geojson" in capsys.readouterr().err
+
+
 def test_export_default_format_is_kml(photo_dir, tmp_path):
     out_dir = tmp_path / "out"
     main(["export", str(photo_dir), "-o", str(out_dir)])

@@ -185,11 +185,15 @@ def cmd_export(args) -> int:
         return 2
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    for exporter in exporters:
+    failed: list[str] = []
+    # 用 -f 传进来的格式名报错，不要用 exporter.name：
+    # KmlExporter 和 GeoJsonExporter 都叫 "photos"，分不清是哪一个炸了。
+    for fmt, exporter in zip(args.format, exporters):
         try:
             path = exporter.export(photos, out_dir)
         except Exception as exc:
-            log.error("导出 %s 失败: %s", exporter.name, exc)
+            log.error("导出 %s 失败: %s", fmt, exc)
+            failed.append(fmt)
             continue
         print(f"  {exporter.name:<12} → {path}")
         base_url = getattr(exporter, "image_base_url", None)
@@ -206,6 +210,11 @@ def cmd_export(args) -> int:
 
     suffix = f"，跳过 {skipped} 个无位置的文件" if skipped else ""
     print(f"共导出 {len(photos)} 张照片{suffix}")
+    if failed:
+        # 部分成功也要让脚本/CI 看见：以前这里永远 return 0，
+        # 0.2.14 的 base64 导出异常因此潜伏了很久才被发现。
+        print(f"有 {len(failed)} 个格式导出失败：{', '.join(failed)}", file=sys.stderr)
+        return 1
     return 0
 
 

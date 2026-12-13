@@ -20,14 +20,20 @@ a = Analysis(
     pathex=[str(ROOT)],
     datas=[(str(ROOT / "photonmap" / "templates"), "photonmap/templates")],
     hiddenimports=["piexif", "pillow_heif"],
-    excludes=["anthropic", "pytest", "_pytest"],
+    # 只靠「不 collect_all」不够：PyInstaller 的 imageio_ffmpeg hook 会自己
+    # 把 101 MB 二进制塞进来。必须显式排除，见下面 _bundle_ffmpeg。
+    excludes=["anthropic", "pytest", "_pytest"] + (
+        [] if os.environ.get("PHOTONMAP_BUNDLE_FFMPEG") == "1" else ["imageio_ffmpeg"]
+    ),
 )
 
-# ffmpeg 一起打进包里：HEVC 的 livp（vivo 拍的动图）要转成 H.264
-# 浏览器才播得出来，靠用户自己装 ffmpeg 不现实（用户多半没装）。
-# 二进制有 100MB，是这个包体变大的主因；去掉这一段 exe 会小一半，
-# 但 HEVC 动图就播不了（用户自己装了 ffmpeg 的话仍然能用）。
-_ffmpeg_datas, _ffmpeg_binaries, _ffmpeg_hidden = collect_all("imageio_ffmpeg")
+# ffmpeg 默认**不**打进包：imageio-ffmpeg 的二进制 101 MB，占旧包的 60%，
+# 项目只用到 libx264/aac。打包版首次处理视频时按需下载并缓存（ffmpeg_download.py）。
+# 本地调试需要带 ffmpeg 时：pip install imageio-ffmpeg 并设 PHOTONMAP_BUNDLE_FFMPEG=1。
+_bundle_ffmpeg = os.environ.get("PHOTONMAP_BUNDLE_FFMPEG") == "1"
+_ffmpeg_datas, _ffmpeg_binaries, _ffmpeg_hidden = [], [], []
+if _bundle_ffmpeg:
+    _ffmpeg_datas, _ffmpeg_binaries, _ffmpeg_hidden = collect_all("imageio_ffmpeg")
 
 
 def _as_toc(entries, typecode):
@@ -46,6 +52,15 @@ def _as_toc(entries, typecode):
 a.datas += _as_toc(_ffmpeg_datas, "DATA")
 a.binaries += _as_toc(_ffmpeg_binaries, "BINARY")
 a.hiddenimports += _ffmpeg_hidden
+
+# 桌面窗口：pywebview 用 pythonnet 调起系统 WebView2。
+# 三者必须一起 collect_all，少一个运行时就会出现 CLR 装配错误
+# （2026-12-13 的 PoC 实测：加上这三个参数后 exe 能正常弹原生窗口）。
+for _module in ("webview", "pythonnet", "clr_loader"):
+    _d, _b, _h = collect_all(_module)
+    a.datas += _as_toc(_d, "DATA")
+    a.binaries += _as_toc(_b, "BINARY")
+    a.hiddenimports += _h
 
 # libx265 **不能删**：pillow_heif 的 _pillow_heif.pyd 在导入时就要加载它，
 # 缺了它连 HEIC/LIVP 解码都起不来（灯箱大图直接 500）。

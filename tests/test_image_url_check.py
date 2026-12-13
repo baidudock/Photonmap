@@ -245,6 +245,7 @@ def test_check_not_run_for_non_url_modes(photo_dir, tmp_path, monkeypatch, caplo
         )
         == 0
     )
-    # CLI 的导出异常只 log.error 并继续，退出码仍是 0 —— 必须检查文件真的出来了
+    # 这里只有「自检未通过」，文件照常生成、退出码仍是 0；
+    # 真正的导出异常现在会让退出码变 1，见 tests/test_cli.py。
     assert (out / "earth_web.kml").exists(), caplog.text
     assert "导出 earth_web 失败" not in caplog.text

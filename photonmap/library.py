@@ -489,6 +489,7 @@ class PhotoLibrary:
         线程池照旧吃满多核（解码与编码在 Pillow 的 C 层），
         区别只是**不再等全部做完才提交**。
         """
+        self._ensure_asset_dirs()
         total = len(files)
         entries: dict[str, dict] = {}
         located: list[PhotoRecord] = []
@@ -587,6 +588,7 @@ class PhotoLibrary:
         返回实际更新的张数；一张都没更新时调用方可以退回整目录 refresh。
         """
         targets = [Path(path) for path in paths]
+        self._ensure_asset_dirs()
         with self._lock:
             keys = {str(path) for path in targets}
             located = [r for r in self._located_records if str(r.path) not in keys]
@@ -706,6 +708,7 @@ class PhotoLibrary:
         path = Path(path)
         if not path.is_file():
             return False
+        self._ensure_asset_dirs()
         name = asset_key(path)
         with self._lock:
             if name in self._records_by_key:
@@ -897,6 +900,7 @@ class PhotoLibrary:
         stamps: dict[str, tuple[float, int]],
         progress=None,
     ) -> None:
+        self._ensure_asset_dirs()
         entries: dict[str, dict] = {}
         located: list[PhotoRecord] = []
         pending: list[tuple[PhotoRecord, str]] = []
@@ -957,12 +961,19 @@ class PhotoLibrary:
         self._entries = entries
         self._reindex(located, pending, {k: e["name"] for k, e in entries.items()})
 
+    def _ensure_asset_dirs(self) -> None:
+        """缩略图/标记图目录在每轮重建入口建一次。
+
+        以前放在 _prepare 里，每张照片调两次 mkdir(exist_ok=True)：
+        500 张就是 1000 次目录存在性检查，cProfile 里累计 0.75 秒。
+        """
+        (self.assets_dir / "thumbs").mkdir(parents=True, exist_ok=True)
+        (self.assets_dir / "markers").mkdir(parents=True, exist_ok=True)
+
     def _prepare(self, record: PhotoRecord, name: str) -> PhotoRecord | None:
         """生成缩略图与标记图；已存在则复用。解码不出来就返回 None。"""
         thumbs = self.assets_dir / "thumbs"
         markers = self.assets_dir / "markers"
-        thumbs.mkdir(parents=True, exist_ok=True)
-        markers.mkdir(parents=True, exist_ok=True)
 
         thumb = thumbs / f"{name}.jpg"
         marker = markers / f"{name}.jpg"

@@ -52,11 +52,17 @@ _ensure_utf8_stdio()
 #   PIL         —— 所有图片处理的基础
 #   pillow_heif —— HEIC / LIVP 解码，缺了灯箱大图直接 500
 #   jinja2      —— 模板渲染
-#   imageio_ffmpeg —— HEVC 动图转码的 Python 侧接口
-REQUIRED_MODULES = ("piexif", "PIL", "pillow_heif", "jinja2", "imageio_ffmpeg")
+#   webview / pythonnet / clr_loader —— 原生桌面窗口（系统 WebView2 的桥）
+# imageio_ffmpeg 不再必检：ffmpeg 改成首次用视频时按需下载，不进安装包。
+REQUIRED_MODULES = (
+    "piexif", "PIL", "pillow_heif", "jinja2", "webview", "pythonnet", "clr_loader"
+)
 
-# 必须是二进制文件（不在 PYZ 里），单独查
-REQUIRED_BINARIES = ("ffmpeg",)
+# 必须是二进制文件（不在 PYZ 里），单独查。
+# Python.Runtime.dll 是 pythonnet 的运行时，缺了桌面窗口起不来。
+REQUIRED_BINARIES = ("Python.Runtime.dll",)
+# ffmpeg 可选：本地调试时可以设 PHOTONMAP_BUNDLE_FFMPEG=1 打进去
+OPTIONAL_BINARIES = ("ffmpeg*.exe",)
 
 
 def read_pyz_modules(exe: Path) -> set[str]:
@@ -76,18 +82,26 @@ def find_missing_modules(names: set[str], required=REQUIRED_MODULES) -> list[str
     return [m for m in required if m not in names]
 
 
-def find_binaries(dist_dir: Path) -> tuple[list[str], list[str]]:
-    """查 ffmpeg 之类的二进制有没有落到 _internal 里。返回 (已找到, 缺失)。"""
+def find_binaries(dist_dir: Path) -> tuple[list[str], list[str], list[str]]:
+    """查关键二进制有没有落到 _internal 里。
+
+    返回 (必检已找到, 必检缺失, 可选已找到)。ffmpeg 属于可选。
+    """
     internal = dist_dir / "PhotonMap" / "_internal"
     found: list[str] = []
     missing: list[str] = []
-    for stem in REQUIRED_BINARIES:
-        hits = list(internal.rglob(f"{stem}*.exe")) if internal.exists() else []
+    optional: list[str] = []
+    for pattern in REQUIRED_BINARIES:
+        hits = list(internal.rglob(pattern)) if internal.exists() else []
         if hits:
-            found.append(f"{stem} → {hits[0].name}")
+            found.append(f"{pattern} → {hits[0].name}")
         else:
-            missing.append(stem)
-    return found, missing
+            missing.append(pattern)
+    for pattern in OPTIONAL_BINARIES:
+        hits = list(internal.rglob(pattern)) if internal.exists() else []
+        if hits:
+            optional.append(f"{pattern} → {hits[0].name}")
+    return found, missing, optional
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -122,12 +136,14 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("模块齐备：" + ", ".join(REQUIRED_MODULES))
 
-    found_bin, missing_bin = find_binaries(dist_dir)
+    found_bin, missing_bin, optional_bin = find_binaries(dist_dir)
     if missing_bin:
         problems.append("exe 里缺少二进制：" + ", ".join(missing_bin))
     else:
         for item in found_bin:
             print(f"二进制已进包：{item}")
+    for item in optional_bin:
+        print(f"可选二进制已进包：{item}")
 
     problems.extend(_post_checks(dist_dir, app_dir, exe))
 

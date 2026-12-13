@@ -64,10 +64,25 @@ python -m photonmap.cli locate <照片目录> --set 30.1,120.2 --files a.jpg,b.j
 python -m photonmap.cli locate <照片目录> --clear --all --dry-run
 ```
 
-## 桌面启动器（可选）
+## 桌面窗口（双击 PhotonMap.exe）
+
+双击 `PhotonMap.exe` 会弹出一个**原生桌面窗口**（系统 WebView2，没有浏览器地址栏和标签页）。
+不给目录参数就弹文件夹选择框；窗口菜单「文件」里可以换照片目录、在浏览器中打开、退出。
+地图设置（key、底图等）存在窗口本地数据里，关掉再开不用重填。
+
+没有 WebView2 / pywebview 时会自动退回「Tk 小面板 + 系统浏览器」的老方式；
+也可以显式 `--browser` 强制退回。
+
+安装包**不再捆绑 101 MB 的 ffmpeg**：第一次处理视频时会自动下载官方便携版
+（约 70 MB，带 SHA-256 校验）到 `%LOCALAPPDATA%\photonmap\ffmpeg` 并缓存，
+照片功能完全不受影响。想关掉自动下载设 `PHOTONMAP_FFMPEG_NO_DOWNLOAD=1`；
+源码环境手动装可跑 `python -m photonmap.ffmpeg_download --install`。
 
 ```bash
-# 双击版入口：不给目录就弹文件夹选择框，起服务后自动打开浏览器
+# 桌面窗口入口（不给目录就弹文件夹选择框）
+python -m photonmap.desktop [照片目录]
+
+# 老方式：小面板 + 浏览器
 python -m photonmap.launcher [照片目录]
 
 # 打包成 Windows 可执行文件（需要 PyInstaller）
