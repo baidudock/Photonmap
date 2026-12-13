@@ -46,7 +46,23 @@ jobs:
             md5sum ~/.ssh/id_ed25519
             exit 1
           fi
-          ssh-keyscan -t ed25519,rsa gitee.com >> ~/.ssh/known_hosts 2>/dev/null
+          # ssh-keyscan 偶发会因 runner 到 gitee.com 的网络抖动而非零退出；
+          # 在 set -e 下那会让整个步骤失败（曾发生过一次）。重试几次，
+          # 别用 || true 掩盖，也别把 stderr 全吞掉 —— 失败时要能看到原因。
+          keys_ok=0
+          for attempt in 1 2 3; do
+            if ssh-keyscan -t ed25519,rsa gitee.com >> ~/.ssh/known_hosts 2>/tmp/keyscan.err; then
+              keys_ok=1
+              break
+            fi
+            echo "ssh-keyscan 第 $attempt 次失败：$(head -c 200 /tmp/keyscan.err)"
+            sleep 5
+          done
+          # 后续用 StrictHostKeyChecking=yes，known_hosts 必须真的拿到了主机密钥
+          if [ "$keys_ok" -ne 1 ] || [ ! -s ~/.ssh/known_hosts ]; then
+            echo "::error::无法获取 gitee.com 主机密钥，请检查 runner 到 Gitee 的网络"
+            exit 1
+          fi
           ssh -T -o StrictHostKeyChecking=yes git@gitee.com || true
 
       - name: 强制同步分支与标签
