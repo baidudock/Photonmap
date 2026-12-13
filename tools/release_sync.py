@@ -570,6 +570,20 @@ def resolve_notes(version: str, explicit: str | None, tag: str) -> tuple[str, Pa
     return generate_notes(version, tag), None
 
 
+def pending_commits() -> list[str]:
+    """本地领先 origin/main、还没推上去的提交（纯本地只读，dry-run 也能用）。
+
+    用户约定「攒着推送、等发版时一起推」；发版本来就会 `git push origin main`，
+    所以这里把待推送的量显式报出来，便于发版前确认这些提交要不要一起走。
+    origin/main 不存在或落后/领先关系异常时 _git 返回空串，自然当成 0 个。
+    """
+    return [
+        line for line in
+        _git("log", "--oneline", "--no-decorate", "origin/main..HEAD").splitlines()
+        if line.strip()
+    ]
+
+
 def preflight(cfg: Config, version: str, tag: str, assets: list[Path]) -> None:
     dirty = _git("status", "--porcelain")
     if dirty and not cfg.allow_dirty:
@@ -1393,6 +1407,17 @@ def main(argv: list[str] | None = None) -> int:
 
         commit = _git("rev-parse", "HEAD")
         if not cfg.skip_git:
+            # 攒着没推的提交会随本次 main 一起推上去；先报清楚，便于确认
+            pending = pending_commits()
+            if pending:
+                runner.say(
+                    f"  待推送：本地有 {len(pending)} 个提交尚未推到 origin，"
+                    "本次发版会随 main 一起推送："
+                )
+                for line in pending[:8]:
+                    runner.say(f"    {line}")
+                if len(pending) > 8:
+                    runner.say(f"    … 另有 {len(pending) - 8} 个")
             sync_git(runner, version)
         if not cfg.skip_github:
             sync_github(runner, cfg, version, assets, notes, notes_path)

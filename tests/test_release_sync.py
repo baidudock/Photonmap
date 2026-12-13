@@ -1485,3 +1485,85 @@ def test_wait_for_gitee_tag_times_out(monkeypatch):
     # deadline 立即到：timeout=0，第一次查不到就超时
     with pytest.raises(rs.ReleaseSyncError, match="Gitee 仍没有 tag v0.2.16"):
         rs.wait_for_gitee_tag(stub, "0.2.16", timeout=0, interval=1)
+
+
+# --------------------------------------------------------------------------
+# 攒着推送：发版前把未推送提交显式报出来（2026-12-13 约定）
+# --------------------------------------------------------------------------
+
+def test_pending_commits_lists_local_only(monkeypatch):
+    calls = []
+
+    def fake_git(*args):
+        calls.append(args)
+        return "aaa1111 提交一\n\nbbb2222 提交二\n"
+
+    monkeypatch.setattr(rs, "_git", fake_git)
+    assert rs.pending_commits() == ["aaa1111 提交一", "bbb2222 提交二"]
+    assert calls == [("log", "--oneline", "--no-decorate", "origin/main..HEAD")]
+
+
+def test_pending_commits_empty_when_origin_ref_missing(monkeypatch):
+    """origin/main 不存在时 _git 返回空串，不能炸也不能误报。"""
+    monkeypatch.setattr(rs, "_git", lambda *_a: "")
+    assert rs.pending_commits() == []
+
+
+def test_dry_run_reports_pending_commits(monkeypatch, capsys):
+    """发版预览里必须能看到攒着没推的提交，才好决定要不要跟 release 一起推。"""
+    monkeypatch.setenv(rs.TOKEN_ENV, FAKE_TOKEN)
+    monkeypatch.setattr(rs, "check_version_consistency", lambda _v: None)
+    monkeypatch.setattr(rs, "asset_paths", lambda _v: [])
+    monkeypatch.setattr(rs, "resolve_notes", lambda _v, _n, _t: ("说明", None))
+    monkeypatch.setattr(rs, "preflight", lambda *_a, **_k: None)
+    monkeypatch.setattr(rs, "_git", lambda *_a: "abc123")
+    monkeypatch.setattr(rs, "pending_commits", lambda: ["1111 甲", "2222 乙"])
+    for name in ("sync_git", "sync_github", "wait_for_gitee_tag",
+                 "sync_gitee", "verify_gitee"):
+        monkeypatch.setattr(rs, name, lambda *_a, _n=name, **_k: None)
+
+    assert rs.main(["--version", "9.9.9", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "待推送：本地有 2 个提交" in out
+    assert "1111 甲" in out and "2222 乙" in out
+
+
+# --------------------------------------------------------------------------
+# 攒着推送：发版前把未推送提交显式报出来（2026-12-13 约定）
+# --------------------------------------------------------------------------
+
+def test_pending_commits_lists_local_only(monkeypatch):
+    calls = []
+
+    def fake_git(*args):
+        calls.append(args)
+        return "aaa1111 提交一\n\nbbb2222 提交二\n"
+
+    monkeypatch.setattr(rs, "_git", fake_git)
+    assert rs.pending_commits() == ["aaa1111 提交一", "bbb2222 提交二"]
+    assert calls == [("log", "--oneline", "--no-decorate", "origin/main..HEAD")]
+
+
+def test_pending_commits_empty_when_origin_ref_missing(monkeypatch):
+    """origin/main 不存在时 _git 返回空串，不能炸也不能误报。"""
+    monkeypatch.setattr(rs, "_git", lambda *_a: "")
+    assert rs.pending_commits() == []
+
+
+def test_dry_run_reports_pending_commits(monkeypatch, capsys):
+    """发版预览里必须能看到攒着没推的提交，才好决定要不要跟 release 一起推。"""
+    monkeypatch.setenv(rs.TOKEN_ENV, FAKE_TOKEN)
+    monkeypatch.setattr(rs, "check_version_consistency", lambda _v: None)
+    monkeypatch.setattr(rs, "asset_paths", lambda _v: [])
+    monkeypatch.setattr(rs, "resolve_notes", lambda _v, _n, _t: ("说明", None))
+    monkeypatch.setattr(rs, "preflight", lambda *_a, **_k: None)
+    monkeypatch.setattr(rs, "_git", lambda *_a: "abc123")
+    monkeypatch.setattr(rs, "pending_commits", lambda: ["1111 甲", "2222 乙"])
+    for name in ("sync_git", "sync_github", "wait_for_gitee_tag",
+                 "sync_gitee", "verify_gitee"):
+        monkeypatch.setattr(rs, name, lambda *_a, _n=name, **_k: None)
+
+    assert rs.main(["--version", "9.9.9", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "待推送：本地有 2 个提交" in out
+    assert "1111 甲" in out and "2222 乙" in out

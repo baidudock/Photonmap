@@ -33,6 +33,13 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   该 workflow **只同步代码，不管 Release 与资产** —— 两端 Release 与安装包/绿色版仍由
   `release_sync.py` 建与传。因 Gitee Release 按 tag/commit 建，脚本推完 GitHub 后会用
   `wait_for_gitee_tag()` 只读轮询等 workflow 把 tag 镜像过去（默认最多 900s）再建 Release。
+  workflow 的 `concurrency.cancel-in-progress: true` 会在新 push 时取消排队/运行中的旧同步
+  （全量 force 镜像下只跑最新一次等价，每日 02:30 定时兜底）。
+- **推送节奏（2026-12-13 用户约定）**：commit 随手做，但**攒着不要每次提交就 push**；
+  在适当时候主动提醒用户推送（攒了若干提交、当天收尾、准备发版时），未经确认不主动 push。
+  **有新 release 时加问一句**要不要把攒着的提交跟 release 一起推：发版预览里
+  `release_sync.py` 会打印「待推送：本地有 N 个提交…」（`pending_commits()` 查
+  `origin/main..HEAD`）；一起推只触发有限次 workflow，且发版本来就要推 main/tag。
 - 发版同步：`GITEE_TOKEN=<令牌> .venv/Scripts/python.exe tools/release_sync.py --version <版本>`
   （先加 `--dry-run` 预览：完全离线、不联网不写）。脚本校验四处版本号一致、tag 指向 HEAD、
   dist 下两个包齐全，推 `origin` 的 main 与 tag，创建或更新两端 Release 并上传
