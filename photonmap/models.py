@@ -6,6 +6,10 @@ import math
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover - 只为类型标注，避免循环导入
+    from .sources import SourceInfo
 
 
 def finite_or_none(value) -> float | None:
@@ -44,6 +48,9 @@ class PhotoRecord:
     kind: str = "photo"
     # vivo 的 Live Photo：静态图之外还内嵌一段视频，可单独播放
     livp: bool = False
+    # 来源判别结果（相机原片/截图/转发件/…）与时间可信度，
+    # 由 sources.classify() 产出。默认为 None 表示没判别过。
+    source_info: "SourceInfo | None" = None
 
     @property
     def name(self) -> str:

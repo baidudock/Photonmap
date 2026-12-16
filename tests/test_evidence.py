@@ -1,0 +1,334 @@
+"""不依赖时间的定位证据（体检改进 ②③④）。
+
+时间推断有个前提：拍摄时间可信。截图、转发件、下载件的时间只是流转时刻，
+拿它们当锚点会把周围可信的照片一起带偏。
+
+这一组测试钉住四类不依赖时间的证据：
+序号连续性、图像副本（感知哈希）、目录线索、人工确认回流。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from photonmap.evidence import (
+    LUMA_MAX_DIFF,
+    EvidenceIndex,
+    compute_fingerprints,
+    dhash,
+    hamming,
+    mean_luma,
+    place_tokens,
+    sequence_key,
+)
+from photonmap.models import PhotoRecord
+
+
+def _record(tmp_path: Path, name: str, lat: float, lon: float, **kwargs) -> PhotoRecord:
+    return PhotoRecord(
+        path=tmp_path / name,
+        lat=lat,
+        lon=lon,
+        taken_at=kwargs.pop("taken_at", datetime(2024, 5, 1, 12, 0, 0)),
+        **kwargs,
+    )
+
+
+class TestSequenceKey:
+    def test_取末段数字(self):
+        assert sequence_key(Path("IMG_1234.jpg")).sequence == 1234
+        assert sequence_key(Path("PXL_20240315_1234.jpg")).sequence == 1234
+
+    def test_前缀区分不同设备(self):
+        assert sequence_key(Path("IMG_1234.jpg")).prefix == "IMG"
+        assert sequence_key(Path("DSC_1234.jpg")).prefix == "DSC"
+
+    def test_没有序号的文件名返回_none(self):
+        assert sequence_key(Path("微信图片_20240501.jpg")) is None
+
+
+class TestPlaceTokens:
+    def test_剔除日期(self):
+        assert place_tokens("20240501") == []
+
+    def test_剔除节日词(self):
+        assert place_tokens("2024五一云南") == ["云南"]
+
+    def test_保留地名(self):
+        assert "西湖" in place_tokens("西湖 vacation")
+
+    def test_剔除常见非地名词(self):
+        assert place_tokens("照片导出") == []
+
+
+class TestDHash:
+    def test_同一张图哈希相同(self, tmp_path):
+        from PIL import Image
+
+        path = tmp_path / "a.png"
+        Image.new("RGB", (100, 80), (200, 30, 60)).save(path)
+        from photonmap.imaging import open_image
+
+        with open_image(path) as img:
+            first = dhash(img)
+        with open_image(path) as img:
+            second = dhash(img)
+        assert first == second
+        assert hamming(first, second) == 0
+
+    def test_缩放后哈希仍接近(self, tmp_path):
+        """改过尺寸的同一张图，哈希距离应仍在阈值内。"""
+        from PIL import Image
+
+        img = Image.new("RGB", (200, 160), (10, 200, 90))
+        for x in range(0, 200, 7):
+            for y in range(0, 160, 5):
+                img.putpixel((x, y), (250, 20, 20))
+        big = tmp_path / "big.png"
+        small = tmp_path / "small.png"
+        img.save(big)
+        img.resize((80, 64)).save(small)
+
+        from photonmap.imaging import open_image
+
+        with open_image(big) as im:
+            a = dhash(im)
+        with open_image(small) as im:
+            b = dhash(im)
+        assert hamming(a, b) <= 8
+
+    def test_不同图哈希差得远(self, tmp_path):
+        """内容完全不同的两张图，哈希距离要大。"""
+        from PIL import Image
+
+        left = tmp_path / "l.png"
+        right = tmp_path / "r.png"
+        img = Image.new("RGB", (64, 64), (0, 0, 0))
+        for x in range(64):
+            for y in range(64):
+                img.putpixel((x, y), (255, 0, 0) if x < 32 else (0, 255, 0))
+        img.save(left)
+        # 竖条纹 vs 横条纹：相邻像素的明暗关系正好相反
+        other = Image.new("RGB", (64, 64), (0, 0, 0))
+        for x in range(64):
+            for y in range(64):
+                other.putpixel((x, y), (255, 0, 0) if y < 32 else (0, 255, 0))
+        other.save(right)
+        from photonmap.imaging import open_image
+
+        with open_image(left) as im:
+            a = dhash(im)
+        with open_image(right) as im:
+            b = dhash(im)
+        assert hamming(a, b) > 8
+
+    def test_纯色图哈希相同但亮度不同(self, tmp_path):
+        """dHash 的已知局限：纯色图的哈希恒为 0。
+
+        所以副本匹配必须再比平均亮度，否则全黑图和全白图
+        会被误判成同一张。
+        """
+        from PIL import Image
+
+        black = tmp_path / "b.png"
+        white = tmp_path / "w.png"
+        Image.new("RGB", (64, 64), (0, 0, 0)).save(black)
+        Image.new("RGB", (64, 64), (255, 255, 255)).save(white)
+        from photonmap.imaging import open_image
+
+        with open_image(black) as im:
+            black_hash = dhash(im)
+            black_luma = mean_luma(im)
+        with open_image(white) as im:
+            white_hash = dhash(im)
+            white_luma = mean_luma(im)
+
+        assert hamming(black_hash, white_hash) == 0  # 哈希分不开
+        assert abs(black_luma - white_luma) > LUMA_MAX_DIFF  # 亮度分得开
+
+
+class TestEvidenceIndex:
+    def test_序号连续给出候选(self, tmp_path):
+        """IMG_1235 与 IMG_1234 是连拍：即使时间完全不对，也能定位。"""
+        located = [_record(tmp_path, "IMG_1234.jpg", 31.0, 121.0)]
+        target = _record(tmp_path, "IMG_1235.jpg", 0.0, 0.0,
+                         taken_at=datetime(1999, 1, 1))
+        index = EvidenceIndex(located)
+        candidates = index.suggest(target)
+        assert candidates
+        seq = [c for c in candidates if c.kind == "sequence"]
+        assert seq, "应该给出序号候选"
+        assert seq[0].lat == 31.0
+        assert seq[0].confidence == "很可能"
+
+    def test_序号差太远不给出候选(self, tmp_path):
+        located = [_record(tmp_path, "IMG_1000.jpg", 31.0, 121.0)]
+        target = _record(tmp_path, "IMG_9999.jpg", 0.0, 0.0)
+        index = EvidenceIndex(located)
+        candidates = [c for c in index.suggest(target) if c.kind == "sequence"]
+        assert not candidates
+
+    def test_不同前缀的相同序号不算连拍(self, tmp_path):
+        located = [_record(tmp_path, "DSC_1234.jpg", 31.0, 121.0)]
+        target = _record(tmp_path, "IMG_1235.jpg", 0.0, 0.0)
+        index = EvidenceIndex(located)
+        candidates = [c for c in index.suggest(target) if c.kind == "sequence"]
+        assert not candidates
+
+    def test_同目录给出候选(self, tmp_path):
+        folder = tmp_path / "云南"
+        folder.mkdir()
+        located = [
+            PhotoRecord(path=folder / "a.jpg", lat=31.0, lon=121.0),
+            PhotoRecord(path=folder / "b.jpg", lat=31.001, lon=121.001),
+        ]
+        target = PhotoRecord(path=folder / "c.jpg", lat=0.0, lon=0.0)
+        index = EvidenceIndex(located)
+        candidates = [c for c in index.suggest(target) if c.kind == "folder"]
+        assert candidates
+        assert candidates[0].confidence == "很可能"
+
+    def test_同目录但散得太开不给候选(self, tmp_path):
+        """同一个文件夹混了两次出行（相距几百公里）时不能给位置。"""
+        folder = tmp_path / "mix"
+        folder.mkdir()
+        located = [
+            PhotoRecord(path=folder / "a.jpg", lat=31.0, lon=121.0),
+            PhotoRecord(path=folder / "b.jpg", lat=39.9, lon=116.4),
+        ]
+        target = PhotoRecord(path=folder / "c.jpg", lat=0.0, lon=0.0)
+        index = EvidenceIndex(located)
+        candidates = [c for c in index.suggest(target) if c.kind == "folder"]
+        assert not candidates
+
+    def test_目录名地名线索(self, tmp_path):
+        folder = tmp_path / "云南"
+        folder.mkdir()
+        target = PhotoRecord(path=folder / "x.jpg", lat=0.0, lon=0.0)
+        index = EvidenceIndex(located=[], place_resolver=lambda t: (25.0, 101.0))
+        candidates = [c for c in index.suggest(target) if c.kind == "folder"]
+        assert candidates
+        assert "云南" in candidates[0].source_name
+        assert candidates[0].lat == 25.0
+
+    def test_人工确认回流给候选(self, tmp_path):
+        folder = tmp_path / "trip"
+        folder.mkdir()
+        located = [
+            PhotoRecord(path=folder / "a.jpg", lat=31.0, lon=121.0, source="sidecar"),
+            PhotoRecord(path=folder / "b.jpg", lat=31.002, lon=121.002, source="sidecar"),
+        ]
+        target = PhotoRecord(path=folder / "c.jpg", lat=0.0, lon=0.0)
+        index = EvidenceIndex(located)
+        candidates = [c for c in index.suggest(target) if c.kind == "anchor"]
+        assert candidates
+        assert candidates[0].confidence == "很可能"
+        assert 30.9 < candidates[0].lat < 31.1
+
+    def test_人工确认用中位数抗离群(self, tmp_path):
+        """一个跑偏的锚点不该把中位数带偏。"""
+        folder = tmp_path / "trip"
+        folder.mkdir()
+        located = [
+            PhotoRecord(path=folder / "a.jpg", lat=31.0, lon=121.0, source="sidecar"),
+            PhotoRecord(path=folder / "b.jpg", lat=31.001, lon=121.0, source="sidecar"),
+            PhotoRecord(path=folder / "c.jpg", lat=31.002, lon=121.0, source="sidecar"),
+            PhotoRecord(path=folder / "d.jpg", lat=45.0, lon=120.0, source="sidecar"),
+        ]
+        target = PhotoRecord(path=folder / "e.jpg", lat=0.0, lon=0.0)
+        index = EvidenceIndex(located)
+        candidates = [c for c in index.suggest(target) if c.kind == "anchor"]
+        assert candidates
+        assert 30.9 < candidates[0].lat < 31.1, candidates[0].lat
+
+    def test_图像副本继承位置(self, tmp_path):
+        """同一张图，一份带 GPS 一份没带——位置直接继承。"""
+        from PIL import Image
+
+        img = Image.new("RGB", (120, 90), (30, 180, 90))
+        for x in range(0, 120, 5):
+            for y in range(0, 90, 3):
+                img.putpixel((x, y), (200, 30, 30))
+        with_gps = tmp_path / "IMG_1.jpg"
+        without = tmp_path / "IMG_2.jpg"
+        img.save(with_gps)
+        img.resize((60, 45)).save(without)
+
+        located = [PhotoRecord(path=with_gps, lat=31.0, lon=121.0)]
+        target = PhotoRecord(path=without, lat=0.0, lon=0.0)
+        fingerprints = compute_fingerprints(located + [target])
+        index = EvidenceIndex(located, fingerprints=fingerprints)
+        candidates = [c for c in index.suggest(target) if c.kind == "duplicate"]
+        assert candidates, "应该认出这是同一张图"
+        assert candidates[0].lat == 31.0
+        assert candidates[0].confidence == "很可能"
+
+    def test_完全不同的图不会误判成副本(self, tmp_path):
+        from PIL import Image
+
+        left = tmp_path / "IMG_1.jpg"
+        right = tmp_path / "IMG_2.jpg"
+        Image.new("RGB", (80, 60), (0, 0, 0)).save(left)
+        Image.new("RGB", (80, 60), (255, 255, 255)).save(right)
+        located = [PhotoRecord(path=left, lat=31.0, lon=121.0)]
+        target = PhotoRecord(path=right, lat=0.0, lon=0.0)
+        fingerprints = compute_fingerprints(located + [target])
+        index = EvidenceIndex(located, fingerprints=fingerprints)
+        candidates = [c for c in index.suggest(target) if c.kind == "duplicate"]
+        assert not candidates
+
+    def test_自然照片不同则不判副本_相同则判副本(self, tmp_path):
+        """用自然图像（渐变+噪声）验证：不同照片分得开，同一张缩放版分不开。
+
+        这是副本匹配最容易出错的地方——颜色签名相近但内容不同的两张图
+        不能被判成同一张，而同一张的缩放版必须被认出来。
+        """
+        import math
+        import random
+
+        def natural(path: Path, base: tuple[int, int, int], seed: int) -> Path:
+            rng = random.Random(seed)
+            img = Image.new("RGB", (320, 240))
+            pixels = img.load()
+            for y in range(240):
+                for x in range(320):
+                    wave = 0.5 + 0.5 * math.sin((x + seed * 20) / 40.0) * math.cos(y / 35.0)
+                    pixels[x, y] = (
+                        min(255, max(0, int(base[0] * wave + rng.randrange(-8, 9)))),
+                        min(255, max(0, int(base[1] * wave + rng.randrange(-8, 9)))),
+                        min(255, max(0, int(base[2] * wave + rng.randrange(-8, 9)))),
+                    )
+            img.save(path, "JPEG")
+            return path
+
+        from PIL import Image
+
+        first = natural(tmp_path / "IMG_1.jpg", (200, 120, 60), 1)
+        second = natural(tmp_path / "IMG_2.jpg", (60, 120, 200), 2)
+        scaled = tmp_path / "IMG_3.jpg"
+        Image.open(first).resize((160, 120)).save(scaled)
+
+        records = [PhotoRecord(path=p, lat=0.0, lon=0.0) for p in (first, second, scaled)]
+        fingerprints = compute_fingerprints(records)
+        fp_first = fingerprints[str(first)]
+        fp_second = fingerprints[str(second)]
+        fp_scaled = fingerprints[str(scaled)]
+
+        assert not fp_first.is_same_as(fp_second), "不同的自然照片不该判成同一张"
+        assert fp_first.is_same_as(fp_scaled), "同一张的缩放版应该判成同一张"
+        assert fp_first.confidence_of_match(fp_scaled) == "很可能"
+
+
+class TestComputeHashes:
+    def test_解不开的文件被跳过(self, tmp_path):
+        bad = tmp_path / "bad.jpg"
+        bad.write_bytes(b"not an image")
+        record = PhotoRecord(path=bad, lat=1.0, lon=2.0)
+        assert compute_fingerprints([record]) == {}
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

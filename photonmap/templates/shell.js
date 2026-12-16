@@ -1522,7 +1522,8 @@ function renderLists() {
     row.dataset.key = photo.key;
     const candidate = photo.candidate;
     const hint = candidate
-      ? '候选：' + candidate.confidence + '（来自 ' + candidate.source_name + '）'
+      ? '候选：' + candidate.confidence + '（来自 ' + candidate.source_name +
+        (candidate.kind_label ? '·' + candidate.kind_label : '') + '）'
       : '没有可推断的候选位置，请直接在地图上标出';
     /* 用 DOM 而不是拼 HTML 字符串：文本不用再转义，也省掉每条一次解析 */
     const pick = document.createElement('input');
@@ -2685,6 +2686,7 @@ async function openLocate(key) {
       button.type = 'button';
       const minutes = Math.round(candidate.delta_seconds / 60);
       button.textContent = candidate.confidence + ' · ' + candidate.source_name +
+        (candidate.kind_label ? '（' + candidate.kind_label + '）' : '') +
         (minutes ? '（相差 ' + minutes + ' 分钟）' : '');
       button.addEventListener('click', function () {
         /* 候选坐标已经是浮层底图的基准（服务端按 system 换算过） */

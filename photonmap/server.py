@@ -54,7 +54,7 @@ from .live import (
 
 # 兼容：这些名字以前可以直接从 photonmap.server 拿到，继续 re-export。
 from . import coords
-from .exif_reader import filename_timestamp, read_exif, read_photo
+from .exif_reader import read_exif, read_photo
 from .exporters.html_base import COORD_LABELS, TEMPLATE_DIR, photo_row
 from .ffmpeg_tools import extract_frame, transcode_h264
 from .fsutil import copy_with_retry, replace_with_retry, write_text_atomic

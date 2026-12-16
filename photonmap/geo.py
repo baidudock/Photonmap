@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from .models import PhotoRecord
+from .sources import TimeTrust
 
 # 相邻参考照片之间的最大时间间隔，超过就不给候选了
 MAX_GAP_SECONDS = 24 * 3600
@@ -28,6 +29,42 @@ INTERPOLATE_MAX_SPAN = 2 * 3600
 INTERPOLATE_MAX_DISTANCE_KM = 50.0
 
 EARTH_RADIUS_KM = 6371.0
+
+# 候选的依据类型 → 给用户看的中文说明
+CANDIDATE_KIND_LABELS = {
+    "neighbor": "时间邻近",
+    "interpolated": "时间插值",
+    "duplicate": "同一张图",
+    "sequence": "连拍序号",
+    "folder": "同目录",
+    "anchor": "人工标定",
+}
+
+# 候选依据类型的**可靠度排序**（数字越小越可靠）。
+#
+# 排序不能只看置信度：时间插值与「同一张图」都是「很可能」，
+# 但后者可能是巧合（两张不同的照片碰巧长得像），
+# 前者是时间轴上的几何插值，更可靠。
+CANDIDATE_KIND_RANKS = {
+    "interpolated": 0,   # 时间插值：两点之间按时间线性推
+    "neighbor": 1,       # 时间邻近：直接用最近那张的位置
+    "duplicate": 2,      # 图像副本：同一张图，但可能是巧合
+    "anchor": 3,         # 人工标定：用户自己点的，最可信但样本少
+    "sequence": 4,       # 连拍序号
+    "folder": 5,         # 同目录
+}
+
+
+def sort_candidates(candidates: list[Candidate]) -> list[Candidate]:
+    """给候选排序：先看置信度，再看依据可靠度，最后看时间差。"""
+    candidates.sort(
+        key=lambda c: (
+            c.confidence != "很可能",
+            CANDIDATE_KIND_RANKS.get(c.kind, 9),
+            c.delta_seconds,
+        )
+    )
+    return candidates
 
 
 @dataclass(frozen=True)
@@ -49,6 +86,7 @@ class Candidate:
             "delta_seconds": round(self.delta_seconds),
             "confidence": self.confidence,
             "kind": self.kind,
+            "kind_label": CANDIDATE_KIND_LABELS.get(self.kind, self.kind),
         }
 
 
@@ -121,13 +159,33 @@ def interpolate_position(
     return _interpolate(before, after, target_time)
 
 
+def time_is_trustworthy(record: PhotoRecord) -> bool:
+    """这张照片的拍摄时间能不能拿来推断位置。
+
+    没有判别过来源（`source_info` 为 None）时**一律当作可信**——
+    那多半是调用方自己造的记录，判别信息缺失不该让推断全瘫。
+    """
+    info = record.source_info
+    if info is None:
+        return True
+    return info.time_trust.usable
+
+
 def prepare_timeline(photos: list[PhotoRecord]) -> tuple[list[float], list[PhotoRecord]]:
     """把已定位照片按拍摄时间排好序，供多次候选推断复用。
 
     给几千张待确认照片逐张推断时，每张都重排一遍已定位照片会退化成
     O(待确认 × 已定位 log 已定位)——4000 张的目录能卡上几分钟。
+
+    **时间不可信的照片不进时间线**：截图、转发件、下载件的时间只是流转
+    时刻，拿它当锚点会把旁边的照片一起带偏。它们改走别的证据
+    （序号、图像副本、目录名）。
     """
-    entries = [(_stamp(p.taken_at), p) for p in photos if p.taken_at is not None]
+    entries = [
+        (_stamp(p.taken_at), p)
+        for p in photos
+        if p.taken_at is not None and time_is_trustworthy(p)
+    ]
     entries.sort(key=lambda item: item[0])
     return [stamp for stamp, _ in entries], [photo for _, photo in entries]
 
@@ -216,5 +274,4 @@ def suggest_sorted(
                 )
             )
 
-    candidates.sort(key=lambda c: (c.confidence != "很可能", c.delta_seconds))
-    return candidates[:limit]
+    return sort_candidates(candidates)[:limit]

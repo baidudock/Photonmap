@@ -17,7 +17,9 @@ from datetime import datetime
 from pathlib import Path
 
 from . import coords
-from .exif_reader import filename_timestamp, read_exif, read_photo
+from .exif_reader import filename_timestamp, read_exif, read_photo, resolve_taken_at
+from .evidence import EvidenceIndex, compute_fingerprints
+from .sources import SourceInfo, SourceKind, TimeTrust, classify
 from .exporters.html_base import photo_row
 from .ffmpeg_tools import extract_frame
 from .fsutil import write_text_atomic
@@ -172,6 +174,7 @@ def _record_to_json(record: PhotoRecord) -> dict:
         "livp": record.livp,
         "thumbnail": str(record.thumbnail) if record.thumbnail else None,
         "marker": str(record.marker) if record.marker else None,
+        "source_info": record.source_info.to_dict() if record.source_info else None,
     }
 
 
@@ -182,6 +185,25 @@ def _entry_to_json(entry: dict) -> dict:
         "pending": bool(entry["pending"]),
         "record": _record_to_json(entry["record"]),
     }
+
+
+def _source_info_from_json(raw) -> SourceInfo | None:
+    """还原来源判别结果；旧索引没有这个字段时返回 None。"""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        kind = SourceKind(raw.get("kind") or "unknown")
+        trust = TimeTrust(raw.get("time_trust") or "none")
+    except ValueError:
+        return None
+    sequence = raw.get("sequence")
+    return SourceInfo(
+        kind=kind,
+        time_trust=trust,
+        reason=str(raw.get("reason") or ""),
+        device=str(raw.get("device") or ""),
+        sequence=int(sequence) if isinstance(sequence, int) else None,
+    )
 
 
 def _entry_from_json(raw) -> dict | None:
@@ -205,6 +227,7 @@ def _entry_from_json(raw) -> dict | None:
             source=record_raw.get("source", "exif"),
             kind=record_raw.get("kind", "photo"),
             livp=bool(record_raw.get("livp")),
+            source_info=_source_info_from_json(record_raw.get("source_info")),
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -851,8 +874,9 @@ class PhotoLibrary:
                         lat=sidecar[0],
                         lon=sidecar[1],
                         altitude=location.altitude if location else None,
-                        taken_at=filename_timestamp(path)
-                        or (location.taken_at if location else None),
+                        taken_at=resolve_taken_at(
+                            path, location.taken_at if location else None
+                        ),
                         source="sidecar",
                         kind="video",
                     ),
@@ -865,8 +889,16 @@ class PhotoLibrary:
                     lat=sidecar[0],
                     lon=sidecar[1],
                     altitude=exif.altitude,
-                    taken_at=filename_timestamp(path) or exif.taken_at,
+                    taken_at=resolve_taken_at(path, exif.taken_at),
                     source="sidecar",
+                    source_info=classify(
+                        path.name,
+                        make=exif.make,
+                        model=exif.model,
+                        software=exif.software,
+                        has_exif_time=exif.taken_at is not None,
+                        has_filename_time=filename_timestamp(path) is not None,
+                    ),
                 ),
                 None,
             )
@@ -889,8 +921,16 @@ class PhotoLibrary:
                 lat=0.0,
                 lon=0.0,
                 altitude=exif.altitude,
-                taken_at=filename_timestamp(path) or exif.taken_at,
+                taken_at=resolve_taken_at(path, exif.taken_at),
                 source="none",
+                source_info=classify(
+                    path.name,
+                    make=exif.make,
+                    model=exif.model,
+                    software=exif.software,
+                    has_exif_time=exif.taken_at is not None,
+                    has_filename_time=filename_timestamp(path) is not None,
+                ),
             )
         return None, None
 
@@ -996,6 +1036,49 @@ class PhotoLibrary:
             return None
         return replace(record, thumbnail=thumb, marker=marker)
 
+    def _build_evidence(
+        self,
+        located: list[PhotoRecord],
+        pending: list[tuple[PhotoRecord, str]] | None = None,
+    ) -> EvidenceIndex | None:
+        """建证据索引（序号/图像副本/目录/人工确认）。
+
+        感知哈希用**已经生成好的缩略图**算，不去解码原图——
+        原图动辄几 MB，几千张解码一遍要几十秒；缩略图只有 320px，
+        算哈希又快又够用（dHash 对缩放不敏感）。
+
+        待确认照片的哈希也要算：副本匹配是「拿这张去比对已定位的那张」，
+        两边都得有哈希才知道它们是不是同一张图。
+        """
+        records = list(located)
+        if pending:
+            records.extend(record for record, _ in pending)
+        fingerprints = compute_fingerprints(records)
+        if not fingerprints:
+            # 没有缩略图就退化成只用序号/目录/人工确认三类证据
+            return EvidenceIndex(located)
+        return EvidenceIndex(located, fingerprints=fingerprints)
+
+    def _candidates_for(
+        self,
+        record: PhotoRecord,
+        timeline: tuple[list[float], list[PhotoRecord]],
+        evidence: EvidenceIndex | None,
+    ) -> list:
+        """给一张待确认照片算候选位置。
+
+        时间可信时用时间推断（原来的路径）；时间不可信时以证据推断为主，
+        时间推断只作补充。
+        """
+        if evidence is None:
+            return suggest_sorted(timeline, record)
+        info = record.source_info
+        time_usable = info is None or info.time_trust.usable
+        if time_usable:
+            return evidence.suggest(record, timeline=timeline)
+        # 时间不可信：只用非时间证据
+        return evidence.suggest(record, timeline=None)
+
     def _reindex(
         self,
         located: list[PhotoRecord],
@@ -1041,10 +1124,13 @@ class PhotoLibrary:
         # 已定位照片按时间排一次序，给所有待确认照片复用，
         # 否则每张都要重排一遍，几千张的目录会卡上几分钟
         timeline = prepare_timeline(located)
+        # 不依赖时间的证据索引：序号、图像副本、目录、人工确认回流。
+        # 时间不可信的照片（截图/转发件）靠这些证据定位。
+        evidence = self._build_evidence(located, pending)
         pending_rows: list[dict] = []
         for record, name in sorted(pending, key=lambda item: _sort_key(item[0])):
             sources[name] = record.path
-            candidates = suggest_sorted(timeline, record)
+            candidates = self._candidates_for(record, timeline, evidence)
             row = photo_row(
                 record,
                 self.assets_dir,

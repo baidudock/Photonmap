@@ -3,6 +3,27 @@
 PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON、Leaflet / Google / 百度 HTML），
 也能起本地服务实时显示照片目录、人工补录定位。纯 Python，无数据库。
 
+## 定位推断（无 GPS 照片）
+
+- **拍摄时间只有一个口径**：`exif_reader.resolve_taken_at(path, exif_time)` = **文件名时间戳 > EXIF**。
+  任何地方都别再自己写 `filename_timestamp(path) or exif.taken_at`——
+  2026-12-16 之前 `library.py`（服务主路径）与 `cli.py::_split_records()` 口径相反，
+  同一张照片在网页和命令行拿到不同时间，时间轴与候选推断全错位。
+  `tests/test_taken_at_consistency.py` 钉住两处必须一致。
+- **先判来源再选证据**：`sources.classify()` 按 EXIF `Software`/`Make`/`Model` 与文件名模式
+  判别 camera / screenshot / forwarded / downloaded / edited，给出 high/medium/low/none
+  四档时间可信度。**时间不可信的照片不进 `geo.prepare_timeline()`**——
+  否则一张 2025 年接收的转发件会把前后 2024 年的真实照片一起带偏。
+- **不依赖时间的证据**（`evidence.py` 的 `EvidenceIndex`）：连拍序号（文件名末段数字，
+  只在相同前缀下比）、图像副本（颜色签名主判据，dHash 辅助）、目录线索、
+  人工标定回流（中位数投票抗离群）。
+- **颜色签名比 dHash 可靠**：实测同一张图缩放前后颜色签名差 0、dHash 距离可达 17；
+  不同照片颜色签名差 16～48、dHash 距离只有 14——dHash 单独用分不开。
+  dHash 对规则纹理图与纯色图还会完全失效（哈希恒为 0）。
+- **候选排序按依据可靠度**（`geo.sort_candidates()`）：
+  时间插值 > 时间邻近 > 同一张图 > 人工标定 > 连拍序号 > 同目录。
+  时间插值优先于「同一张图」——后者可能是巧合。
+
 ## Setup commands
 
 - Install deps: `.venv/Scripts/python.exe -m pip install -e ".[dev]"`（Linux/macOS 用 `.venv/bin/python`）

@@ -66,6 +66,10 @@ def photo_row(
         "source": photo.source,
         "kind": photo.kind,
         "livp": photo.livp,
+        # 来源判别（相机原片/截图/转发件…）与时间可信度，
+        # 让页面能提示用户「这张的时间靠不住」
+        "source_kind": photo.source_info.kind.value if photo.source_info else "",
+        "time_trust": photo.source_info.time_trust.value if photo.source_info else "",
     }
 
 

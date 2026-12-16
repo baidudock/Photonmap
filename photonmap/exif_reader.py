@@ -18,6 +18,7 @@ from PIL import ExifTags
 from .imaging import HEIF_AVAILABLE, extract_livp_video, open_image
 from .models import PhotoRecord
 from .scanner import VIDEO_EXTENSIONS
+from .sources import classify
 from .video_meta import read_video_location, read_video_location_bytes
 
 log = logging.getLogger(__name__)
@@ -50,6 +51,10 @@ class ExifData:
     lon: float | None = None
     altitude: float | None = None
     taken_at: datetime | None = None
+    # 设备与软件信息：判断照片来源（相机原片 / 截图 / 转发件 / 修图导出）用
+    make: str | None = None
+    model: str | None = None
+    software: str | None = None
 
     @property
     def has_gps(self) -> bool:
@@ -95,6 +100,14 @@ def dms_to_decimal(dms, ref: str | None) -> float | None:
     if ref and str(ref).strip().upper()[:1] in ("S", "W"):
         return -value
     return value
+
+
+def _clean_text(value) -> str | None:
+    """把 EXIF 里的文本字段清干净；没有值返回 None。"""
+    if value is None:
+        return None
+    text = str(value).strip().strip("\x00").strip()
+    return text or None
 
 
 def _parse_exif_datetime(raw) -> datetime | None:
@@ -159,6 +172,11 @@ def _read_with_pillow(path: Path) -> ExifData:
         if data.taken_at is None:
             data.taken_at = _parse_exif_datetime(exif.get(0x0132))
 
+        # 设备与软件信息：来源判别要靠它们区分「相机原片」和「转发/修图件」
+        data.make = _clean_text(exif.get(0x010F))
+        data.model = _clean_text(exif.get(0x0110))
+        data.software = _clean_text(exif.get(0x0131))
+
     if data.taken_at is None and gps_ifd:
         data.taken_at = _parse_gps_datetime(gps_ifd)
     return data
@@ -195,6 +213,29 @@ def filename_timestamp(path: str | Path) -> datetime | None:
         return datetime(year, month, day, hour, minute, second)
     except ValueError:
         return None
+
+
+def resolve_taken_at(
+    path: str | Path,
+    exif_taken_at: datetime | None,
+) -> datetime | None:
+    """确定一张照片的拍摄时间——**全项目唯一的口径**。
+
+    优先级：**文件名时间戳 > EXIF 时间**。
+
+    为什么文件名优先：照片从相册导出、微信转发、跨设备同步之后，
+    EXIF 里的时间常被系统改写成「导入/转存时刻」，而文件名里的
+    `20260501_120000` 往往是相机或相册导出时保留的原始拍摄时刻。
+    反过来，写进文件名的也可能是下载工具随便编的号——
+    但那种情况（`Screenshot_20260501_120000`）至少时间不会凭空
+    变成「今天」，量级错误比 EXIF 的量级错误少。
+
+    历史上 `library.py`（服务主路径）用「文件名优先」，
+    `cli.py::_split_records()` 却用「EXIF 优先」，
+    同一张照片在网页和命令行会得到不同的拍摄时间——
+    排序、时间轴、候选推断全都会跟着错位。这里收敛成一个函数。
+    """
+    return filename_timestamp(path) or exif_taken_at
 
 
 def read_exif(path: str | Path) -> ExifData:
@@ -234,14 +275,20 @@ def read_photo(
         location = read_video_location(path)
         if location is None:
             return None
+        taken_at = resolve_taken_at(path, location.taken_at)
         return PhotoRecord(
             path=path,
             lat=location.lat,
             lon=location.lon,
             altitude=location.altitude,
             # 文件名是时间格式时以它为准：转存后的容器时间常被改错
-            taken_at=filename_timestamp(path) or location.taken_at,
+            taken_at=taken_at,
             kind="video",
+            source_info=classify(
+                path.name,
+                has_exif_time=location.taken_at is not None,
+                has_filename_time=filename_timestamp(path) is not None,
+            ),
         )
 
     data = read_exif(path)
@@ -262,7 +309,7 @@ def read_photo(
             return None
 
     # 文件名是时间格式时以它为准：转存后的 EXIF 时间常被改错
-    taken_at = filename_timestamp(path) or data.taken_at
+    taken_at = resolve_taken_at(path, data.taken_at)
     return PhotoRecord(
         path=path,
         lat=lat,
@@ -270,4 +317,12 @@ def read_photo(
         altitude=altitude,
         taken_at=taken_at,
         livp=path.suffix.lower() == ".livp",
+        source_info=classify(
+            path.name,
+            make=data.make,
+            model=data.model,
+            software=data.software,
+            has_exif_time=data.taken_at is not None,
+            has_filename_time=filename_timestamp(path) is not None,
+        ),
     )

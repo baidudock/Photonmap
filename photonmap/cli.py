@@ -14,7 +14,8 @@ import sys
 from pathlib import Path
 
 from . import __version__, coords
-from .exif_reader import filename_timestamp, read_exif, read_photo
+from .exif_reader import filename_timestamp, read_exif, read_photo, resolve_taken_at
+from .evidence import EvidenceIndex
 from .geo import prepare_timeline, suggest_sorted
 from .locate import read_sidecar, remove_sidecar, write_exif_gps, write_sidecar
 from .locations import load_locations, parse_location
@@ -385,11 +386,19 @@ def cmd_locate(args) -> int:
         located, pending = _split_records(files)
         wanted = {path for path in selected}
         timeline = prepare_timeline(located)
+        # 证据索引（序号/图像副本/目录/人工确认）也要一起建，
+        # 这样时间不可信的照片（截图、转发件）也能有候选。
+        evidence = EvidenceIndex(located)
         written = 0
         for photo in pending:
             if photo.path not in wanted:
                 continue
-            candidates = suggest_sorted(timeline, photo)
+            info = photo.source_info
+            time_usable = info is None or info.time_trust.usable
+            if time_usable:
+                candidates = evidence.suggest(photo, timeline=timeline)
+            else:
+                candidates = evidence.suggest(photo, timeline=None)
             if not candidates:
                 print(f"  {photo.name:<32} 没有可推断的候选，跳过")
                 continue
@@ -398,7 +407,7 @@ def cmd_locate(args) -> int:
                 write_sidecar(photo.path, best.lat, best.lon)
             print(
                 f"  {photo.name:<32} → {best.lat:10.6f}, {best.lon:11.6f}"
-                f"（{best.confidence}）{'  [试运行]' if dry_run else ''}"
+                f"（{best.confidence}·{best.kind}）{'  [试运行]' if dry_run else ''}"
             )
             written += 1
         if not written:
@@ -458,7 +467,7 @@ def _split_records(files: list[Path]) -> tuple[list[PhotoRecord], list[PhotoReco
                     lat=sidecar[0],
                     lon=sidecar[1],
                     altitude=exif.altitude,
-                    taken_at=exif.taken_at or filename_timestamp(path),
+                    taken_at=resolve_taken_at(path, exif.taken_at),
                     source="sidecar",
                 )
             )
@@ -474,7 +483,7 @@ def _split_records(files: list[Path]) -> tuple[list[PhotoRecord], list[PhotoReco
                 lat=0.0,
                 lon=0.0,
                 altitude=exif.altitude,
-                taken_at=exif.taken_at or filename_timestamp(path),
+                taken_at=resolve_taken_at(path, exif.taken_at),
                 source="none",
             )
         )
