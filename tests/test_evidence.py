@@ -83,6 +83,36 @@ class TestPlaceTokens:
     def test_剥离前缀修饰词(self):
         assert place_tokens("我的西藏行") == ["西藏"]
 
+    def test_常见旅行目录名剥出真地名(self):
+        """按真实目录名验证——修饰词必须剥干净。"""
+        cases = {
+            "杭州西湖一日游": ["杭州西湖"],
+            "海南环岛游": ["海南"],
+            "日本京都之旅": ["日本京都"],
+            "2024五一云南游": ["云南"],
+            "国庆北京游": ["北京"],
+            "三亚度假": ["三亚"],
+            "成都美食": ["成都"],
+            "香港购物": ["香港"],
+        }
+        for name, expected in cases.items():
+            assert place_tokens(name) == expected, f"{name!r} 剥词结果不对"
+
+    def test_非地名目录整词丢弃不剥成怪词(self):
+        """单字后缀曾把「毕业旅行」削成「毕业旅」——怪词会骗 geocode，宁可丢弃。"""
+        for name in (
+            "毕业旅行", "家庭出游", "公司团建", "周末郊游", "宝宝周岁",
+            "2023春节回家", "手机相册", "微信图片", "照片备份",
+            "旅行", "行李",
+        ):
+            assert place_tokens(name) == [], f"{name!r} 不该产生地名 token"
+
+    def test_真地名不被误伤(self):
+        """单字后缀「游/行」不能误伤本身带这些字的地名。"""
+        for name in ("太行山", "西湖", "南京", "厦门", "大理", "宜昌",
+                     "上海迪士尼", "厦门鼓浪屿"):
+            assert place_tokens(name) == [name], f"{name!r} 被误剥"
+
 
 class TestDHash:
     def test_同一张图哈希相同(self, tmp_path):
