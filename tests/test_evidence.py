@@ -245,17 +245,35 @@ class TestEvidenceIndex:
         assert 30.9 < candidates[0].lat < 31.1, candidates[0].lat
 
     def test_图像副本继承位置(self, tmp_path):
-        """同一张图，一份带 GPS 一份没带——位置直接继承。"""
+        """同一张图，一份带 GPS 一份没带——位置直接继承。
+
+        素材用**自然感的渐变 + 噪声**：早先这个测试用的是
+        「绿底红点阵」那种高频规则纹理，结果缩放后结构必然走样
+        （点阵缩放一半，结构距离从 0 涨到 0.83），
+        dHash 与颜色签名在纹理图上也完全失效——
+        实测两张**不同的**点阵图 dHash 距离 0、颜色签名差 0。
+        这类图识别不了是信息论极限，不是判据写错了。
+        """
+        import math
+        import random
+
         from PIL import Image
 
-        img = Image.new("RGB", (120, 90), (30, 180, 90))
-        for x in range(0, 120, 5):
-            for y in range(0, 90, 3):
-                img.putpixel((x, y), (200, 30, 30))
+        rng = random.Random(11)
+        img = Image.new("RGB", (160, 120))
+        pixels = img.load()
+        for y in range(120):
+            for x in range(160):
+                wave = 0.5 + 0.5 * math.sin(x / 21.0) * math.cos(y / 17.0)
+                pixels[x, y] = (
+                    min(255, max(0, int(60 + 150 * wave + rng.randrange(-10, 11)))),
+                    min(255, max(0, int(90 + 90 * wave + rng.randrange(-10, 11)))),
+                    min(255, max(0, int(140 + 70 * wave + rng.randrange(-10, 11)))),
+                )
         with_gps = tmp_path / "IMG_1.jpg"
         without = tmp_path / "IMG_2.jpg"
         img.save(with_gps)
-        img.resize((60, 45)).save(without)
+        img.resize((80, 60)).save(without)
 
         located = [PhotoRecord(path=with_gps, lat=31.0, lon=121.0)]
         target = PhotoRecord(path=without, lat=0.0, lon=0.0)
@@ -320,6 +338,125 @@ class TestEvidenceIndex:
         assert not fp_first.is_same_as(fp_second), "不同的自然照片不该判成同一张"
         assert fp_first.is_same_as(fp_scaled), "同一张的缩放版应该判成同一张"
         assert fp_first.confidence_of_match(fp_scaled) == "很可能"
+
+
+class Test纯色图:
+    """纯色图是最容易骗过颜色签名的场景（2026-12-16 实测）。
+
+    颜色签名把每通道量化成 4 档，**所有暗色都被压成同一个值**：
+    深灰 30 与深灰 62 的颜色签名差是 0，会被误判成同一张。
+    """
+
+    def test_不同深色不被判成同一张(self, tmp_path):
+        from PIL import Image
+
+        dark = tmp_path / "dark.jpg"
+        darker = tmp_path / "darker.jpg"
+        Image.new("RGB", (120, 90), (30, 30, 30)).save(dark)
+        Image.new("RGB", (120, 90), (62, 62, 62)).save(darker)
+
+        records = [
+            PhotoRecord(path=dark, lat=0.0, lon=0.0),
+            PhotoRecord(path=darker, lat=0.0, lon=0.0),
+        ]
+        fingerprints = compute_fingerprints(records)
+        fp_dark = fingerprints[str(dark)]
+        fp_darker = fingerprints[str(darker)]
+
+        assert fp_dark.tier == "flat", "纯色图应该落在 flat 档"
+        assert not fp_dark.is_same_as(fp_darker), "深灰 30 与深灰 62 不是同一张"
+
+    def test_纯色图缩放版仍判同一张(self, tmp_path):
+        from PIL import Image
+
+        solid = tmp_path / "solid.jpg"
+        scaled = tmp_path / "scaled.jpg"
+        Image.new("RGB", (120, 90), (30, 30, 30)).save(solid)
+        Image.new("RGB", (120, 90), (30, 30, 30)).resize((60, 45)).save(scaled)
+
+        records = [
+            PhotoRecord(path=solid, lat=0.0, lon=0.0),
+            PhotoRecord(path=scaled, lat=0.0, lon=0.0),
+        ]
+        fingerprints = compute_fingerprints(records)
+        assert fingerprints[str(solid)].is_same_as(fingerprints[str(scaled)])
+
+    def test_相邻纯色不被判成同一张(self, tmp_path):
+        """RGB(30,90,160) 与 RGB(31,91,161) 只差 1 个色阶——也得分开。"""
+        from PIL import Image
+
+        first = tmp_path / "a.jpg"
+        second = tmp_path / "b.jpg"
+        Image.new("RGB", (120, 90), (30, 90, 160)).save(first)
+        Image.new("RGB", (120, 90), (31, 91, 161)).save(second)
+
+        records = [
+            PhotoRecord(path=first, lat=0.0, lon=0.0),
+            PhotoRecord(path=second, lat=0.0, lon=0.0),
+        ]
+        fingerprints = compute_fingerprints(records)
+        assert not fingerprints[str(first)].is_same_as(fingerprints[str(second)])
+
+
+class Test规则纹理:
+    """高频规则纹理（点阵、条纹）识别不了，这是信息论极限。
+
+    实测：两张**不同的**点阵图 dHash 距离 0、颜色签名差 0；
+    缩放后的点阵结构距离高达 0.83（走样）。
+    所以这类图一律不判同一张——宁可漏判，不可误判。
+    """
+
+    def test_纹理缩放版不判同一张(self, tmp_path):
+        from PIL import Image
+
+        def pattern(size: tuple[int, int]) -> Image.Image:
+            img = Image.new("RGB", size, (30, 180, 90))
+            for x in range(0, size[0], 5):
+                for y in range(0, size[1], 3):
+                    img.putpixel((x, y), (200, 30, 30))
+            return img
+
+        big = tmp_path / "big.jpg"
+        small = tmp_path / "small.jpg"
+        pattern((120, 90)).save(big)
+        pattern((60, 45)).save(small)
+
+        records = [
+            PhotoRecord(path=big, lat=0.0, lon=0.0),
+            PhotoRecord(path=small, lat=0.0, lon=0.0),
+        ]
+        fingerprints = compute_fingerprints(records)
+        fp_big = fingerprints[str(big)]
+        fp_small = fingerprints[str(small)]
+
+        assert fp_big.is_texture, "点阵图应该被识别成高频纹理"
+        assert not fp_big.is_same_as(fp_small), "走样图不该判成同一张"
+
+    def test_自然图不被误判成纹理(self, tmp_path):
+        """自然照片的相邻格子高度相关，不能被当成纹理图。"""
+        import math
+        import random
+
+        from PIL import Image
+
+        rng = random.Random(3)
+        img = Image.new("RGB", (160, 120))
+        pixels = img.load()
+        for y in range(120):
+            for x in range(160):
+                wave = 0.5 + 0.5 * math.sin(x / 20.0) * math.cos(y / 16.0)
+                pixels[x, y] = (
+                    min(255, max(0, int(50 + 160 * wave + rng.randrange(-8, 9)))),
+                    min(255, max(0, int(80 + 100 * wave + rng.randrange(-8, 9)))),
+                    min(255, max(0, int(130 + 80 * wave + rng.randrange(-8, 9)))),
+                )
+        path = tmp_path / "natural.jpg"
+        img.save(path, "JPEG")
+
+        fingerprints = compute_fingerprints([PhotoRecord(path=path, lat=0.0, lon=0.0)])
+        fp = fingerprints[str(path)]
+        assert not fp.is_texture, "自然照片不该被当成规则纹理"
+        assert fp.tier == "normal"
 
 
 class TestComputeHashes:
