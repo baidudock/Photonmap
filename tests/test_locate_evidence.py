@@ -188,3 +188,95 @@ class TestEndToEnd:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestPlaceNameResolverWiring:
+    def test_目录名地名给出候选并标注类型(self, tmp_path):
+        """服务层注入 resolver 后，目录名地名要成为独立类型的候选。"""
+        folder = tmp_path / "西湖之旅"
+        folder.mkdir()
+        from PIL import Image
+
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(folder / "Screenshot_20240501.png")
+
+        calls: list[str] = []
+
+        def fake_resolver(token: str) -> tuple[float, float] | None:
+            calls.append(token)
+            if token == "西湖":
+                return (30.24, 120.14)
+            return None
+
+        lib = PhotoLibrary(photos_dir := tmp_path, tmp_path / "files",
+                           place_resolver=fake_resolver)
+        lib.refresh()
+        snapshot = lib.rows()
+        pending = snapshot["pending"]
+        assert len(pending) == 1
+        candidates = pending[0]["candidates"]
+        matched = [c for c in candidates if c["kind"] == "place_name"]
+        assert matched, f"应该有目录地名候选，实际 kinds={[c['kind'] for c in candidates]}"
+        assert matched[0]["kind_label"] == "目录地名"
+        assert matched[0]["lat"] == 30.24
+        assert calls == ["西湖"], f"resolver 只该被调一次（token 级），实际 {calls}"
+
+    def test_没传resolver就没有地名候选(self, tmp_path):
+        """CLI / 测试默认不传 resolver：离线环境不该出现地名候选。"""
+        folder = tmp_path / "西湖之旅"
+        folder.mkdir()
+        from PIL import Image
+
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(folder / "Screenshot_20240501.png")
+
+        lib = PhotoLibrary(tmp_path, tmp_path / "files")
+        lib.refresh()
+        pending = lib.rows()["pending"]
+        assert len(pending) == 1
+        kinds = {c["kind"] for c in pending[0]["candidates"]}
+        assert "place_name" not in kinds, kinds
+
+
+class TestPlaceNameResolverWiring:
+    def test_目录名地名给出候选并标注类型(self, tmp_path):
+        """服务层注入 resolver 后，目录名地名要成为独立类型的候选。"""
+        folder = tmp_path / "西湖之旅"
+        folder.mkdir()
+        from PIL import Image
+
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(folder / "Screenshot_20240501.png")
+
+        calls: list[str] = []
+
+        def fake_resolver(token: str) -> tuple[float, float] | None:
+            calls.append(token)
+            if token == "西湖":
+                return (30.24, 120.14)
+            return None
+
+        lib = PhotoLibrary(photos_dir := tmp_path, tmp_path / "files",
+                           place_resolver=fake_resolver)
+        lib.refresh()
+        snapshot = lib.rows()
+        pending = snapshot["pending"]
+        assert len(pending) == 1
+        candidates = pending[0]["candidates"]
+        matched = [c for c in candidates if c["kind"] == "place_name"]
+        assert matched, f"应该有目录地名候选，实际 kinds={[c['kind'] for c in candidates]}"
+        assert matched[0]["kind_label"] == "目录地名"
+        assert matched[0]["lat"] == 30.24
+        assert calls == ["西湖"], f"resolver 只该被调一次（token 级），实际 {calls}"
+
+    def test_没传resolver就没有地名候选(self, tmp_path):
+        """CLI / 测试默认不传 resolver：离线环境不该出现地名候选。"""
+        folder = tmp_path / "西湖之旅"
+        folder.mkdir()
+        from PIL import Image
+
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(folder / "Screenshot_20240501.png")
+
+        lib = PhotoLibrary(tmp_path, tmp_path / "files")
+        lib.refresh()
+        pending = lib.rows()["pending"]
+        assert len(pending) == 1
+        kinds = {c["kind"] for c in pending[0]["candidates"]}
+        assert "place_name" not in kinds, kinds

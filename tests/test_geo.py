@@ -177,3 +177,27 @@ def test_suggest_builds_only_a_few_candidates(tmp_path, monkeypatch):
     candidates = suggest(photos, target, limit=3)
     assert 1 <= len(candidates) <= 3
     assert len(built) <= 5
+
+
+def test_sort_candidates_place_name_ranked_last():
+    """目录地名是最弱的证据：同样「可能」，要排在同目录后面。
+
+    外网解析目录名里的词，同名地名可能指错地方；
+    同目录是真实照片坐标的平均，来源更硬。
+    """
+    from photonmap.geo import sort_candidates
+
+    folder = Candidate(
+        lat=31.0, lon=121.0, source_name="同文件夹 2 张",
+        delta_seconds=0.0, confidence="可能", kind="folder",
+    )
+    place = Candidate(
+        lat=30.0, lon=120.0, source_name="目录名地名「西湖」",
+        delta_seconds=0.0, confidence="可能", kind="place_name",
+    )
+    anchor = Candidate(
+        lat=32.0, lon=122.0, source_name="人工", 
+        delta_seconds=0.0, confidence="很可能", kind="anchor",
+    )
+    ordered = sort_candidates([place, folder, anchor])
+    assert [c.kind for c in ordered] == ["anchor", "folder", "place_name"]

@@ -37,6 +37,7 @@ CANDIDATE_KIND_LABELS = {
     "duplicate": "同一张图",
     "sequence": "连拍序号",
     "folder": "同目录",
+    "place_name": "目录地名",
     "anchor": "人工标定",
 }
 
@@ -52,6 +53,7 @@ CANDIDATE_KIND_RANKS = {
     "anchor": 3,         # 人工标定：用户自己点的，最可信但样本少
     "sequence": 4,       # 连拍序号
     "folder": 5,         # 同目录
+    "place_name": 6,     # 目录地名：外网解析目录名里的词，可能指错地方
 }
 
 

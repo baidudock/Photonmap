@@ -63,6 +63,26 @@ class TestPlaceTokens:
     def test_剔除常见非地名词(self):
         assert place_tokens("照片导出") == []
 
+    def test_剥离尾部修饰词(self):
+        """「西湖之旅」不剥的话整词丢给 geocode，外网基本查不到。"""
+        assert place_tokens("西湖之旅") == ["西湖"]
+        assert place_tokens("云南行程") == ["云南"]
+        assert place_tokens("巴黎游记") == ["巴黎"]
+        assert place_tokens("四川风光") == ["四川"]
+
+    def test_剥离数字日游后缀(self):
+        assert place_tokens("大理三日游") == ["大理"]
+        assert place_tokens("新疆十日游") == ["新疆"]
+
+    def test_剥过头宁可不剥(self):
+        """「郊游」剥成「郊」就废了——剩余不足 2 字要保留原词。"""
+        assert place_tokens("郊游") == ["郊游"]
+        # 「太行山」以「山」结尾不受单字后缀影响
+        assert place_tokens("太行山") == ["太行山"]
+
+    def test_剥离前缀修饰词(self):
+        assert place_tokens("我的西藏行") == ["西藏"]
+
 
 class TestDHash:
     def test_同一张图哈希相同(self, tmp_path):
@@ -209,10 +229,12 @@ class TestEvidenceIndex:
         folder.mkdir()
         target = PhotoRecord(path=folder / "x.jpg", lat=0.0, lon=0.0)
         index = EvidenceIndex(located=[], place_resolver=lambda t: (25.0, 101.0))
-        candidates = [c for c in index.suggest(target) if c.kind == "folder"]
-        assert candidates
+        candidates = [c for c in index.suggest(target) if c.kind == "place_name"]
+        assert candidates, "目录名地名应该给出候选"
         assert "云南" in candidates[0].source_name
         assert candidates[0].lat == 25.0
+        # 地名候选与「同目录」是两种证据：不能混在 folder 里
+        assert not [c for c in index.suggest(target) if c.kind == "folder"]
 
     def test_人工确认回流给候选(self, tmp_path):
         folder = tmp_path / "trip"

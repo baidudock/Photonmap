@@ -302,6 +302,39 @@ _PLACE_STOPWORDS = {
     "春游", "秋游", "夏游", "寒假", "暑假", "国庆假期",
 }
 
+# 目录名里常见的「修饰词」：地名后面粘着的旅行词。
+# 不剥掉的话 geocode 拿到的是「西湖之旅」这种整词——外网基本查不到。
+# 剥离是迭代的，剥完剩余不足 2 字就保留原词（「郊游」不能剥成「郊」）。
+_FOLDER_SUFFIXES = (
+    "随手拍", "的照片", "之旅", "游记", "行程", "风光",
+    "合集", "精选", "相册", "照片", "随拍", "游", "行",
+)
+# 「N日游」形式的数字后缀：三日游、十日游……
+_TRIP_DAYS_SUFFIX = re.compile(r"[一二三四五六七八九十百\d]+日游$")
+# 常见的前缀修饰词：「我的西藏行」里的「我的」
+_FOLDER_PREFIXES = ("我的", "我们的")
+
+
+def _strip_folder_decorations(token: str) -> str:
+    """剥掉目录名 token 尾部的修饰词，剩下的才是地名。
+
+    「西湖之旅」→「西湖」；「大理三日游」→「大理」；
+    「郊游」剥完只剩 1 字，保留原词——剥过头比不剥更糟。
+    """
+    while True:
+        stripped = _TRIP_DAYS_SUFFIX.sub("", token)
+        for suffix in sorted(_FOLDER_SUFFIXES, key=len, reverse=True):
+            if stripped.endswith(suffix) and len(stripped) - len(suffix) >= 2:
+                stripped = stripped[: -len(suffix)]
+                break
+        for prefix in _FOLDER_PREFIXES:
+            if stripped.startswith(prefix) and len(stripped) - len(prefix) >= 2:
+                stripped = stripped[len(prefix):]
+                break
+        if stripped == token or not stripped:
+            return token
+        token = stripped
+
 
 @dataclass(frozen=True)
 class Fingerprint:
@@ -500,7 +533,7 @@ def place_tokens(folder_name: str) -> list[str]:
             text = text.replace(stopword, " ")
     tokens: list[str] = []
     for raw in _PLACE_TOKEN.findall(text):
-        token = raw.strip(" .'-")
+        token = _strip_folder_decorations(raw.strip(" .'-"))
         if not token or len(token) < 2:
             continue
         if token.lower() in _PLACE_STOPWORDS:
@@ -761,7 +794,9 @@ class EvidenceIndex:
                     )
                 )
 
-        # 目录名本身是地名线索
+        # 目录名本身是地名线索。kind 用 place_name 与「同目录」区分开：
+        # 两者来源完全不同——同目录是真实照片的坐标平均，地名只是
+        # 外网把目录名里的词解析出的坐标（同名地名还可能指错地方）。
         if self.place_resolver is not None:
             for token in place_tokens(target.path.parent.name):
                 point = self.place_resolver(token)
@@ -773,7 +808,7 @@ class EvidenceIndex:
                             source_name=f"目录名地名「{token}」",
                             delta_seconds=0.0,
                             confidence="可能",
-                            kind="folder",
+                            kind="place_name",
                         )
                     )
         return found

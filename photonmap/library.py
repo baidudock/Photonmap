@@ -12,6 +12,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -260,6 +261,7 @@ class PhotoLibrary:
         location_table: dict[str, tuple[float, float]] | None = None,
         write_exif: bool = False,
         backup_dir: Path | None = None,
+        place_resolver: Callable[[str], tuple[float, float] | None] | None = None,
     ):
         roots = [Path(item) for item in (root if isinstance(root, (list, tuple)) else [root])]
         if not roots:
@@ -281,6 +283,10 @@ class PhotoLibrary:
         self.location_table = location_table or {}
         self.write_exif = write_exif
         self.backup_dir = backup_dir
+        # 目录名地名解析：`fn(token) -> (lat, lon) | None`。
+        # 服务层注入（live.py 用 geocode.FolderPlaceResolver，带缓存与熔断）；
+        # CLI 与测试不传——它们离线跑，不该去撞外网。
+        self.place_resolver = place_resolver
 
         self._lock = threading.Lock()
         self._entries: dict[str, dict] = {}
@@ -1056,8 +1062,10 @@ class PhotoLibrary:
         fingerprints = compute_fingerprints(records)
         if not fingerprints:
             # 没有缩略图就退化成只用序号/目录/人工确认三类证据
-            return EvidenceIndex(located)
-        return EvidenceIndex(located, fingerprints=fingerprints)
+            return EvidenceIndex(located, place_resolver=self.place_resolver)
+        return EvidenceIndex(
+            located, fingerprints=fingerprints, place_resolver=self.place_resolver
+        )
 
     def _candidates_for(
         self,

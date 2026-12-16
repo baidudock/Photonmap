@@ -355,3 +355,126 @@ def test_nominatim_viewbox_is_bias_not_filter(monkeypatch):
     assert "viewbox=" in seen["url"]
     # 加了 bounded 就成了硬过滤，跨城就搜不到了
     assert "bounded=" not in seen["url"]
+
+
+# ---------------------------------------------------------------------------
+# FolderPlaceResolver：目录名地名解析（缓存 / 负缓存 / 熔断）
+# ---------------------------------------------------------------------------
+
+
+class _FakeGeocoder:
+    """记调用次数的假 geocoder：search 返回预设结果或抛错。"""
+
+    def __init__(self, results=None, error=False):
+        self.results = results if results is not None else []
+        self.error = error
+        self.calls: list[str] = []
+
+    def search(self, query, limit=1, engine=None, near=None):
+        self.calls.append(query)
+        if self.error:
+            raise OSError("网络不通")
+        return self.results
+
+
+def _resolver(geocoder, **kwargs) -> geocode.FolderPlaceResolver:
+    return geocode.FolderPlaceResolver(geocoder=geocoder, **kwargs)
+
+
+class TestFolderPlaceResolver:
+    def test_解析成功并缓存(self):
+        """同一个 token 只查一次外网，之后走缓存。"""
+        fake = _FakeGeocoder(results=[{"lat": 30.24, "lon": 120.14}])
+        resolver = _resolver(fake)
+        assert resolver("西湖") == (30.24, 120.14)
+        assert resolver("西湖") == (30.24, 120.14)
+        assert resolver("西湖") == (30.24, 120.14)
+        assert fake.calls == ["西湖"], "缓存后不该再查外网"
+
+    def test_查不到记负缓存(self):
+        """空结果也缓存：几十张待确认照片不该反复撞外网。"""
+        fake = _FakeGeocoder(results=[])
+        resolver = _resolver(fake)
+        assert resolver("IMG") is None
+        assert resolver("IMG") is None
+        assert fake.calls == ["IMG"]
+
+    def test_网络故障安静降级(self):
+        """geocoder 抛异常要变成 None，不能把主流程拖垮。"""
+        fake = _FakeGeocoder(error=True)
+        resolver = _resolver(fake)
+        assert resolver("西湖") is None
+
+    def test_连续失败熔断(self):
+        """连续 3 个 token 全失败后停止查询，离线不陪外网超时。"""
+        fake = _FakeGeocoder(error=True)
+        resolver = _resolver(fake)
+        for token in ("西湖", "断桥", "灵隐寺"):
+            assert resolver(token) is None
+        assert len(fake.calls) == 3, "熔断前的三次都真的查了"
+        assert resolver("雷峰塔") is None
+        assert len(fake.calls) == 3, "熔断后不再查外网"
+
+    def test_成功重置失败计数(self):
+        """失败两次后成功一次，计数要清零——不能误熔断。"""
+        class _Flaky:
+            def __init__(self):
+                self.calls = []
+                self.fail = True
+
+            def search(self, query, limit=1, engine=None, near=None):
+                self.calls.append(query)
+                if self.fail:
+                    raise OSError("网络抖动")
+                return [{"lat": 1.0, "lon": 2.0}]
+
+        fake = _Flaky()
+        resolver = _resolver(fake)
+        assert resolver("西湖") is None
+        assert resolver("断桥") is None
+        fake.fail = False
+        assert resolver("灵隐寺") == (1.0, 2.0)
+        fake.fail = True
+        # 计数已清零：还要再失败 3 次才熔断
+        assert resolver("雷峰塔") is None
+        assert resolver("苏堤") is None
+        assert resolver("白堤") is None
+        assert resolver("杨公堤") is None
+        assert len(fake.calls) == 6, "失败2 + 成功1 + 失败3 = 6 次真实调用，第 4 次失败触发熔断"
+
+    def test_near_provider_给查询当偏好(self):
+        """near_provider 的返回要传给 geocoder.search。"""
+        seen = {}
+
+        class _Spy:
+            def search(self, query, limit=1, engine=None, near=None):
+                seen["near"] = near
+                return []
+
+        resolver = _resolver(
+            _Spy(), near_provider=lambda: (30.0, 120.0)
+        )
+        resolver("西湖")
+        assert seen["near"] == (30.0, 120.0)
+
+    def test_near_provider_抛错不拦查询(self):
+        """near 只是排序偏好，提供者挂了查询照常。"""
+
+        class _Spy:
+            def search(self, query, limit=1, engine=None, near=None):
+                return [{"lat": 1.0, "lon": 2.0}]
+
+        resolver = _resolver(_Spy(), near_provider=lambda: 1 / 0)
+        assert resolver("西湖") == (1.0, 2.0)
+
+    def test_负缓存过期后重试(self):
+        """失败缓存过期后允许再试——网络可能恢复了。"""
+        fake = _FakeGeocoder(results=[])
+        resolver = _resolver(fake)
+        assert resolver("西湖") is None
+        # 手动把缓存时间戳拨回 TTL 之前
+        token = "西湖"
+        at, point = resolver._cache[token]
+        resolver._cache[token] = (at - geocode.FAILED_TTL - 1, point)
+        assert resolver("西湖") is None
+        assert len(fake.calls) == 2, "过期后应该重新查"

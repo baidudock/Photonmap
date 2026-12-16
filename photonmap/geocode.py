@@ -18,6 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 
 from . import coords
 
@@ -720,3 +721,91 @@ def search(
 ) -> list[dict]:
     """一次性查询（不保留缓存）。"""
     return Geocoder(amap_key=amap_key).search(query, limit, near=near)
+
+
+# ---------------------------------------------------------------------------
+# 目录名地名解析器（给证据索引的 place_resolver 用）
+# ---------------------------------------------------------------------------
+
+# 连续失败的 token 查询达到这个数就熔断：目录名地名的查询全靠外网
+# （Nominatim / Photon），离线或 CI 上每次 reindex 都白等 6 秒超时不可接受。
+FAILURE_THRESHOLD = 3
+# 熔断持续时长：过了这段时间再试一次（网络可能恢复了）
+BLOCK_SECONDS = 900.0
+# 查询失败的结果缓存这么久；过期后允许重试。成功结果永久缓存——
+# 目录名不变，解析结果也不会变。
+FAILED_TTL = 600.0
+
+
+class FolderPlaceResolver:
+    """把目录名里的地名 token 解析成坐标，带缓存与熔断。
+
+    证据索引（``evidence.EvidenceIndex``）的 ``place_resolver`` 就是它：
+    目录名「云南行程」抽出「云南」，这里查外网拿到坐标，作为
+    「目录地名」候选。三个保护缺一不可：
+
+    * **缓存**：同一目录几十张待确认照片会触发几十次同名 token 查询，
+      不缓存就是几十次外网请求。
+    * **负缓存**：查不到的地名（「IMG」「新建文件夹」）也记下来，
+      不然每次 reindex 都要重新撞一遍外网。
+    * **熔断**：连续 ``FAILURE_THRESHOLD`` 个 token 全失败（离线、断网）
+      就停 ``BLOCK_SECONDS`` 秒——只牺牲一次恢复机会，不让每次
+      请求都陪外网超时。
+    """
+
+    def __init__(
+        self,
+        geocoder: Geocoder | None = None,
+        near_provider: Callable[[], tuple[float, float] | None] | None = None,
+    ):
+        # geocoder 惰性建：调用方常在启动路径上构造 resolver，
+        # 而 Geocoder 本身轻（纯 urllib），这里允许外部注入复用实例
+        self._geocoder = geocoder
+        self.near_provider = near_provider
+        self._lock = threading.Lock()
+        # token → (解析时间, 坐标或 None)。None 是负缓存。
+        self._cache: dict[str, tuple[float, tuple[float, float] | None]] = {}
+        self._consecutive_failures = 0
+        self._blocked_until = 0.0
+
+    def _geocoder_instance(self) -> Geocoder:
+        if self._geocoder is None:
+            self._geocoder = Geocoder()
+        return self._geocoder
+
+    def __call__(self, token: str) -> tuple[float, float] | None:
+        """解析一个地名 token；查不到返回 None（安静降级）。"""
+        now = time.monotonic()
+        with self._lock:
+            cached = self._cache.get(token)
+            if cached is not None:
+                at, point = cached
+                # 成功永久有效；失败过期后允许重试
+                if point is not None or now - at < FAILED_TTL:
+                    return point
+            if now < self._blocked_until:
+                return None
+
+        near = None
+        if self.near_provider is not None:
+            try:
+                near = self.near_provider()
+            except Exception:  # noqa: BLE001 —— near 只是排序偏好，失败不拦查询
+                near = None
+        try:
+            results = self._geocoder_instance().search(
+                token, limit=1, engine=None, near=near
+            )
+            point = (results[0]["lat"], results[0]["lon"]) if results else None
+        except Exception:  # noqa: BLE001 —— 网络故障安静降级，绝不拖垮主流程
+            point = None
+
+        with self._lock:
+            self._cache[token] = (time.monotonic(), point)
+            if point is None:
+                self._consecutive_failures += 1
+                if self._consecutive_failures >= FAILURE_THRESHOLD:
+                    self._blocked_until = time.monotonic() + BLOCK_SECONDS
+            else:
+                self._consecutive_failures = 0
+        return point

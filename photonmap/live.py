@@ -13,6 +13,7 @@ import io
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -49,7 +50,7 @@ from .api.trash import TrashApi
 from .exporters.html_base import COORD_LABELS, STATIC_ASSETS, TEMPLATE_DIR
 from .ffmpeg_tools import transcode_h264
 from .fsutil import copy_with_retry, replace_with_retry
-from .geocode import Geocoder
+from .geocode import FolderPlaceResolver, Geocoder
 from .imaging import extract_livp_video_to, open_oriented
 from .importer import import_photo, resolve_subfolder
 from .library import ASSET_PREFIX, PhotoLibrary, asset_key
@@ -1085,6 +1086,7 @@ class LiveServer(ThreadingHTTPServer):
             location_table=library.location_table,
             write_exif=library.write_exif,
             backup_dir=library.backup_dir,
+            place_resolver=getattr(self, "_folder_place_resolver", None),
         )
         new_library.refresh()
         watcher = getattr(self, "watcher", None)
@@ -1137,6 +1139,29 @@ class Watcher(threading.Thread):
         self._stop.set()
 
 
+def _library_center(library) -> tuple[float, float] | None:
+    """已定位照片的平均位置；给目录名地名查询当 near 偏好。
+
+    同名地名全国有十几个（「断桥」「西湖」），near 让解析结果
+    优先落在用户照片集中的区域。没有已定位照片就返回 None。
+    """
+    records = getattr(library, "_located_records", None) or []
+    points = [
+        (record.lat, record.lon)
+        for record in records
+        if isinstance(record.lat, float)
+        and isinstance(record.lon, float)
+        and math.isfinite(record.lat)
+        and math.isfinite(record.lon)
+    ]
+    if not points:
+        return None
+    return (
+        sum(point[0] for point in points) / len(points),
+        sum(point[1] for point in points) / len(points),
+    )
+
+
 def build_server(
     root: Path,
     tiles: list[dict],
@@ -1179,6 +1204,16 @@ def build_server(
     assets_dir = base / "files"
     install_static_files(assets_dir)
 
+    # 目录名地名解析（证据索引的 place_resolver）：给「云南行程」这类目录名
+    # 抽出地名再查坐标。geocoder 与页面手动添加地名共用同一实例（缓存共享）；
+    # near 取已定位照片的中心，同名地名就近排前。
+    # CLI 与测试不传 resolver —— 它们离线跑，不该去撞外网。
+    folder_geocoder = Geocoder(amap_key=amap_key)
+    folder_resolver = FolderPlaceResolver(
+        geocoder=folder_geocoder,
+        near_provider=lambda: _library_center(server.library),
+    )
+
     library = PhotoLibrary(
         roots,
         assets_dir,
@@ -1188,6 +1223,7 @@ def build_server(
         location_table=location_table,
         write_exif=write_exif,
         backup_dir=base / "backups",
+        place_resolver=folder_resolver,
     )
     if not background_scan:
         library.refresh(progress=progress)
@@ -1233,7 +1269,9 @@ def build_server(
     from .geofiles import GeoFileRegistry
 
     server.geofiles = GeoFileRegistry(base)
-    server.geocoder = Geocoder(amap_key=amap_key)
+    server.geocoder = folder_geocoder
+    # switch_roots 重建库时把 resolver 也带上（token 缓存跨库复用）
+    server._folder_place_resolver = folder_resolver
     if background_scan:
         # **不在这里启动扫描**：调用方拿到服务后先开浏览器，
         # 再调 library.start_background_refresh()。
