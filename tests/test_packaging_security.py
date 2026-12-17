@@ -300,10 +300,17 @@ def _get_acl_works() -> bool:
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows ACL 相关")
-def test_acl_helpers_on_real_paths(tmp_path):
-    """实测：自己建的私有目录没有外人条目，C:\\temp 这种共享目录有。"""
+def test_acl_helpers_on_real_paths(tmp_path, monkeypatch):
+    """实测：自己建的私有目录没有外人条目，C:\\temp 这种共享目录有。
+
+    **必须把 LOCALAPPDATA 指回真实值**：conftest 的 autouse 隔离把它
+    指到了 tmp_path，而 %TEMP% 对别的账户开放 Modify（创建者/管理员组），
+    path_is_trusted 逐级查祖先目录时会把这条链判「不可信」——
+    私有目录校验本身没错，只是不该拿 %TEMP% 当它的根。
+    """
     if not _get_acl_works():
         pytest.skip("这台机器的 PowerShell 5.1 读不到 ACL（模块加载失败）")
+    monkeypatch.setenv("LOCALAPPDATA", os.environ.get("REAL_LOCALAPPDATA") or str(Path.home() / "AppData" / "Local"))
     module = _load("create_master_setup.py")
     private = module.private_temp_dir("pmtest_")
     try:

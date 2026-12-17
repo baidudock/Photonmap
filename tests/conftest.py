@@ -11,6 +11,23 @@ import pytest
 from PIL import Image
 
 
+@pytest.fixture(autouse=True)
+def _isolate_localappdata(tmp_path):
+    """测试不许写进真实的 %LOCALAPPDATA%\\photonmap。
+
+    2026-12-17 的事故：桌面切目录的测试（test_menu_change_dir_swaps_server）
+    没有设 LOCALAPPDATA，把 C:\\Users\\...\\AppData\\Local\\photonmap\\launcher.json
+    改成了测试临时目录——用户下次双击 exe 读的就是那个空目录，一张照片都看不到。
+
+    这里每个测试把 LOCALAPPDATA 指到 tmp_path，launcher 配置、日志、
+    缓存全部落在测试自己的目录里，跑完随 tmp_path 一起清掉。
+    """
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
+    yield
+    monkeypatch.undo()
+
+
 def _dms(value: float) -> tuple:
     """十进制度 → EXIF 的度分秒三元组（秒以有理数表示）。"""
     a = abs(value)
