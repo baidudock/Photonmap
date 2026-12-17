@@ -87,7 +87,13 @@ class TestScanDirectoryExclude:
 
 
 class TestDerivedDirDetection:
-    """自动识别导出产物目录（不用用户配置）。"""
+    """自动识别导出产物目录 —— **默认关闭，仅供显式开启**。
+
+    2026-12-17 事故：默认开启时，用户设好的照片目录只因含有常见的
+    `thumbs`/`markers` 子目录、父目录又恰好有个 `.html`，就被整棵判成
+    导出产物 → **照片和视频一张都读不到**。现在默认关，
+    要排除派生资源请用 `exclude_dirs` 明确告知。
+    """
 
     def _export_output(self, photos: Path, name: str = "导出结果") -> Path:
         """造一个真实的导出产物目录：<output>/index.html + files/{thumbs,markers,full}。"""
@@ -99,14 +105,41 @@ class TestDerivedDirDetection:
         (output / "index.html").write_text("<html></html>", encoding="utf-8")
         return output
 
-    def test_导出目录被自动跳过(self, tmp_path):
+    def test_显式开启时才跳过导出目录(self, tmp_path):
         photos = tmp_path / "旅行照片"
         photos.mkdir()
         write_gps_photo(photos / "IMG_1.jpg", 31.0, 121.0)
         self._export_output(photos)
 
-        found = scan_directory(photos, extensions={".jpg", ".png"})
+        found = scan_directory(
+            photos, extensions={".jpg", ".png"}, skip_derived=True
+        )
         assert [p.name for p in found] == ["IMG_1.jpg"]
+
+    def test_默认不猜结构用户照片目录照常读到(self, tmp_path):
+        """回归：用户设的目录含 thumbs/markers、父目录有 html → 仍要读到照片。"""
+        photos = tmp_path / "旅行照片"
+        photos.mkdir()
+        write_gps_photo(photos / "IMG_1.jpg", 31.0, 121.0)
+        for sub in ("thumbs", "markers"):
+            (photos / sub).mkdir()
+            Image.new("RGB", (64, 48), (3, 3, 3)).save(photos / sub / "a.jpg")
+        (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
+
+        found = scan_directory(photos, extensions={".jpg"})
+        assert "IMG_1.jpg" in [p.name for p in found], "用户的照片不能因目录结构被清空"
+
+    def test_默认配置下视频也照常读到(self, tmp_path):
+        photos = tmp_path / "照片视频"
+        photos.mkdir()
+        for name in ("IMG_1.jpg", "VID_1.mp4", "VID_2.MOV"):
+            (photos / name).write_bytes(b"x" * 100)
+        (photos / "thumbs").mkdir()
+        (photos / "markers").mkdir()
+        (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
+
+        found = {p.name for p in scan_directory(photos, extensions={".jpg", ".mp4", ".mov"})}
+        assert {"IMG_1.jpg", "VID_1.mp4", "VID_2.MOV"} <= found, found
 
     def test_没有导出产物文件时不当派生资源(self, tmp_path):
         """只有 thumbs + markers 两个同名目录，但同级没有导出文件 → 用户的相册，不该丢。"""

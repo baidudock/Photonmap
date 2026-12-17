@@ -122,20 +122,19 @@ def scan_directory(
     recursive: bool = True,
     extensions: set[str] | None = None,
     exclude_dirs=None,
-    skip_derived: bool = True,
+    skip_derived: bool = False,
 ) -> list[Path]:
     """返回目录下所有图片路径，按路径排序。
 
     `exclude_dirs` 是要跳过的目录（连同它们的子目录）。
 
-    `skip_derived` 为真时自动跳过 PhotonMap 的派生资源目录
-    （见 :func:`_is_derived_dir`）。导出时如果 ``-o`` 指向照片目录内部，
-    产物的 ``files/`` 目录会被认出来并跳过。
+    `skip_derived` 默认为 **False**：不要靠目录结构猜「这是不是派生资源」。
 
-    **为什么需要排除**：工作目录（缩略图、标记图、vendor 图标、导出产物）
-    如果被放在照片目录里面，它里面的图片会被当成照片扫进来。
-    实测 5 张真实照片 + 工作目录内 44 个派生图片 → 扫出 49 张，
-    用户得逐张删掉那些假照片。
+    **为什么默认关**（2026-12-17 真实事故）：`thumbs` + `markers` 是极常见的
+    目录名，用户自己的照片目录里就可能有；它上一级出现一个 `.html`/`.kml`
+    也算不上稀奇。两条都命中时，用户设好的整个照片目录会被判成导出产物
+    → **一张照片、一个视频都读不到**。用户显式指定的目录，无论结构如何
+    都必须扫；要排除派生资源，请用 `exclude_dirs` 明确告知。
     """
     root = Path(root)
     if not root.exists():
@@ -175,6 +174,7 @@ def scan_directory(
     # 用 os.scandir 而不是 Path.glob("**/*")：上万个目录时快 3 倍以上，
     # 而且顺手拿到了文件类型，不用再对每个条目 stat 一遍。
     pending_dirs = [str(root)]
+    root_key = os.path.normcase(os.path.abspath(str(root)))
     while pending_dirs:
         directory = pending_dirs.pop()
         try:
@@ -184,8 +184,11 @@ def scan_directory(
         if key and key in excluded:
             # 整个目录跳过（含子目录）
             continue
-        if skip_derived and _is_derived_dir(directory):
-            # 派生资源目录：里面全是缩略图与标记图，不是照片
+        # **用户显式指定的根目录永远要扫**，哪怕它长得像派生资源目录。
+        # 只对子目录做自动识别：用户选的目录里可能恰好有 thumbs/markers
+        # 子目录（手机相册、Lightroom 导出都常见），父目录里又有个 index.html
+        # ——那条判据命中就把整个照片目录清空了（2026-12-17 真实 bug）。
+        if skip_derived and key != root_key and _is_derived_dir(directory):
             continue
         collect(directory)
     return sorted(found)

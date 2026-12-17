@@ -236,6 +236,11 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   `classList.toggle()`，抠 `renderLists` 的 JS 测试桩（`StubElement`）
   没有 `classList` 就会全部报错。已给 8 个桩文件补上 `StubClassList`。
   **往 `renderLists` 里加用新 DOM API 的代码时，记得同步补桩。**
+- **扫描不要靠目录结构猜「派生资源」**（2026-12-17 真实事故）：`skip_derived`
+  默认 **False**。`thumbs` + `markers` 是极常见的目录名组合，用户自己的照片目录
+  里就可能有；若父目录又恰好有个 `.html`/`.kml`，整棵目录会被判成导出产物
+  → **照片和视频一张都读不到**。用户显式指定的目录无论结构如何都要扫；
+  要排除派生资源请用 `exclude_dirs` 明确告知。
 - **扫描要排除文件维度的杂项**（2026-12-17）：上一条只管目录，文件本身也有坑：
   - **Apple Double**（`._IMG_0001.jpg`）：macOS 在非 HFS 卷（U 盘、exFAT、网络盘）
     给每个文件配一个资源分叉副本，**扩展名与原文件一样**。解不开码，但扫描时会
@@ -250,15 +255,13 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
 - **扫描要排除派生资源目录**（2026-12-17）：用户把工作目录（缩略图、标记图、
   vendor 图标、导出产物）设在照片目录里时，里面的图片会被当照片扫进来
   （实测 5 张真照片 + 工作目录内 44 个派生图 → 扫出 49 张）。
-  三道防线：
+  两道防线：
   1. `scan_directory(exclude_dirs=...)` 跳过整棵子树；
   2. `PhotoLibrary._excluded_dirs()` 排除 `assets_dir`（= `<工作目录>/files`）、
      工作目录本身（**仅当它不等于照片根目录** —— 否则把照片也排掉了）、
-     备份目录；CLI 的 `scan`/`export`/`locate` 走 `cli._excluded_dirs()`；
-  3. **自动识别导出产物**：目录含 `thumbs` + `markers` 两个子目录、
-     且**上一级有导出产物文件**（`.html`/`.kml`/`.kmz`/`.geojson`）→ 整棵子树跳过。
-     「上一级有导出文件」这条是关键——只看两个目录名会误伤用户自建的
-     `thumbs`/`markers` 相册文件夹。
+     备份目录；CLI 的 `scan`/`export`/`locate` 走 `cli._excluded_dirs()`。
+  **没有第三道「自动识别」**——曾试过按 `thumbs`+`markers`+父目录有导出文件
+  来猜，结果把用户设好的照片目录整棵清空（见上一条），已废弃。
 - **坐标一律 WGS-84**：`PhotoRecord.lat/lon` 永远存 WGS-84，GCJ-02 / BD-09 只在展示时转换（`coords.py`）。
   新增导出器不要在读取阶段做偏移，也不要把偏移结果写回记录。
 - **写文件要扛住 OneDrive / 百度云锁定**：用 `fsutil.replace_with_retry()`；派生资源原子写（`.part` → 改名），
