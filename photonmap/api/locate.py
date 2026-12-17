@@ -299,8 +299,12 @@ class LocateApi:
     def _handle_ai_locate(self) -> None:
         """用视觉模型给一张照片猜地名。
 
-        模型只出地名，坐标由 /api/geocode 反查——
+        模型只出地名，坐标由地理编码反查——
         模型给的坐标一定是编的，不能直接写进旁车文件。
+
+        地名解析成坐标后写进库的「AI 建议」，于是这张照片会多出
+        ``kind="ai_name"`` 的候选，和其它证据的候选一起排序、近点合并。
+        前端拿到的是**坐标**，落点不用再搜一次。
         """
         payload = self._read_json()
         if payload is None:
@@ -345,11 +349,43 @@ class LocateApi:
             self.send_error(502, f"AI request failed: {exc}".encode("latin-1", "replace")[:200])
             return
 
+        # 地名 → 坐标。查不到就只给地名，让用户自己搜。
+        places: list[dict] = []
+        for name in suggestions:
+            try:
+                found = self.server.geocoder.search(name, limit=1)
+            except Exception as exc:  # noqa: BLE001 —— 地理编码挂了不影响地名结果
+                log.warning("地名解析失败 %s: %s", name, exc)
+                found = []
+            if not found:
+                continue
+            places.append(
+                {
+                    "name": name,
+                    "lat": found[0]["lat"],
+                    "lon": found[0]["lon"],
+                    "label": found[0].get("label") or name,
+                }
+            )
+
+        # 写进库：下一次建行时这些地名会作为候选出现
+        if places:
+            self.server.library.set_ai_suggestions(
+                key, [(p["lat"], p["lon"], p["name"]) for p in places]
+            )
+
         print(
             f"[{time.strftime('%H:%M:%S')}] AI 识别：{source.name} → {suggestions}",
             flush=True,
         )
-        self._send_json({"ok": True, "key": key, "suggestions": suggestions})
+        self._send_json(
+            {
+                "ok": True,
+                "key": key,
+                "suggestions": suggestions,
+                "places": places,
+            }
+        )
 
     def _handle_bye(self) -> None:
         """页面关了（sendBeacon）：给启动器一个关停信号。

@@ -170,7 +170,34 @@ dHash 也只做辅助：它对整体提亮完全不敏感（距离 0），
 不该去撞外网。候选类型是独立的 `place_name`（标签「目录地名」），
 在候选排序里排在最末——外网解析可能指错地方，比同目录弱。
 
-### ⑤ 人工确认回流（`evidence.py`）
+### ⑤ AI 识别地名与候选去重（2026-12-17）
+
+AI 猜的地名与目录名地名是**两条独立链路**，但它们回答的是同一类问题
+——「这地方叫什么、坐标在哪」。所以要合并，不要让用户看到重复项。
+
+**AI 猜的地名直接变成候选**（`kind="ai_name"`，标签「AI 识别地名」）：
+
+1. 服务端 `/api/ai/locate` 让视觉模型出地名（最多 3 个）；
+2. **地名立刻经地理编码解析成坐标**（不再让前端二次搜索），
+   连同坐标写进库的「AI 建议」；
+3. 下一次建行时，这些地名作为 `ai_name` 候选参与排序与去重。
+
+**近点合并**（`geo.merge_near_candidates()`）：相距 ≤ 3 km 的候选并成一条，
+保留可靠度更高的那条，另一条的依据并进 `source_name`
+（「AI 识别「西湖」（另有依据：目录名地名「西湖」）」）。
+
+合并**只发生在同一组内**——位置相近不等于语义相同：
+
+| 组 | 包含 | 能合并？ |
+|---|---|---|
+| `place` | `place_name`、`ai_name` | ✅ 都是「外网把一个词解析成坐标」，同一个词必然落到同一点 |
+| `time_neighbor` / `time_interpolated` | 时间邻近 / 时间插值 | ❌ 位置可能相同，但依据不同（「跟那张同一张」vs「相隔 5 分钟」） |
+| `image` / `sequence` / `folder` / `anchor` | 各自一组 | ❌ 同上 |
+
+`place` 组还允许**同 kind 合并**：AI 一次给「西湖」「断桥」两个名字，
+若两个名字解析到同一点，就是同一个地方，列成两条毫无意义。
+
+### ⑥ 人工确认回流（`evidence.py`）
 
 用户手动标定过的位置是最硬的锚点。附近的已标定照片用**中位数**投票
 （不是平均——一个跑偏的锚点不该把结果带偏）。
@@ -218,10 +245,13 @@ EXIF 里的时间常被系统改写成「导入/转存时刻」；而文件名�
 | `duplicate` 同一张图 | 2 | 可能是巧合（同一张壁纸的不同配色） |
 | `anchor` 人工标定 | 3 | 用户自己点的，但样本少 |
 | `sequence` 连拍序号 | 4 | |
-| `folder` 同目录 | 5 | |
-| `place_name` 目录地名 | 6 | 外网解析目录名，可能指错地方 |
+| `ai_name` AI 识别地名 | 5 | 模型看了画面，比盲猜目录名有据 |
+| `folder` 同目录 | 6 | |
+| `place_name` 目录地名 | 7 | 外网解析目录名，可能指错地方 |
 
 时间插值优先于「同一张图」：前者是几何推导，后者可能是巧合。
+
+**近点合并**：排好序后，相距 ≤ 3 km 的同组候选并成一条（见上文 ⑤）。
 
 ## 六、代码位置
 
@@ -230,9 +260,10 @@ EXIF 里的时间常被系统改写成「导入/转存时刻」；而文件名�
 | `photonmap/sources.py` | 来源判别与时间可信度分级 |
 | `photonmap/evidence.py` | 证据索引：序号、图像副本、目录、人工确认回流 |
 | `photonmap/exif_reader.py` | `resolve_taken_at()`——全项目唯一的拍摄时间口径 |
-| `photonmap/geo.py` | `time_is_trustworthy()`、`sort_candidates()` |
-| `photonmap/library.py` | 建证据索引、按证据类型给候选 |
+| `photonmap/geo.py` | `time_is_trustworthy()`、`sort_candidates()`、`merge_near_candidates()` |
+| `photonmap/library.py` | 建证据索引、按证据类型给候选、`set_ai_suggestions()` |
 | `photonmap/geocode.py` | `FolderPlaceResolver`——目录名地名解析（缓存 + 熔断 + near 偏好） |
+| `photonmap/api/locate.py` | `/api/ai/locate`——AI 地名解析成坐标并写进库 |
 | `photonmap/live.py` | 服务组装：把 resolver 注入 `PhotoLibrary`，geocoder 与手动添加地名共用 |
 | `photonmap/cli.py` | `--apply-candidates` 走同一套证据逻辑 |
 

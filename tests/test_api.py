@@ -924,3 +924,165 @@ def test_photos_response_reflects_new_thumbnail(photo_dir, tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_ai_locate_returns_resolved_places(photo_dir, tmp_path, monkeypatch):
+    """AI 猜的地名要被解析成坐标一起返回，并写进库成为候选。
+
+    前端拿到坐标就能直接落点，不用再搜一次；写进库之后，
+    这张照片的候选里会出现「AI 识别地名」这一类。
+    """
+    from photonmap import ai
+
+    monkeypatch.setattr(ai, "available", lambda: (True, ""))
+    monkeypatch.setattr(ai, "suggest_places", lambda image, context="": ["西湖", "断桥"])
+
+    class _FakeGeocoder:
+        def __init__(self):
+            self.calls = []
+
+        def search(self, query, limit=5, engine=None, near=None):
+            self.calls.append(query)
+            return [{"lat": 30.24, "lon": 120.14, "label": query, "detail": ""}]
+
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+    fake = _FakeGeocoder()
+    server.geocoder = fake
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        pending = _get_json(base, "/api/photos")["pending"]
+        assert pending, "应该有待确认照片"
+        key = pending[0]["key"]
+
+        with _post_json(base, "/api/ai/locate", {"key": key, "session": server.session}) as res:
+            payload = json.loads(res.read().decode("utf-8"))
+
+        assert payload["ok"] is True
+        assert payload["suggestions"] == ["西湖", "断桥"]
+        assert len(payload["places"]) == 2
+        assert payload["places"][0]["name"] == "西湖"
+        assert payload["places"][0]["lat"] == 30.24
+        assert payload["places"][0]["lon"] == 120.14
+        assert fake.calls == ["西湖", "断桥"]
+
+        # 已经写进库 → 候选里出现 ai_name
+        after = _get_json(base, "/api/photos")["pending"]
+        row = next(p for p in after if p["key"] == key)
+        kinds = {c["kind"] for c in row["candidates"]}
+        assert "ai_name" in kinds, kinds
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_ai_locate_keeps_suggestions_when_geocode_fails(photo_dir, tmp_path, monkeypatch):
+    """地理编码查不到坐标时，地名本身仍然要返回。
+
+    前端会把没坐标的地名填进搜索框，让用户自己搜。
+    """
+    from photonmap import ai
+
+    monkeypatch.setattr(ai, "available", lambda: (True, ""))
+    monkeypatch.setattr(ai, "suggest_places", lambda image, context="": ["虚构地名"])
+
+    class _FailGeocoder:
+        def search(self, query, limit=5, engine=None, near=None):
+            return []
+
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+    server.geocoder = _FailGeocoder()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        key = _get_json(base, "/api/photos")["pending"][0]["key"]
+        with _post_json(base, "/api/ai/locate", {"key": key, "session": server.session}) as res:
+            payload = json.loads(res.read().decode("utf-8"))
+        assert payload["suggestions"] == ["虚构地名"]
+        assert payload["places"] == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_ai_locate_returns_resolved_places(photo_dir, tmp_path, monkeypatch):
+    """AI 猜的地名要被解析成坐标一起返回，并写进库成为候选。
+
+    前端拿到坐标就能直接落点，不用再搜一次；写进库之后，
+    这张照片的候选里会出现「AI 识别地名」这一类。
+    """
+    from photonmap import ai
+
+    monkeypatch.setattr(ai, "available", lambda: (True, ""))
+    monkeypatch.setattr(ai, "suggest_places", lambda image, context="": ["西湖", "断桥"])
+
+    class _FakeGeocoder:
+        def __init__(self):
+            self.calls = []
+
+        def search(self, query, limit=5, engine=None, near=None):
+            self.calls.append(query)
+            return [{"lat": 30.24, "lon": 120.14, "label": query, "detail": ""}]
+
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+    fake = _FakeGeocoder()
+    server.geocoder = fake
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        pending = _get_json(base, "/api/photos")["pending"]
+        assert pending, "应该有待确认照片"
+        key = pending[0]["key"]
+
+        with _post_json(base, "/api/ai/locate", {"key": key, "session": server.session}) as res:
+            payload = json.loads(res.read().decode("utf-8"))
+
+        assert payload["ok"] is True
+        assert payload["suggestions"] == ["西湖", "断桥"]
+        assert len(payload["places"]) == 2
+        assert payload["places"][0]["name"] == "西湖"
+        assert payload["places"][0]["lat"] == 30.24
+        assert payload["places"][0]["lon"] == 120.14
+        assert fake.calls == ["西湖", "断桥"]
+
+        # 已经写进库 → 候选里出现 ai_name
+        after = _get_json(base, "/api/photos")["pending"]
+        row = next(p for p in after if p["key"] == key)
+        kinds = {c["kind"] for c in row["candidates"]}
+        assert "ai_name" in kinds, kinds
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_ai_locate_keeps_suggestions_when_geocode_fails(photo_dir, tmp_path, monkeypatch):
+    """地理编码查不到坐标时，地名本身仍然要返回。
+
+    前端会把没坐标的地名填进搜索框，让用户自己搜。
+    """
+    from photonmap import ai
+
+    monkeypatch.setattr(ai, "available", lambda: (True, ""))
+    monkeypatch.setattr(ai, "suggest_places", lambda image, context="": ["虚构地名"])
+
+    class _FailGeocoder:
+        def search(self, query, limit=5, engine=None, near=None):
+            return []
+
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+    server.geocoder = _FailGeocoder()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        key = _get_json(base, "/api/photos")["pending"][0]["key"]
+        with _post_json(base, "/api/ai/locate", {"key": key, "session": server.session}) as res:
+            payload = json.loads(res.read().decode("utf-8"))
+        assert payload["suggestions"] == ["虚构地名"]
+        assert payload["places"] == []
+    finally:
+        server.shutdown()
+        server.server_close()

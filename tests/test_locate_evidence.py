@@ -280,3 +280,201 @@ class TestPlaceNameResolverWiring:
         assert len(pending) == 1
         kinds = {c["kind"] for c in pending[0]["candidates"]}
         assert "place_name" not in kinds, kinds
+
+
+class TestAiNameCandidates:
+    """AI 猜的地名要能作为候选出现，并与目录地名去重。"""
+
+    def test_ai建议变成候选(self, tmp_path):
+        """set_ai_suggestions 之后，候选里出现 kind=ai_name。"""
+        from PIL import Image
+
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(tmp_path / "Screenshot_20240501.png")
+        lib = PhotoLibrary(tmp_path, tmp_path / "files")
+        lib.refresh()
+        pending = lib.rows()["pending"]
+        assert len(pending) == 1
+        key = pending[0]["key"]
+
+        lib.set_ai_suggestions(key, [(30.24, 120.14, "西湖")])
+        pending = lib.rows()["pending"]
+        kinds = {c["kind"] for c in pending[0]["candidates"]}
+        assert "ai_name" in kinds, kinds
+        matched = [c for c in pending[0]["candidates"] if c["kind"] == "ai_name"]
+        assert matched[0]["kind_label"] == "AI 识别地名"
+        assert matched[0]["lat"] == 30.24
+        assert "西湖" in matched[0]["source_name"]
+
+    def test_ai地名与目录地名合并成一条(self, tmp_path):
+        """同一个词经两条链路落到同一处 → 只列一条，来源都写上。"""
+        from PIL import Image
+
+        folder = tmp_path / "西湖"
+        folder.mkdir()
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(folder / "Screenshot_20240501.png")
+
+        # 目录名「西湖」解析到杭州西湖
+        lib = PhotoLibrary(
+            tmp_path, tmp_path / "files", place_resolver=lambda t: (30.24, 120.14)
+        )
+        lib.refresh()
+        pending = lib.rows()["pending"]
+        assert len(pending) == 1
+        key = pending[0]["key"]
+        place_candidates = [c for c in pending[0]["candidates"] if c["kind"] == "place_name"]
+        assert place_candidates, [c["kind"] for c in pending[0]["candidates"]]
+
+        # AI 也猜「西湖」，落到几乎同一个点（差 0.5 公里）
+        lib.set_ai_suggestions(key, [(30.235, 120.14, "西湖")])
+        pending = lib.rows()["pending"]
+        merged = [
+            c for c in pending[0]["candidates"]
+            if c["kind"] in ("place_name", "ai_name")
+        ]
+        assert len(merged) == 1, f"应合并成一条，实际 {[(c['kind'], c['source_name']) for c in merged]}"
+        assert "另有依据" in merged[0]["source_name"], merged[0]["source_name"]
+
+    def test_离得远的ai地名不合并(self, tmp_path):
+        """AI 猜到另一个城市 → 不该被并进目录地名那条。"""
+        from PIL import Image
+
+        folder = tmp_path / "西湖"
+        folder.mkdir()
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(folder / "Screenshot_20240501.png")
+
+        lib = PhotoLibrary(
+            tmp_path, tmp_path / "files", place_resolver=lambda t: (30.24, 120.14)
+        )
+        lib.refresh()
+        key = lib.rows()["pending"][0]["key"]
+        # 上海外滩：离杭州西湖 160 公里以上
+        lib.set_ai_suggestions(key, [(31.24, 121.49, "外滩")])
+        pending = lib.rows()["pending"]
+        kinds = [c["kind"] for c in pending[0]["candidates"]]
+        assert "place_name" in kinds and "ai_name" in kinds, kinds
+
+    def test_清掉ai建议后候选也消失(self, tmp_path):
+        """AI 建议是空列表 → 候选回到原样。"""
+        from PIL import Image
+
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(tmp_path / "Screenshot_20240501.png")
+        lib = PhotoLibrary(tmp_path, tmp_path / "files")
+        lib.refresh()
+        key = lib.rows()["pending"][0]["key"]
+        lib.set_ai_suggestions(key, [(30.24, 120.14, "西湖")])
+        assert any(c["kind"] == "ai_name" for c in lib.rows()["pending"][0]["candidates"])
+        lib.set_ai_suggestions(key, [])
+        kinds = {c["kind"] for c in lib.rows()["pending"][0]["candidates"]}
+        assert "ai_name" not in kinds, kinds
+
+    def test_内容没变不重建版本(self, tmp_path):
+        """同样的内容再记一次 → 版本号不动，前端不用重绘。"""
+        from PIL import Image
+
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(tmp_path / "Screenshot_20240501.png")
+        lib = PhotoLibrary(tmp_path, tmp_path / "files")
+        lib.refresh()
+        key = lib.rows()["pending"][0]["key"]
+        assert lib.set_ai_suggestions(key, [(30.24, 120.14, "西湖")]) is True
+        version = lib.version
+        assert lib.set_ai_suggestions(key, [(30.24, 120.14, "西湖")]) is False
+        assert lib.version == version
+
+
+class TestAiNameCandidates:
+    """AI 猜的地名要能作为候选出现，并与目录地名去重。"""
+
+    def test_ai建议变成候选(self, tmp_path):
+        """set_ai_suggestions 之后，候选里出现 kind=ai_name。"""
+        from PIL import Image
+
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(tmp_path / "Screenshot_20240501.png")
+        lib = PhotoLibrary(tmp_path, tmp_path / "files")
+        lib.refresh()
+        pending = lib.rows()["pending"]
+        assert len(pending) == 1
+        key = pending[0]["key"]
+
+        lib.set_ai_suggestions(key, [(30.24, 120.14, "西湖")])
+        pending = lib.rows()["pending"]
+        kinds = {c["kind"] for c in pending[0]["candidates"]}
+        assert "ai_name" in kinds, kinds
+        matched = [c for c in pending[0]["candidates"] if c["kind"] == "ai_name"]
+        assert matched[0]["kind_label"] == "AI 识别地名"
+        assert matched[0]["lat"] == 30.24
+        assert "西湖" in matched[0]["source_name"]
+
+    def test_ai地名与目录地名合并成一条(self, tmp_path):
+        """同一个词经两条链路落到同一处 → 只列一条，来源都写上。"""
+        from PIL import Image
+
+        folder = tmp_path / "西湖"
+        folder.mkdir()
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(folder / "Screenshot_20240501.png")
+
+        # 目录名「西湖」解析到杭州西湖
+        lib = PhotoLibrary(
+            tmp_path, tmp_path / "files", place_resolver=lambda t: (30.24, 120.14)
+        )
+        lib.refresh()
+        pending = lib.rows()["pending"]
+        assert len(pending) == 1
+        key = pending[0]["key"]
+        place_candidates = [c for c in pending[0]["candidates"] if c["kind"] == "place_name"]
+        assert place_candidates, [c["kind"] for c in pending[0]["candidates"]]
+
+        # AI 也猜「西湖」，落到几乎同一个点（差 0.5 公里）
+        lib.set_ai_suggestions(key, [(30.235, 120.14, "西湖")])
+        pending = lib.rows()["pending"]
+        merged = [
+            c for c in pending[0]["candidates"]
+            if c["kind"] in ("place_name", "ai_name")
+        ]
+        assert len(merged) == 1, f"应合并成一条，实际 {[(c['kind'], c['source_name']) for c in merged]}"
+        assert "另有依据" in merged[0]["source_name"], merged[0]["source_name"]
+
+    def test_离得远的ai地名不合并(self, tmp_path):
+        """AI 猜到另一个城市 → 不该被并进目录地名那条。"""
+        from PIL import Image
+
+        folder = tmp_path / "西湖"
+        folder.mkdir()
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(folder / "Screenshot_20240501.png")
+
+        lib = PhotoLibrary(
+            tmp_path, tmp_path / "files", place_resolver=lambda t: (30.24, 120.14)
+        )
+        lib.refresh()
+        key = lib.rows()["pending"][0]["key"]
+        # 上海外滩：离杭州西湖 160 公里以上
+        lib.set_ai_suggestions(key, [(31.24, 121.49, "外滩")])
+        pending = lib.rows()["pending"]
+        kinds = [c["kind"] for c in pending[0]["candidates"]]
+        assert "place_name" in kinds and "ai_name" in kinds, kinds
+
+    def test_清掉ai建议后候选也消失(self, tmp_path):
+        """AI 建议是空列表 → 候选回到原样。"""
+        from PIL import Image
+
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(tmp_path / "Screenshot_20240501.png")
+        lib = PhotoLibrary(tmp_path, tmp_path / "files")
+        lib.refresh()
+        key = lib.rows()["pending"][0]["key"]
+        lib.set_ai_suggestions(key, [(30.24, 120.14, "西湖")])
+        assert any(c["kind"] == "ai_name" for c in lib.rows()["pending"][0]["candidates"])
+        lib.set_ai_suggestions(key, [])
+        kinds = {c["kind"] for c in lib.rows()["pending"][0]["candidates"]}
+        assert "ai_name" not in kinds, kinds
+
+    def test_内容没变不重建版本(self, tmp_path):
+        """同样的内容再记一次 → 版本号不动，前端不用重绘。"""
+        from PIL import Image
+
+        Image.new("RGB", (64, 48), (12, 34, 56)).save(tmp_path / "Screenshot_20240501.png")
+        lib = PhotoLibrary(tmp_path, tmp_path / "files")
+        lib.refresh()
+        key = lib.rows()["pending"][0]["key"]
+        assert lib.set_ai_suggestions(key, [(30.24, 120.14, "西湖")]) is True
+        version = lib.version
+        assert lib.set_ai_suggestions(key, [(30.24, 120.14, "西湖")]) is False
+        assert lib.version == version

@@ -201,3 +201,136 @@ def test_sort_candidates_place_name_ranked_last():
     )
     ordered = sort_candidates([place, folder, anchor])
     assert [c.kind for c in ordered] == ["anchor", "folder", "place_name"]
+
+
+class TestMergeNearCandidates:
+    """近点合并：只并「同一组」里语义相同的候选。"""
+
+    def _cand(self, lat, lon, kind, name="依据", confidence="可能"):
+        from photonmap.geo import Candidate
+
+        return Candidate(
+            lat=lat, lon=lon, source_name=name,
+            delta_seconds=0.0, confidence=confidence, kind=kind,
+        )
+
+    def test_地名两条合并(self):
+        """AI 与目录地名落到同一点 → 并成一条，保留可靠度高的。"""
+        from photonmap.geo import merge_near_candidates
+
+        ai = self._cand(30.24, 120.14, "ai_name", "AI 识别「西湖」")
+        place = self._cand(30.235, 120.14, "place_name", "目录名地名「西湖」")
+        merged = merge_near_candidates([ai, place])
+        assert len(merged) == 1
+        # ai_name 可靠度高于 place_name → 保留 AI 那条
+        assert merged[0].kind == "ai_name"
+        assert "另有依据" in merged[0].source_name
+        assert "目录名地名" in merged[0].source_name
+
+    def test_语义不同的不合并(self):
+        """位置相同但语义不同（插值 vs 时间邻近）→ 各自保留。"""
+        from photonmap.geo import merge_near_candidates
+
+        interpolated = self._cand(31.0, 121.0, "interpolated", "两张之间", "很可能")
+        neighbor = self._cand(31.0, 121.0, "neighbor", "IMG_0001.jpg")
+        merged = merge_near_candidates([interpolated, neighbor])
+        assert len(merged) == 2
+        assert {c.kind for c in merged} == {"interpolated", "neighbor"}
+
+    def test_同kind不合并(self):
+        """同一条链路的多个采样不合并（它们能代表不同位置）。"""
+        from photonmap.geo import merge_near_candidates
+
+        first = self._cand(31.0, 121.0, "neighbor", "IMG_0001.jpg")
+        second = self._cand(31.0, 121.0, "neighbor", "IMG_0002.jpg")
+        merged = merge_near_candidates([first, second])
+        assert len(merged) == 2
+
+    def test_超出半径不合并(self):
+        """相距超过阈值 → 不并。"""
+        from photonmap.geo import merge_near_candidates
+
+        ai = self._cand(30.24, 120.14, "ai_name", "AI 识别「西湖」")
+        place = self._cand(31.24, 121.49, "place_name", "目录名地名「外滩」")
+        merged = merge_near_candidates([ai, place])
+        assert len(merged) == 2
+
+    def test_单条候选原样返回(self):
+        from photonmap.geo import merge_near_candidates
+
+        only = self._cand(31.0, 121.0, "anchor")
+        assert merge_near_candidates([only]) == [only]
+
+
+class TestMergeNearCandidates:
+    """近点合并：只并「同一组」里语义相同的候选。"""
+
+    def _cand(self, lat, lon, kind, name="依据", confidence="可能"):
+        from photonmap.geo import Candidate
+
+        return Candidate(
+            lat=lat, lon=lon, source_name=name,
+            delta_seconds=0.0, confidence=confidence, kind=kind,
+        )
+
+    def test_地名两条合并(self):
+        """AI 与目录地名落到同一点 → 并成一条，保留可靠度高的。"""
+        from photonmap.geo import merge_near_candidates
+
+        ai = self._cand(30.24, 120.14, "ai_name", "AI 识别「西湖」")
+        place = self._cand(30.235, 120.14, "place_name", "目录名地名「西湖」")
+        merged = merge_near_candidates([ai, place])
+        assert len(merged) == 1
+        # ai_name 可靠度高于 place_name → 保留 AI 那条
+        assert merged[0].kind == "ai_name"
+        assert "另有依据" in merged[0].source_name
+        assert "目录名地名" in merged[0].source_name
+
+    def test_语义不同的不合并(self):
+        """位置相同但语义不同（插值 vs 时间邻近）→ 各自保留。"""
+        from photonmap.geo import merge_near_candidates
+
+        interpolated = self._cand(31.0, 121.0, "interpolated", "两张之间", "很可能")
+        neighbor = self._cand(31.0, 121.0, "neighbor", "IMG_0001.jpg")
+        merged = merge_near_candidates([interpolated, neighbor])
+        assert len(merged) == 2
+        assert {c.kind for c in merged} == {"interpolated", "neighbor"}
+
+    def test_同kind不合并(self):
+        """同一条链路的多个采样不合并（它们能代表不同位置）。"""
+        from photonmap.geo import merge_near_candidates
+
+        first = self._cand(31.0, 121.0, "neighbor", "IMG_0001.jpg")
+        second = self._cand(31.0, 121.0, "neighbor", "IMG_0002.jpg")
+        merged = merge_near_candidates([first, second])
+        assert len(merged) == 2
+
+    def test_超出半径不合并(self):
+        """相距超过阈值 → 不并。"""
+        from photonmap.geo import merge_near_candidates
+
+        ai = self._cand(30.24, 120.14, "ai_name", "AI 识别「西湖」")
+        place = self._cand(31.24, 121.49, "place_name", "目录名地名「外滩」")
+        merged = merge_near_candidates([ai, place])
+        assert len(merged) == 2
+
+    def test_单条候选原样返回(self):
+        from photonmap.geo import merge_near_candidates
+
+        only = self._cand(31.0, 121.0, "anchor")
+        assert merge_near_candidates([only]) == [only]
+
+    def test_ai同kind近点合并(self):
+        """AI 一次给两个名字，落到同一点 → 并成一条。
+
+        同 kind 一般不合并（邻居A/邻居B 可能是两个地方），
+        但地名这一组例外：两个名字指向同一个点就是同一个地方。
+        """
+        from photonmap.geo import merge_near_candidates
+
+        first = self._cand(30.24, 120.14, "ai_name", "AI 识别「西湖」")
+        second = self._cand(30.241, 120.141, "ai_name", "AI 识别「断桥」")
+        merged = merge_near_candidates([first, second])
+        assert len(merged) == 1
+        assert "另有依据" in merged[0].source_name
+        assert "断桥" in merged[0].source_name

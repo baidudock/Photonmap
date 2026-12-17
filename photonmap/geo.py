@@ -38,6 +38,7 @@ CANDIDATE_KIND_LABELS = {
     "sequence": "连拍序号",
     "folder": "同目录",
     "place_name": "目录地名",
+    "ai_name": "AI 识别地名",
     "anchor": "人工标定",
 }
 
@@ -52,8 +53,59 @@ CANDIDATE_KIND_RANKS = {
     "duplicate": 2,      # 图像副本：同一张图，但可能是巧合
     "anchor": 3,         # 人工标定：用户自己点的，最可信但样本少
     "sequence": 4,       # 连拍序号
-    "folder": 5,         # 同目录
-    "place_name": 6,     # 目录地名：外网解析目录名里的词，可能指错地方
+    "ai_name": 5,        # AI 识别地名：模型看了画面，比盲猜目录名有据
+    "folder": 6,         # 同目录
+    "place_name": 7,     # 目录地名：外网解析目录名里的词，可能指错地方
+}
+
+# 近点合并的半径（公里）。相距在这个范围内的候选其实是同一个地方，
+# 列出来两条只会让用户多点一次。
+#
+# 定这个值参照两条链路各自的误差：
+# * AI 猜的地名经地理编码落到的是**城市/景点中心**，本身就有几公里偏差；
+# * 目录名地名同理（外网把「西湖」解析成景区中心）。
+#
+# 1 公里太紧——同一景点的两次编码能差好几公里，合并不掉；
+# 25 公里太松——相邻的两个市会被并成一条，丢掉信息。
+# 取 3 公里：既能并掉「同一个西湖」的两条，又不会把邻市并起来。
+CANDIDATE_MERGE_KM = 3.0
+
+# 候选依据类型 → 合并组。**只有同一组的候选才允许被合并**。
+#
+# 为什么分组：位置相近 ≠ 语义相同。
+# 「时间插值」（两点之间按时间推）和「时间邻近」（直接用最近那张的位置）
+# 可能落在同一个点，但它们回答的是不同的问题——用户看到
+# 「跟 IMG_0001 同一张」和「跟 IMG_0001 相隔 5 分钟」是有意义的区别，
+# 合并掉就丢了依据。
+#
+# 而「AI 识别地名」和「目录名地名」都是**外网把一个词解析成坐标**，
+# 同一个词（西湖）经两条链路会落到几乎同一个点——这才是真重复，
+# 也是唯一需要合并的一组。
+#
+# 其余每种依据各成一组（同组不同 kind 的也就这两种），
+# 组内同 kind 本来就不合并，所以实际效果是「只有地名那两条会并」。
+CANDIDATE_MERGE_GROUPS = {
+    "place_name": "place",
+    "ai_name": "place",
+    "neighbor": "time_neighbor",
+    "interpolated": "time_interpolated",
+    "duplicate": "image",
+    "sequence": "sequence",
+    "folder": "folder",
+    "anchor": "anchor",
+}
+
+# 这些 kind **允许**同 kind 合并。
+#
+# 默认同 kind 不合并：一条链路的多个采样（如时间轴上的邻居A、邻居B）
+# 可能代表不同位置，并掉会丢信息。
+#
+# 但地名这一组不一样：AI 一次给出「西湖」「断桥」两个名字，
+# 若两个名字解析到同一个点，就是同一个地方——列成两条毫无意义。
+# 目录名地名同理（一个目录名抽出多个 token，指向同一处）。
+CANDIDATE_SAME_KIND_MERGE = {
+    "ai_name": True,
+    "place_name": True,
 }
 
 
@@ -113,6 +165,59 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dl = math.radians(lon2 - lon1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2 * EARTH_RADIUS_KM * math.asin(math.sqrt(a))
+
+
+def merge_near_candidates(
+    candidates: list[Candidate], max_km: float = CANDIDATE_MERGE_KM
+) -> list[Candidate]:
+    """把**同一组**里相距很近的候选并成一条。
+
+    为什么需要：「AI 识别地名」和「目录名地名」是两条独立链路，
+    但它们都是「外网把一个词解析成坐标」——同一个词（西湖）经两条链路
+    会落到几乎同一个点，列出来是两条，用户得自己分辨哪条对。
+
+    合并规则：
+    * **只合并同一组**（`CANDIDATE_MERGE_GROUPS`）。位置相近不等于
+      语义相同——「同一张图」和「时间邻近」可能落在同一个点，
+      但它们回答的是不同的问题，合并掉就丢了依据。
+    * 保留组内**可靠度更高**的那条（`CANDIDATE_KIND_RANKS`），
+      另一条的信息并进它的 ``source_name``，让用户知道有多个依据指向这里。
+    * 同组同 kind（同一链路的多个采样）不合并——它们本来就能代表不同位置。
+    """
+    if len(candidates) < 2:
+        return list(candidates)
+
+    # 先排序，让「可靠度更高」的那条排在前面
+    ordered = sort_candidates(list(candidates))
+    kept: list[Candidate] = []
+    for candidate in ordered:
+        group = CANDIDATE_MERGE_GROUPS.get(candidate.kind)
+        merged_into = None
+        for index, existing in enumerate(kept):
+            existing_group = CANDIDATE_MERGE_GROUPS.get(existing.kind)
+            if group is None or existing_group != group:
+                continue
+            # 同一链路的多个采样一般不合并（邻居A 与邻居B 可能是两个地方），
+            # 但「地名」这一组例外：AI 猜的「西湖」和「断桥」若落到同一点，
+            # 就是同一个地方，该并成一条。
+            if existing.kind == candidate.kind and not CANDIDATE_SAME_KIND_MERGE.get(candidate.kind):
+                continue
+            if haversine_km(existing.lat, existing.lon, candidate.lat, candidate.lon) <= max_km:
+                merged_into = index
+                break
+        if merged_into is None:
+            kept.append(candidate)
+            continue
+        existing = kept[merged_into]
+        kept[merged_into] = Candidate(
+            lat=existing.lat,
+            lon=existing.lon,
+            source_name=f"{existing.source_name}（另有依据：{candidate.source_name}）",
+            delta_seconds=existing.delta_seconds,
+            confidence=existing.confidence,
+            kind=existing.kind,
+        )
+    return kept
 
 
 def _confidence(delta_seconds: float) -> str:

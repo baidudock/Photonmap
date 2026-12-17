@@ -24,7 +24,7 @@ from .sources import SourceInfo, SourceKind, TimeTrust, classify
 from .exporters.html_base import photo_row
 from .ffmpeg_tools import extract_frame
 from .fsutil import write_text_atomic
-from .geo import prepare_timeline, suggest_sorted
+from .geo import Candidate, merge_near_candidates, prepare_timeline, suggest_sorted
 from .groups import infer
 from .locate import read_sidecar, sidecar_path
 from .models import PhotoRecord, finite_or_none
@@ -53,7 +53,7 @@ _ASSET_KEY_CACHE: dict[str, str] = {}
 
 
 def _row_digest(row: dict) -> str:
-    """一行数据的���容摘要，用来看「这一行变了没有」。
+    """一行数据的内容摘要，用来看「这一行变了没有」。
 
     只算前端真正在用的字段：坐标、时间、缩略图路径这些。
     服务端自己塞的字段（比如路径）变了不代表页面要重画。
@@ -305,6 +305,10 @@ class PhotoLibrary:
         self._rows_token = 0
         # 分组推断结果按版本缓存：库变了（version+1）才重算
         self._groups_cache: dict[str, tuple[int, list[dict]]] = {}
+        # AI 猜的地名：key → [(lat, lon, 地名)]，WGS-84。
+        # AI 识别后写进来，下一次建行时变成 kind="ai_name" 的候选，
+        # 与其它证据的候选一起排序、近点合并。
+        self._ai_suggestions: dict[str, list[tuple[float, float, str]]] = {}
         # 非库基准的换算结果同样按代号缓存：坐标换算一次不便宜，
         # 而页面上的引擎每 2 秒就轮询一次
         self._shifted_cache: dict[str, tuple[int, list[dict], list[dict]]] = {}
@@ -659,6 +663,40 @@ class PhotoLibrary:
             self._version += 1
             self._save_index()
             return changed
+
+    def set_ai_suggestions(
+        self, key: str, places: list[tuple[float, float, str]]
+    ) -> bool:
+        """记下 AI 猜的地名（已解析成 WGS-84 坐标），并重建候选。
+
+        `places` 是 [(lat, lon, 地名)]。记进来之后，这张照片的候选里
+        会多出 kind="ai_name" 的条目，和其它证据的候选一起排序、
+        近点合并——AI 猜的「西湖」和目录名里的「西湖」不会列成两条。
+
+        返回有没有真的改动：内容一样就不动版本号，前端不用重绘。
+        """
+        normalized = [
+            (round(float(lat), 7), round(float(lon), 7), str(name))
+            for lat, lon, name in places
+        ]
+        with self._lock:
+            existing = self._ai_suggestions.get(key)
+            if existing == normalized:
+                return False
+            if normalized:
+                self._ai_suggestions[key] = normalized
+            else:
+                self._ai_suggestions.pop(key, None)
+            located = list(self._located_records)
+            pending = [
+                (record, asset_key(record.path)) for record in self._pending_records
+            ]
+            self._reindex(
+                located, pending, {k: e["name"] for k, e in self._entries.items()}
+            )
+            self._version += 1
+            self._rows_token += 1
+        return True
 
     def remove_keys(self, keys) -> list[PhotoRecord]:
         """把指定的照片**从索引里定点摘掉**，不重扫整个目录。
@@ -1072,20 +1110,44 @@ class PhotoLibrary:
         record: PhotoRecord,
         timeline: tuple[list[float], list[PhotoRecord]],
         evidence: EvidenceIndex | None,
+        ai_places: list[tuple[float, float, str]] | None = None,
     ) -> list:
         """给一张待确认照片算候选位置。
 
         时间可信时用时间推断（原来的路径）；时间不可信时以证据推断为主，
         时间推断只作补充。
+
+        `ai_places` 是 AI 猜的地名（已解析成 WGS-84 坐标），
+        作为独立依据类型的候选参与排序。
         """
+        candidates: list = []
         if evidence is None:
-            return suggest_sorted(timeline, record)
-        info = record.source_info
-        time_usable = info is None or info.time_trust.usable
-        if time_usable:
-            return evidence.suggest(record, timeline=timeline)
-        # 时间不可信：只用非时间证据
-        return evidence.suggest(record, timeline=None)
+            candidates = suggest_sorted(timeline, record)
+        else:
+            info = record.source_info
+            time_usable = info is None or info.time_trust.usable
+            if time_usable:
+                candidates = evidence.suggest(record, timeline=timeline)
+            else:
+                # 时间不可信：只用非时间证据
+                candidates = evidence.suggest(record, timeline=None)
+
+        for lat, lon, name in ai_places or []:
+            candidates.append(
+                Candidate(
+                    lat=lat,
+                    lon=lon,
+                    source_name=f"AI 识别「{name}」",
+                    delta_seconds=0.0,
+                    confidence="可能",
+                    kind="ai_name",
+                )
+            )
+        if not candidates:
+            return []
+        # 合并近点：AI 猜的地名与目录名地名可能指向同一个地方，
+        # 列成两条只会让用户多点一次。
+        return merge_near_candidates(candidates)
 
     def _reindex(
         self,
@@ -1138,7 +1200,9 @@ class PhotoLibrary:
         pending_rows: list[dict] = []
         for record, name in sorted(pending, key=lambda item: _sort_key(item[0])):
             sources[name] = record.path
-            candidates = self._candidates_for(record, timeline, evidence)
+            candidates = self._candidates_for(
+                record, timeline, evidence, self._ai_suggestions.get(name)
+            )
             row = photo_row(
                 record,
                 self.assets_dir,
@@ -1227,7 +1291,7 @@ class PhotoLibrary:
 
         几千张照片的完整 JSON 有好几 MB，前端每两秒轮询一次，
         就算内容没变也要来回传一遍。这里让客户端带上它已经收到的
-        （key → 内容摘要），服务端只回「变了���的和「没了的」。
+        （key → 内容摘要），服务端只回「变了」的和「没了的」。
 
         参数
         ----

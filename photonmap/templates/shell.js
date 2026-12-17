@@ -2649,6 +2649,40 @@ async function prepareOverlay() {
     : '搜索地址或地名，例如：杭州市西湖区断桥（OpenStreetMap）';
 }
 
+/* AI 识别的落点提示。
+   单独一小行放在搜索框下面：AI 猜的地名是什么、落在哪，用户得看得见。 */
+let locateAiNote = '';
+
+function renderAiNote() {
+  const note = document.getElementById('locate-ai-note');
+  if (!note) return;
+  note.textContent = locateAiNote;
+  note.hidden = !locateAiNote;
+}
+
+/* 渲染浮层里的「换一个候选位置」按钮组。
+   抽成独立函数：AI 识别之后候选会变（多出「AI 识别地名」这一类），
+   得能重画一遍，而不用重新打开浮层。 */
+function renderLocateCandidates(photo) {
+  locateCands.innerHTML = '';
+  const candidates = (photo && photo.candidates) || [];
+  if (!candidates.length) return;
+  locateCands.innerHTML = '<div style="margin-bottom:6px">换一个候选位置：</div>';
+  candidates.forEach(function (candidate) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    const minutes = Math.round(candidate.delta_seconds / 60);
+    button.textContent = candidate.confidence + ' · ' + candidate.source_name +
+      (candidate.kind_label ? '（' + candidate.kind_label + '）' : '') +
+      (minutes ? '（相差 ' + minutes + ' 分钟）' : '');
+    button.addEventListener('click', function () {
+      /* 候选坐标已经是浮层底图的基准（服务端按 system 换算过） */
+      setPoint(candidate.lat, candidate.lon);
+    });
+    locateCands.appendChild(button);
+  });
+}
+
 async function openLocate(key) {
   locateMode = 'single';
   locateGroup = null;
@@ -2677,24 +2711,7 @@ async function openLocate(key) {
   document.getElementById('locate-ai').hidden = !AI_AVAILABLE;
   document.getElementById('locate-coord-input').value = '';
 
-  locateCands.innerHTML = '';
-  const candidates = photo.candidates || [];
-  if (candidates.length) {
-    locateCands.innerHTML = '<div style="margin-bottom:6px">换一个候选位置：</div>';
-    candidates.forEach(function (candidate) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      const minutes = Math.round(candidate.delta_seconds / 60);
-      button.textContent = candidate.confidence + ' · ' + candidate.source_name +
-        (candidate.kind_label ? '（' + candidate.kind_label + '）' : '') +
-        (minutes ? '（相差 ' + minutes + ' 分钟）' : '');
-      button.addEventListener('click', function () {
-        /* 候选坐标已经是浮层底图的基准（服务端按 system 换算过） */
-        setPoint(candidate.lat, candidate.lon);
-      });
-      locateCands.appendChild(button);
-    });
-  }
+  renderLocateCandidates(photo);
 
   /* 初始点：待确认用候选位置，已定位用它自己的位置，
      都没有就退到第一张照片（侧栏列表是库基准，要先换算）。 */
@@ -2764,6 +2781,8 @@ async function openLocateMany(keys) {
   document.getElementById('locate-ai').hidden = true;
   document.getElementById('locate-coord-input').value = '';
   locateCands.innerHTML = '';
+  locateAiNote = '';
+  renderAiNote();
 
   /* 初始点：优先用第一张的候选位置；没有候选就落在当前地图视野中心，
      再不行才退到某张已定位照片（待确认照片的 lat/lon 是 0，绝不能直接用） */
@@ -2816,6 +2835,8 @@ async function openLocateMany(keys) {
   document.getElementById('locate-ai').hidden = !AI_AVAILABLE;
   document.getElementById('locate-coord-input').value = '';
   locateCands.innerHTML = '';
+  locateAiNote = '';
+  renderAiNote();
 
   let point;
   if (group.guess) {
@@ -3012,17 +3033,48 @@ document.getElementById('locate-ai').addEventListener('click', async function ()
       alert('这张照片里没看出明显的地点线索，换一张试试。');
       return;
     }
-    locateCands.innerHTML = '<div style="margin-bottom:6px">AI 猜的地方（点一个去查坐标）：</div>';
-    names.forEach(function (name) {
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.textContent = name;
-      item.addEventListener('click', function () {
-        locateSearch.value = name;
-        if (locateMap && locateMap.search) locateMap.search(name);
-      });
-      locateCands.appendChild(item);
+    /* 服务端已经把地名解析成坐标（places），直接落点，不用再搜一次。
+     * 没有坐标的地名退回「填进搜索框」，让用户自己搜。
+     *
+     * 结果渲染进 #locate-hits（搜索结果那一栏），**不要动 #locate-cands**：
+     * 那一栏是证据候选（目录地名、人工标定、时间插值……），
+     * 以前 AI 识别直接覆盖它，用户点一次就把候选全冲没了。 */
+    const places = data.places || [];
+    const hits = places.map(function (place) {
+      return {
+        label: place.name,
+        detail: place.label || '',
+        lat: place.lat,
+        lon: place.lon
+      };
     });
+    const unresolved = names.filter(function (name) {
+      return !places.some(function (place) { return place.name === name; });
+    });
+    if (hits.length) {
+      renderLocateHits(hits);
+      /* 只有一条时直接落点，不用让用户多点一次 */
+      if (hits.length === 1) {
+        const moved = toOverlay(hits[0].lat, hits[0].lon);
+        setPoint(moved.lat, moved.lon);
+        renderLocateHits([]);
+        /* 落点后说清楚这是 AI 认的地名 —— 标记落在地图上，
+           用户不看到这句就不知道 AI 认为这是哪儿。 */
+        locateAiNote = 'AI 认出这处像是「' + hits[0].label + '」，可以拖动微调。';
+        renderAiNote();
+      }
+    }
+    if (unresolved.length) {
+      /* 解析不出坐标的地名：填进搜索框，让用户点「搜索」自己挑 */
+      locateSearch.value = unresolved[0];
+      if (!hits.length) {
+        alert('AI 猜的是「' + unresolved.join('、') + '」，但没能定位到具体位置，已填进搜索框。');
+      }
+    }
+    /* 候选列表里现在多了「AI 识别地名」这一类，拉一次新数据让它出现 */
+    await refreshNow();
+    const updated = PENDING.find(function (p) { return p.key === locateAiKey; });
+    if (updated) renderLocateCandidates(updated);
   } catch (err) {
     alert('AI 识别失败：' + err.message);
   } finally {
