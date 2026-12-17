@@ -86,6 +86,74 @@ class TestScanDirectoryExclude:
         assert {p.name for p in found} == {"a.jpg", "b.jpg"}
 
 
+class TestDerivedDirDetection:
+    """自动识别导出产物目录（不用用户配置）。"""
+
+    def _export_output(self, photos: Path, name: str = "导出结果") -> Path:
+        """造一个真实的导出产物目录：<output>/index.html + files/{thumbs,markers,full}。"""
+        output = photos / name
+        files = output / "files"
+        for sub in ("thumbs", "markers", "full"):
+            (files / sub).mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (320, 320), (9, 9, 9)).save(files / sub / "x.jpg")
+        (output / "index.html").write_text("<html></html>", encoding="utf-8")
+        return output
+
+    def test_导出目录被自动跳过(self, tmp_path):
+        photos = tmp_path / "旅行照片"
+        photos.mkdir()
+        write_gps_photo(photos / "IMG_1.jpg", 31.0, 121.0)
+        self._export_output(photos)
+
+        found = scan_directory(photos, extensions={".jpg", ".png"})
+        assert [p.name for p in found] == ["IMG_1.jpg"]
+
+    def test_没有导出产物文件时不当派生资源(self, tmp_path):
+        """只有 thumbs + markers 两个同名目录，但同级没有导出文件 → 用户的相册，不该丢。"""
+        album = tmp_path / "我的相册"
+        album.mkdir()
+        for sub in ("thumbs", "markers"):
+            (album / sub).mkdir()
+            Image.new("RGB", (64, 48), (3, 3, 3)).save(album / sub / "a.jpg")
+        write_gps_photo(album / "b.jpg", 31.0, 121.0)
+
+        found = scan_directory(album, extensions={".jpg"})
+        assert {p.name for p in found} == {"a.jpg", "b.jpg"}
+
+    def test_只有thumbs一个目录不算派生资源(self, tmp_path):
+        album = tmp_path / "我的相册"
+        album.mkdir()
+        (album / "thumbs").mkdir()
+        Image.new("RGB", (64, 48), (3, 3, 3)).save(album / "thumbs" / "a.jpg")
+        write_gps_photo(album / "b.jpg", 31.0, 121.0)
+
+        found = scan_directory(album, extensions={".jpg"})
+        assert {p.name for p in found} == {"a.jpg", "b.jpg"}
+
+    def test_kml导出目录不被误判(self, tmp_path):
+        """KML 导出没有 files/ 目录，也不该影响照片扫描。"""
+        photos = tmp_path / "旅行照片"
+        photos.mkdir()
+        write_gps_photo(photos / "IMG_1.jpg", 31.0, 121.0)
+        out = photos / "kml导出"
+        out.mkdir()
+        (out / "photos.kml").write_text("<kml></kml>", encoding="utf-8")
+
+        found = scan_directory(photos, extensions={".jpg"})
+        assert [p.name for p in found] == ["IMG_1.jpg"]
+
+    def test_可以关掉自动识别(self, tmp_path):
+        photos = tmp_path / "旅行照片"
+        photos.mkdir()
+        write_gps_photo(photos / "IMG_1.jpg", 31.0, 121.0)
+        self._export_output(photos)
+
+        found = scan_directory(
+            photos, extensions={".jpg", ".png"}, skip_derived=False
+        )
+        assert len(found) > 1, "关掉自动识别后应该扫到派生图"
+
+
 class TestLibraryExcludesWorkDir:
     def test_工作目录在照片目录里时不扫派生图(self, tmp_path):
         photos = tmp_path / "旅行照片"

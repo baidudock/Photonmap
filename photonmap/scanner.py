@@ -23,6 +23,16 @@ VIDEO_EXTENSIONS = {".mov", ".mp4", ".m4v"}
 
 MEDIA_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
 
+# 派生资源子目录的名字。
+#
+# PhotonMap 生成的派生资源一律放在 ``<某目录>/files/`` 下面，结构固定：
+# ``files/thumbs/``（缩略图）、``files/markers/``（标记图）、
+# 导出时还有 ``files/full/``（大图）与 ``files/vendor/``（图标）。
+DERIVED_MARKERS = ("thumbs", "markers")
+
+# 导出产物根目录里会有的文件（用来确认「这确实是导出产物」）。
+DERIVED_SIBLINGS = (".html", ".kml", ".kmz", ".geojson")
+
 
 def _normalized(paths) -> set[str]:
     """把路径集合归一化成可比较的绝对路径字符串。
@@ -41,17 +51,61 @@ def _normalized(paths) -> set[str]:
     return result
 
 
+def _is_derived_dir(directory: str) -> bool:
+    """这个目录是不是 PhotonMap 的派生资源目录。
+
+    判据（两条都要满足）：
+    1. 含 ``thumbs`` 与 ``markers`` 两个子目录；
+    2. 它的**上一级**目录里有导出产物文件（``.html`` / ``.kml`` / ``.kmz`` /
+       ``.geojson``）。
+
+    第 2 条是为了**不误伤用户自己的相册**：有人建了 ``thumbs`` 和 ``markers``
+    两个文件夹装照片，光看第 1 条会把它们全丢掉。加上「同级有导出产物」
+    才认——用户不会平白无故在相册里放一个 KML 文件。
+
+    命中时整个目录（含子目录）都跳过——``files/`` 下面除了
+    ``thumbs/``、``markers/`` 还有 ``full/``（大图）与 ``vendor/``（图标），
+    都是派生资源。
+    """
+    try:
+        with os.scandir(directory) as entries:
+            names = {entry.name for entry in entries if entry.is_dir(follow_symlinks=False)}
+    except OSError:
+        return False
+    if not all(marker in names for marker in DERIVED_MARKERS):
+        return False
+    # 上一级要有导出产物文件
+    parent = os.path.dirname(directory.rstrip("\\/"))
+    if not parent:
+        return False
+    try:
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                if entry.is_file(follow_symlinks=False):
+                    suffix = os.path.splitext(entry.name)[1].lower()
+                    if suffix in DERIVED_SIBLINGS:
+                        return True
+    except OSError:
+        return False
+    return False
+
+
 def scan_directory(
     root: str | Path,
     recursive: bool = True,
     extensions: set[str] | None = None,
     exclude_dirs=None,
+    skip_derived: bool = True,
 ) -> list[Path]:
     """返回目录下所有图片路径，按路径排序。
 
     `exclude_dirs` 是要跳过的目录（连同它们的子目录）。
 
-    **为什么需要它**：工作目录（缩略图、标记图、vendor 图标、导出产物）
+    `skip_derived` 为真时自动跳过 PhotonMap 的派生资源目录
+    （见 :func:`_is_derived_dir`）。导出时如果 ``-o`` 指向照片目录内部，
+    产物的 ``files/`` 目录会被认出来并跳过。
+
+    **为什么需要排除**：工作目录（缩略图、标记图、vendor 图标、导出产物）
     如果被放在照片目录里面，它里面的图片会被当成照片扫进来。
     实测 5 张真实照片 + 工作目录内 44 个派生图片 → 扫出 49 张，
     用户得逐张删掉那些假照片。
@@ -91,6 +145,9 @@ def scan_directory(
             key = ""
         if key and key in excluded:
             # 整个目录跳过（含子目录）
+            continue
+        if skip_derived and _is_derived_dir(directory):
+            # 派生资源目录：里面全是缩略图与标记图，不是照片
             continue
         collect(directory)
     return sorted(found)
