@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -988,3 +989,120 @@ def _texture_correlation(structure: tuple[float, ...]) -> float:
     if denominator < 1e-9:
         return 0.0
     return abs(numerator / denominator)
+
+
+# ---------------------------------------------------------------------------
+# 副本去重
+# ---------------------------------------------------------------------------
+
+def group_duplicate_images(
+    fingerprints: dict[str, Fingerprint],
+) -> dict[str, list[str]]:
+    """把「同一张图」的多份副本分组。
+
+    返回「代表路径 → 组内其它路径的列表」。只给出**确实重复**的组，
+    单独一张图不出现在结果里。
+
+    **为什么需要**：同一张照片常有多个副本（`IMG_0001.jpg` 与
+    `IMG_0001.jpeg`、转存后的压缩版、原图与微信保存版……）。
+    它们内容相同但路径不同，`asset_key()` 按路径哈希 → 侧栏上是好几条
+    独立记录，用户得自己分辨哪条是原图。
+
+    **判据复用 `Fingerprint.is_same_as()`**（结构签名 + 颜色签名交叉验证），
+    所以：
+    * 纯色图只比精确平均色；
+    * 高频规则纹理一律不判重复（走样图的结构天然对不上，
+      硬判会误伤两张不同但相似的纹理图）；
+    * **宁可漏判不可误判** —— 漏判只是少折叠一张，
+      误判是把两张不同的照片藏起来，用户会以为照片丢了。
+
+    分组用**并查集**：A 像 B、B 像 C 时，三张归一组
+    （A 与 C 可能不像，但都像 B）。
+    """
+    paths = list(fingerprints.keys())
+    if len(paths) < 2:
+        return {}
+
+    parent = {path: path for path in paths}
+
+    def find(path: str) -> str:
+        """找根节点，并做路径压缩。
+
+        路径压缩要小心元组赋值的求值顺序：
+        ``parent[path], path = root, parent[path]`` 是**从右往左**求值的，
+        先把 `path` 换成旧父，再写 `parent[path] = root` ——
+        改的是**旧父**的 parent，原 path 的 parent 没动，压缩失效。
+        所以这里显式留一个变量。
+        """
+        root = path
+        while parent[root] != root:
+            root = parent[root]
+        # 路径压缩：把沿途的节点直接挂到根上
+        while path != root:
+            next_path = parent[path]
+            parent[path] = root
+            path = next_path
+        return root
+
+    def union(left: str, right: str) -> None:
+        a, b = find(left), find(right)
+        if a != b:
+            parent[b] = a
+
+    # 按颜色桶分桶，只在同桶内两两比 —— 几千张照片全比是 O(n²)，
+    # 而不同桶的图结构距离必然大（桶键取颜色签名的前几格）
+    buckets: dict[int, list[str]] = defaultdict(list)
+    for path in paths:
+        fingerprint = fingerprints[path]
+        if fingerprint.color:
+            buckets[EvidenceIndex._color_bucket(fingerprint.color)].append(path)
+
+    for bucket_paths in buckets.values():
+        if len(bucket_paths) < 2:
+            continue
+        for index, left in enumerate(bucket_paths):
+            left_fp = fingerprints[left]
+            for right in bucket_paths[index + 1:]:
+                if find(left) == find(right):
+                    continue
+                if left_fp.is_same_as(fingerprints[right]):
+                    union(left, right)
+
+    groups: dict[str, list[str]] = defaultdict(list)
+    for path in paths:
+        root = find(path)
+        if root != path:
+            groups[root].append(path)
+
+    # **代表从整组里选**：并查集的根只是「第一个被扫到的」，
+    # 不一定符合直觉（`.jpeg` 字典序比 `.jpg` 小，会当上代表）。
+    # 规则：优先选扩展名更常见的那个（`.jpg` 远比 `.jpeg` 常见，
+    # 用户心智里「.jpg 那份才是原图」），扩展名相同则比路径。
+    #
+    # 注意代表必须是**组里的一张**，不能是组外的路径 ——
+    # 否则调用方按代表找行会找不到。
+    result: dict[str, list[str]] = {}
+    for root, members in groups.items():
+        if not members:
+            continue
+        group = [root] + members
+        representative = min(group, key=_representative_rank)
+        result[representative] = sorted(p for p in group if p != representative)
+    return result
+
+
+# 常见照片扩展名 → 优先级（数字小的优先当代表）。
+# 没列到的按 100 算，同级再比路径。
+_REPRESENTATIVE_EXT_PRIORITY = {
+    ".jpg": 0,
+    ".jpeg": 1,
+    ".heic": 2,
+    ".png": 3,
+    ".webp": 4,
+}
+
+
+def _representative_rank(path: str) -> tuple[int, str]:
+    """代表选择的排序键：扩展名优先级 + 路径。"""
+    suffix = os.path.splitext(path)[1].lower()
+    return (_REPRESENTATIVE_EXT_PRIORITY.get(suffix, 100), path)

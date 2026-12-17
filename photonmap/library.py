@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import coords
 from .exif_reader import filename_timestamp, read_exif, read_photo, resolve_taken_at
-from .evidence import EvidenceIndex, compute_fingerprints
+from .evidence import EvidenceIndex, compute_fingerprints, group_duplicate_images
 from .sources import SourceInfo, SourceKind, TimeTrust, classify
 from .exporters.html_base import photo_row
 from .ffmpeg_tools import extract_frame
@@ -262,6 +262,7 @@ class PhotoLibrary:
         write_exif: bool = False,
         backup_dir: Path | None = None,
         place_resolver: Callable[[str], tuple[float, float] | None] | None = None,
+        dedupe_copies: bool = True,
     ):
         roots = [Path(item) for item in (root if isinstance(root, (list, tuple)) else [root])]
         if not roots:
@@ -291,6 +292,11 @@ class PhotoLibrary:
         # 服务层注入（live.py 用 geocode.FolderPlaceResolver，带缓存与熔断）；
         # CLI 与测试不传——它们离线跑，不该去撞外网。
         self.place_resolver = place_resolver
+        # 副本去重：同一张图的多个副本（IMG_0001.jpg 与 IMG_0001.jpeg）
+        # 在侧栏折叠成一条，避免用户看着一堆重复。
+        # **只影响网页显示，导出不受影响**（CLI 走 collect_photos，
+        # 与这个库没有关系）——折叠的是显示，不是丢数据。
+        self.dedupe_copies = dedupe_copies
 
         self._lock = threading.Lock()
         self._entries: dict[str, dict] = {}
@@ -1276,8 +1282,64 @@ class PhotoLibrary:
             asset_key(record.path): record
             for record in list(located) + [record for record, _ in pending]
         }
+        self._mark_duplicate_copies(rows, pending_rows, evidence)
         # 行内容换了，缓存里那份就不能再用了
         self._rows_token += 1
+
+    def _mark_duplicate_copies(
+        self,
+        rows: list[dict],
+        pending_rows: list[dict],
+        evidence: EvidenceIndex | None,
+    ) -> None:
+        """给同一张图的多个副本打标记。
+
+        标记是**非破坏性**的：所有行都还在，只是副本多带两个字段——
+        `dup_of`（代表行的 key）与 `dup_count`（副本数量）。
+        前端据此把副本折叠起来显示，展开后仍能看到全部。
+
+        只在**同一类里**找副本（已定位的归已定位的，待确认的归待确认的）：
+        一张有 GPS 的照片与它没 GPS 的副本**不是重复**——那个副本
+        正是需要靠前者来定位的，折叠掉等于把线索藏起来了。
+        """
+        if not self.dedupe_copies or evidence is None:
+            return
+
+        # 前端行里没有原始路径，只有资源名（key）；
+        # 指纹是按路径存的，所以先建「key → 路径」的映射。
+        key_to_path = {
+            asset_key(record.path): str(record.path)
+            for record in list(self._located_records) + list(self._pending_records)
+        }
+
+        for group_rows in (rows, pending_rows):
+            by_path: dict[str, dict] = {}
+            for row in group_rows:
+                path = key_to_path.get(row.get("key"))
+                if path:
+                    by_path[path] = row
+            if len(by_path) < 2:
+                continue
+
+            groups = group_duplicate_images(
+                {
+                    path: evidence.fingerprints[path]
+                    for path in by_path
+                    if path in evidence.fingerprints
+                }
+            )
+            for representative_path, member_paths in groups.items():
+                representative = by_path.get(representative_path)
+                if representative is None:
+                    continue
+                count = len(member_paths)
+                representative["dup_count"] = count
+                for member_path in member_paths:
+                    member = by_path.get(member_path)
+                    if member is None:
+                        continue
+                    member["dup_of"] = representative.get("key")
+                    member["dup_count"] = count
 
     def rows(self, coord_system: str | None = None) -> dict:
         """返回前端要的照片数据。

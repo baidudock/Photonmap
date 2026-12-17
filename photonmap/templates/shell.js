@@ -1358,6 +1358,53 @@ function filterPhotos(photos, terms) {
   return photos.filter(function (p) { return matchesQuery(p, terms); });
 }
 
+/* 重复照片的折叠。
+ *
+ * 服务端按图像指纹把「同一张图」的多份副本标出来了（dup_of 指向代表行），
+ * 侧栏默认把副本收起来，只留一条并标出「还有 N 份重复」。
+ *
+ * 为什么这是纯前端的事：显示重复与否是**显示偏好**，不是数据问题。
+ * 服务端已经算好了分组，前端只决定显不显示 —— 用户随时能切，
+ * 不该为了换个显示方式去让服务端重算整个库。
+ */
+let showDuplicates = false;
+
+/* 读回上次的偏好（纯显示偏好，存本地就够了） */
+try {
+  showDuplicates = localStorage.getItem('photonmap.showDuplicates') === '1';
+} catch (err) {
+  /* 隐私模式下 localStorage 可能不可读：用默认值 */
+}
+
+function isDuplicate(row) {
+  return !!(row && row.dup_of);
+}
+
+/* 把一组行分成「代表」与「副本」。
+   副本要挂在代表身上（dup_of），代表行没有 dup_of。 */
+function splitDuplicates(rows) {
+  const representatives = [];
+  const copiesByRepresentative = new Map();
+  rows.forEach(function (row) {
+    if (isDuplicate(row)) {
+      const owner = row.dup_of;
+      if (!copiesByRepresentative.has(owner)) copiesByRepresentative.set(owner, []);
+      copiesByRepresentative.get(owner).push(row);
+      return;
+    }
+    representatives.push(row);
+  });
+  return { representatives: representatives, copies: copiesByRepresentative };
+}
+
+/* 代表行上的副本数：服务端给了 dup_count 就用它，
+   没给（比如从旧缓存来的）就现数一遍。 */
+function duplicateCount(row, copiesByRepresentative) {
+  if (typeof row.dup_count === 'number' && row.dup_count > 0) return row.dup_count;
+  const list = copiesByRepresentative.get(row.key);
+  return list ? list.length : 0;
+}
+
 /* 设置筛选词。只改值，不重画 —— 重画由调用方决定。
    分开是有意的：设置筛选词可能连着改好几处状态
    （清空按钮的显隐、列表重画），揉在一起会重复渲染。 */
@@ -1505,6 +1552,14 @@ function renderLists() {
     document.getElementById(id).hidden = shownPending.length === 0;
   });
   document.getElementById('pending-pick-all').textContent = '全选';
+  /* 「显示重复」按钮只在真有重复副本时才出现。
+     计数显示的是**实际列出来的条数**（折叠后少了副本），
+     但待确认总数仍按真实数算 —— 用户要知道自己有多少事要办。 */
+  const hasDuplicates = shownPending.some(isDuplicate) || shownPhotos.some(isDuplicate);
+  const dupButton = document.getElementById('show-duplicates');
+  dupButton.hidden = !hasDuplicates;
+  dupButton.textContent = showDuplicates ? '隐藏重复' : '显示重复';
+  dupButton.classList.toggle('on', showDuplicates);
   document.getElementById('located-head').hidden = shownPhotos.length === 0;
   document.getElementById('located-count').textContent = String(shownPhotos.length);
   /* 播放按钮只在「有照片既有坐标又有拍摄时间」时才出现：
@@ -1516,15 +1571,28 @@ function renderLists() {
   pendingList.innerHTML = '';
   /* 攒进文档片段最后一次性挂上：逐条 appendChild 会让浏览器反复重排 */
   const pendingFragment = document.createDocumentFragment();
-  shownPending.forEach(function (photo) {
+  /* 重复照片折叠：副本默认收起来，代表行标出「还有 N 份」。
+     用户点「显示重复」后全部铺开。 */
+  const pendingSplit = splitDuplicates(shownPending);
+  const pendingCopies = pendingSplit.copies;
+  const pendingShown = showDuplicates
+    ? shownPending
+    : pendingSplit.representatives;
+  pendingShown.forEach(function (photo) {
     const row = document.createElement('div');
     row.className = 'pending';
     row.dataset.key = photo.key;
     const candidate = photo.candidate;
-    const hint = candidate
+    let hint = candidate
       ? '候选：' + candidate.confidence + '（来自 ' + candidate.source_name +
         (candidate.kind_label ? '·' + candidate.kind_label : '') + '）'
       : '没有可推断的候选位置，请直接在地图上标出';
+    /* 代表行标出还有几份副本 —— 用户知道东西没丢，只是不重复列了 */
+    const dupCount = duplicateCount(photo, pendingCopies);
+    if (dupCount > 0) {
+      hint += '（还有 ' + dupCount + ' 份重复）';
+      row.classList.add('has-dups');
+    }
     /* 用 DOM 而不是拼 HTML 字符串：文本不用再转义，也省掉每条一次解析 */
     const pick = document.createElement('input');
     pick.type = 'checkbox';
@@ -1569,7 +1637,12 @@ function renderLists() {
      先点开「文件夹」这一级，才列出各个文件夹，再点某个才看到照片。 */
   list.innerHTML = '';
   const groups = new Map();
-  shownPhotos.forEach(function (photo) {
+  /* 已定位的重复照片也折叠：同一张图的多个副本不必都占一行 */
+  const locatedSplit = splitDuplicates(shownPhotos);
+  const locatedShown = showDuplicates
+    ? shownPhotos
+    : locatedSplit.representatives;
+  locatedShown.forEach(function (photo) {
     const folder = photo.folder || '（根目录）';
     if (!groups.has(folder)) groups.set(folder, []);
     /* 只存照片本身：下标由各分组内的位置决定，
@@ -1706,6 +1779,18 @@ document.getElementById('pending-pick-all').addEventListener('click', function (
   const allChecked = boxes.every(function (box) { return box.checked; });
   boxes.forEach(function (box) { box.checked = !allChecked; });
   this.textContent = allChecked ? '全选' : '取消全选';
+});
+
+/* 「显示重复」开关：只改显示，不动数据。
+   偏好记在 localStorage —— 记住一次就不用每次重新勾。 */
+document.getElementById('show-duplicates').addEventListener('click', function () {
+  showDuplicates = !showDuplicates;
+  try {
+    localStorage.setItem('photonmap.showDuplicates', showDuplicates ? '1' : '0');
+  } catch (err) {
+    /* 隐私模式下 localStorage 可能不可写：不影响功能 */
+  }
+  renderLists();
 });
 
 document.getElementById('pending-same').addEventListener('click', function () {
@@ -4336,6 +4421,13 @@ window.__photonmap = {
     PHOTOS = photos;
     renderLists();
   },
+  /* 供测试注入待确认照片后重画 */
+  setPending: function (pending) {
+    PENDING = pending;
+    renderLists();
+  },
+  /* 重复照片的折叠状态：供测试断言 */
+  get showDuplicates() { return showDuplicates; },
   tourablePhotos: tourablePhotos,
   startTour: startTour,
   stopTour: stopTour,

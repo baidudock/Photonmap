@@ -17,8 +17,22 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SHELL = path.join(HERE, '..', '..', 'photonmap', 'templates', 'shell.js');
 
+class StubClassList {
+  constructor() { this.set = new Set(); }
+  add(...names) { names.forEach((n) => this.set.add(n)); }
+  remove(...names) { names.forEach((n) => this.set.delete(n)); }
+  contains(name) { return this.set.has(name); }
+  toggle(name, force) {
+    const on = force === undefined ? !this.set.has(name) : !!force;
+    if (on) this.set.add(name); else this.set.delete(name);
+    return on;
+  }
+  get value() { return [...this.set].join(' '); }
+}
+
 class StubElement {
   constructor() {
+    this.classList = new StubClassList();
     this.value = '';
     this.max = '';
     this.hidden = false;

@@ -1872,6 +1872,15 @@
       nm.className = 'nm';
       nm.textContent = p.name;
       el.appendChild(nm);
+      /* 副本标记：同一张照片还有几份副本被折叠了。
+         只在代表行上显示（副本行带 dup_of），用户知道东西没丢。 */
+      if (p.dup_count > 0 && !p.dup_of) {
+        var dupBadge = document.createElement('span');
+        dupBadge.className = 'dup-badge';
+        dupBadge.textContent = '+' + p.dup_count;
+        dupBadge.title = '还有 ' + p.dup_count + ' 份重复（同一张照片的不同副本）';
+        el.appendChild(dupBadge);
+      }
       el.addEventListener('click', function () {
         Array.prototype.forEach.call(container.children, function (child) {
           child.classList.toggle('active', child === el);

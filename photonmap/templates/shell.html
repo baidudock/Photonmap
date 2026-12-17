@@ -335,6 +335,16 @@
   .pending .nm { font-size: 12px; color: #e8eaed; overflow: hidden; text-overflow: ellipsis;
                  white-space: nowrap; }
   .pending .hint { font-size: 11px; color: #f0a63c; margin-top: 2px; }
+  /* 副本折叠：代表行标出还有几份重复 */
+  .dup-badge { margin-left: auto; padding: 1px 6px; font-size: 10px; flex: none;
+               background: #23303c; color: #9aa0a6; border: 1px solid #2f3740;
+               border-radius: 8px; }
+  #show-duplicates { margin-left: auto; padding: 3px 8px; font-size: 11px; font-family: inherit;
+                     background: #1d242b; color: #9aa0a6; border: 1px solid #2f3740;
+                     border-radius: 4px; cursor: pointer; }
+  #show-duplicates:hover { background: #262e37; color: #e8eaed; }
+  #show-duplicates.on { background: #1d4e86; border-color: #6ea8fe; color: #fff; }
+  #show-duplicates[hidden] { display: none; }
 
   /* 按时间分组的批量定位 */
   #groups-head { display: flex; align-items: center; gap: 8px; }
@@ -655,6 +665,8 @@
     <button type="button" id="pending-pick-all" hidden>全选</button>
     <button type="button" id="pending-same" hidden>所选同点</button>
     <button type="button" id="pending-assign" hidden>各自候选</button>
+    <button type="button" id="show-duplicates" hidden
+            title="同一张照片的多个副本（不同扩展名、转发压缩版）默认折叠成一条">显示重复</button>
   </div>
   <div id="pending-list"></div>
   <div class="section" id="located-head" hidden>照片 <span id="located-count">0</span>

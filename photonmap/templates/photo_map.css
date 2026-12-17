@@ -54,6 +54,18 @@
   word-break: break-all;
 }
 
+/* 副本折叠：代表行标出还有几份重复 */
+.item .dup-badge {
+  margin-left: auto;
+  flex: none;
+  padding: 1px 6px;
+  font-size: 10px;
+  color: #9aa0a6;
+  background: #23303c;
+  border: 1px solid #2f3740;
+  border-radius: 8px;
+}
+
 /* 列表项上的次级操作（改位置） */
 .item .pm-edit {
   margin-left: auto;

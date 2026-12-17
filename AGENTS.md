@@ -222,6 +222,20 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
 
 ## 关键约束（改代码前先看）
 
+- **副本去重只折叠显示，不删数据**（2026-12-17）：
+  服务端 `evidence.group_duplicate_images()` 按指纹用**并查集**分组
+  （`A 像 B`、`B 像 C` → 三张归一组），代表优先选**扩展名更常见**的
+  （`.jpg` 比 `.jpeg` 常见，符合「.jpg 那份才是原图」）。
+  副本行带 `dup_of` / `dup_count`，前端折叠成「还有 N 份重复」，
+  「显示重复」开关记在 `localStorage`。
+  **CLI 导出走 `collect_photos()`，与库无关 —— 导出永远全量。**
+  **有 GPS 的照片与它没 GPS 的副本不算重复**——那个副本正是要靠前者定位的。
+  判据实测：HEIC↔JPG / 微信压缩版 / 大幅缩小都认得出；
+  **裁剪 20%、连拍、纯色图差 2 色阶都认不出**（正确，宁可漏判不可误判）。
+- **测试桩要补 `classList`**（2026-12-17）：`renderLists` 里用了
+  `classList.toggle()`，抠 `renderLists` 的 JS 测试桩（`StubElement`）
+  没有 `classList` 就会全部报错。已给 8 个桩文件补上 `StubClassList`。
+  **往 `renderLists` 里加用新 DOM API 的代码时，记得同步补桩。**
 - **扫描要排除文件维度的杂项**（2026-12-17）：上一条只管目录，文件本身也有坑：
   - **Apple Double**（`._IMG_0001.jpg`）：macOS 在非 HFS 卷（U 盘、exFAT、网络盘）
     给每个文件配一个资源分叉副本，**扩展名与原文件一样**。解不开码，但扫描时会
