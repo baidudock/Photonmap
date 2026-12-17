@@ -222,6 +222,13 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
 
 ## 关键约束（改代码前先看）
 
+- **扫描要排除派生资源目录**（2026-12-17）：用户把工作目录（缩略图、标记图、
+  vendor 图标、导出产物）设在照片目录里时，里面的图片会被当照片扫进来
+  （实测 5 张真照片 + 工作目录内 44 个派生图 → 扫出 49 张）。
+  `scan_directory(exclude_dirs=...)` 跳过整棵子树；
+  `PhotoLibrary._excluded_dirs()` 排除 `assets_dir`（= `<工作目录>/files`）、
+  工作目录本身（**仅当它不等于照片根目录** —— 否则把照片也排掉了）、
+  备份目录。CLI 的 `scan`/`export`/`locate` 走 `cli._excluded_dirs()`。
 - **坐标一律 WGS-84**：`PhotoRecord.lat/lon` 永远存 WGS-84，GCJ-02 / BD-09 只在展示时转换（`coords.py`）。
   新增导出器不要在读取阶段做偏移，也不要把偏移结果写回记录。
 - **写文件要扛住 OneDrive / 百度云锁定**：用 `fsutil.replace_with_retry()`；派生资源原子写（`.part` → 改名），

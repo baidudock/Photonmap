@@ -277,6 +277,10 @@ class PhotoLibrary:
         # self.root 保留给只关心单个目录的老代码（导出器、CLI）
         self.root = roots[0]
         self.assets_dir = Path(assets_dir)
+        # 工作目录（assets_dir 的上一级）：缩略图、标记图、导出产物都在这儿。
+        # 它有可能被用户放在照片目录里面——那时里面的图片会被当成照片扫进来
+        # （实测 5 张真照片能扫出 49 张）。扫描时整个跳过。
+        self.work_dir = self.assets_dir.parent
         self.coord_system = coord_system
         self.recursive = recursive
         self.default_location = default_location
@@ -330,6 +334,33 @@ class PhotoLibrary:
 
     def _index_file(self) -> Path:
         return self.assets_dir.parent / "index.json"
+
+    def _excluded_dirs(self) -> list[Path]:
+        """扫描时要跳过的目录。
+
+        * **派生资源目录**（``assets_dir``，即 ``<工作目录>/files``）：
+          缩略图、标记图、vendor 图标都在里面，永远要排除。
+        * **工作目录**（``assets_dir`` 的上一级）：导出产物、索引文件也在里面。
+          只有当它**不等于照片根目录**时才排除——否则会把照片本身排掉
+          （`assets_dir` 直接是照片目录下的 ``files`` 时，工作目录正好是照片根）。
+        * **备份目录**：写 EXIF 前的原文件备份，也不能当照片。
+        """
+        excluded = [self.assets_dir]
+        work_dir = self.work_dir
+        roots = {self._same_path(root) for root in self.roots}
+        if self._same_path(work_dir) not in roots:
+            excluded.append(work_dir)
+        if self.backup_dir is not None:
+            excluded.append(Path(self.backup_dir))
+        return excluded
+
+    @staticmethod
+    def _same_path(path) -> str:
+        """路径归一化（绝对化 + 忽略大小写），用来比较两个目录是不是同一个。"""
+        try:
+            return os.path.normcase(os.path.abspath(str(path)))
+        except (OSError, ValueError):
+            return str(path)
 
     def _load_index(self) -> None:
         """载入上次扫描的结果，第二次打开同一目录就不用再读 EXIF。"""
@@ -389,7 +420,10 @@ class PhotoLibrary:
         for base in self.roots:
             try:
                 found = _server_dep("scan_directory")(
-                    base, recursive=self.recursive, extensions=MEDIA_EXTENSIONS
+                    base,
+                    recursive=self.recursive,
+                    extensions=MEDIA_EXTENSIONS,
+                    exclude_dirs=self._excluded_dirs(),
                 )
             except FileNotFoundError:
                 log.warning("照片目录不存在，跳过：%s", base)
@@ -474,7 +508,10 @@ class PhotoLibrary:
             for base in self.roots:
                 try:
                     found = _server_dep("scan_directory")(
-                        base, recursive=self.recursive, extensions=MEDIA_EXTENSIONS
+                        base,
+                        recursive=self.recursive,
+                        extensions=MEDIA_EXTENSIONS,
+                        exclude_dirs=self._excluded_dirs(),
                     )
                 except FileNotFoundError:
                     log.warning("照片目录不存在，跳过：%s", base)

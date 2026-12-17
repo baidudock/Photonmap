@@ -68,13 +68,17 @@ def collect_photos(
     recursive: bool = True,
     default_location: tuple[float, float] | None = None,
     location_table: dict[str, tuple[float, float]] | None = None,
+    exclude_dirs=None,
 ) -> tuple[list[PhotoRecord], int]:
     """扫描目录并解析照片，返回 (照片列表, 跳过数量)。
 
     EXIF 没有 GPS 的照片，优先用 location_table 里按文件名给的坐标，
     其次用 default_location；都没有则跳过。
+
+    `exclude_dirs` 是要跳过的目录（比如工作目录——用户把它放在照片目录里时，
+    里面的缩略图、标记图、导出产物会被当成照片）。
     """
-    files = scan_directory(src, recursive=recursive)
+    files = scan_directory(src, recursive=recursive, exclude_dirs=exclude_dirs)
     photos: list[PhotoRecord] = []
     skipped = 0
     for path in files:
@@ -101,10 +105,26 @@ def _resolve_locations(args) -> tuple[tuple[float, float] | None, dict]:
     return default_location, table
 
 
+def _excluded_dirs(src: Path) -> list[Path]:
+    """扫描照片时要跳过的目录。
+
+    工作目录（缩略图、标记图、导出产物）默认在 `%LOCALAPPDATA%` 下，
+    但用户可以把它设在照片目录里——那样里面的图片会被当成照片扫进来。
+    """
+    from .server import default_workdir
+
+    excluded = [default_workdir(src)]
+    # 备份目录也在工作目录底下，但一起排除更保险
+    excluded.append(default_workdir(src) / "backups")
+    return excluded
+
+
 def cmd_scan(args) -> int:
     default_location, table = _resolve_locations(args)
+    src = Path(args.source)
     photos, skipped = collect_photos(
-        Path(args.source), not args.no_recursive, default_location, table
+        src, not args.no_recursive, default_location, table,
+        exclude_dirs=_excluded_dirs(src),
     )
     if not photos:
         print(f"没有找到带 GPS 信息的照片（共检查 {skipped} 个文件）")
@@ -168,7 +188,10 @@ def cmd_export(args) -> int:
     src = Path(args.source)
     out_dir = Path(args.output)
     default_location, table = _resolve_locations(args)
-    photos, skipped = collect_photos(src, not args.no_recursive, default_location, table)
+    photos, skipped = collect_photos(
+        src, not args.no_recursive, default_location, table,
+        exclude_dirs=_excluded_dirs(src),
+    )
     if not photos:
         print(f"没有找到带 GPS 信息的照片（共检查 {skipped} 个文件）", file=sys.stderr)
         print(
@@ -286,7 +309,9 @@ def cmd_locate(args) -> int:
         print(f"错误: 目录不存在: {src}", file=sys.stderr)
         return 2
 
-    files = scan_directory(src, recursive=not args.no_recursive)
+    files = scan_directory(
+        src, recursive=not args.no_recursive, exclude_dirs=_excluded_dirs(src)
+    )
     if not files:
         print("目录里没有照片")
         return 1
