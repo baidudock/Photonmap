@@ -546,6 +546,11 @@ class PhotoLibrary:
             self._fingerprint_cache[key] = ((stamp[0], stamp[1]), fingerprint)
             self._fingerprints_saved.add(key)
 
+    @property
+    def rows_ready(self) -> bool:
+        """第一次重建完成过、行数据已经可用。Watcher 等在它之前别来抢活。"""
+        return self._rows_ready
+
     def _stamps_unchanged(self, stamps: dict[str, tuple]) -> bool:
         """扫描到的文件与上次登记的是否完全一致（没多、没少、没改过）。
 
@@ -559,6 +564,12 @@ class PhotoLibrary:
 
         progress(done, total) 每处理完一张照片回调一次，供启动器显示进度。
         """
+        # 启动时的后台扫描还在跑 —— 别跟着重复扫一遍。
+        # Watcher 每 2 秒轮询一次，启动那十几秒里它会连续撞上后台扫描：
+        # 旧代码让它跑完整 _rebuild（几千张重读一遍，和后台线程抢磁盘），
+        # 启动被拖慢一倍（2026-12-18 日志里两轮缩略图失败刷屏抓到的）。
+        if self._loading_thread is not None and self._loading_thread.is_alive():
+            return False
         self._load_index()
         files: list[Path] = []
         seen: set[str] = set()

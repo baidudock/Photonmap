@@ -89,6 +89,30 @@ def test_deferred_scan_loads_photos_in_batches(tmp_path):
         server.server_close()
 
 
+def test_refresh_does_not_run_while_background_scan_in_progress(tmp_path):
+    """后台扫描还在跑时，Watcher 的 refresh() 不能跟着再扫一遍。
+
+    2026-12-18 踩到：Watcher 每 2 秒轮询，启动那十几秒里撞上后台扫描，
+    跑完整 _rebuild（几千张重读、缩略图再刷失败日志），启动被拖慢。
+    """
+    photos = tmp_path / "photos"
+    _make_photos(photos, 4)
+    server = build_server(
+        photos, TILES, workdir=tmp_path / "work", port=0, background_scan=True
+    )
+
+    class _Running:
+        def is_alive(self):
+            return True
+
+    try:
+        server.library._loading_thread = _Running()
+        assert server.library.refresh() is False
+    finally:
+        server.library._loading_thread = None
+        server.server_close()
+
+
 def test_second_open_with_cached_index_still_shows_photos(tmp_path):
     """第二次打开（索引缓存命中）也必须把照片行建出来。
 

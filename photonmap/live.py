@@ -1123,6 +1123,11 @@ class Watcher(threading.Thread):
 
     def run(self) -> None:
         while not self._stop.wait(self.interval):
+            # 首次加载完成之前（延后扫描还没开始 / 后台扫描进行中）别抢跑：
+            # 轮询间隔 1~2 秒，启动那十几秒里会跑一整轮同步刷新，
+            # 跟后台扫描重复读几千张、还刷一轮缩略图失败日志（2026-12-18）
+            if self.library is None or not getattr(self.library, "rows_ready", True):
+                continue
             started = time.monotonic()
             try:
                 if self.library.refresh():
