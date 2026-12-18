@@ -279,3 +279,75 @@ def test_full_tier_includes_dist_fresh():
     """产物新鲜度检查要进 --full 门禁（防止用户拿到旧 exe）。"""
     names = [name for name, _cmd, _hint in guard._build_steps("full")]
     assert any("新鲜度" in name for name in names)
+
+
+# --------------------------------------------------------------- 产物源码指纹
+
+
+def test_source_fingerprint_changes_with_code(tmp_path, monkeypatch):
+    """源码改一个字节，指纹必须变。"""
+    from tools import write_build_stamp
+
+    fake = tmp_path / "repo"
+    (fake / "photonmap").mkdir(parents=True)
+    (fake / "photonmap" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(write_build_stamp, "ROOT", fake)
+    before = write_build_stamp.source_fingerprint()["total"]
+
+    (fake / "photonmap" / "a.py").write_text("x = 2\n", encoding="utf-8")
+    after = write_build_stamp.source_fingerprint()["total"]
+    assert before != after, "指纹没跟着源码变 —— 产物新鲜度检查会永远说「一致」"
+
+
+def test_build_stamp_roundtrip(tmp_path, monkeypatch):
+    """写指纹 → 读回来 → 与当前源码一致 → 无问题。"""
+    from tools import write_build_stamp
+
+    fake = tmp_path / "repo"
+    (fake / "photonmap").mkdir(parents=True)
+    (fake / "photonmap" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(write_build_stamp, "ROOT", fake)
+
+    dist = tmp_path / "dist"
+    target = write_build_stamp.write_stamp(dist)
+    assert target.exists()
+    payload = write_build_stamp.read_stamp(dist)
+    assert payload["source_count"] == 1
+    assert write_build_stamp.compare(dist) == []
+
+
+def test_build_stamp_detects_older_code(tmp_path, monkeypatch):
+    """产物指纹与当前源码不一致 → 必须报出来。"""
+    from tools import write_build_stamp
+
+    fake = tmp_path / "repo"
+    (fake / "photonmap").mkdir(parents=True)
+    (fake / "photonmap" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(write_build_stamp, "ROOT", fake)
+
+    dist = tmp_path / "dist"
+    write_build_stamp.write_stamp(dist)
+
+    (fake / "photonmap" / "a.py").write_text("x = 999\n", encoding="utf-8")
+    issues = write_build_stamp.compare(dist)
+    assert issues, "源码变了却没报出来"
+    assert any("另一版源码" in item for item in issues)
+
+
+def test_build_stamp_missing_is_reported(tmp_path, monkeypatch):
+    """没有指纹文件的旧产物 → 明确提示「无法证明对应哪版代码」。"""
+    from tools import write_build_stamp
+
+    fake = tmp_path / "repo"
+    (fake / "photonmap").mkdir(parents=True)
+    (fake / "photonmap" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(write_build_stamp, "ROOT", fake)
+
+    issues = write_build_stamp.compare(tmp_path / "dist")
+    assert issues and "build_stamp.json" in issues[0]
+
+
+def test_build_exe_script_writes_stamp():
+    """打包脚本必须调用写指纹 —— 少了这一步指纹机制形同虚设。"""
+    script = (ROOT / "build_exe.ps1").read_text(encoding="utf-8")
+    assert "write_build_stamp.py" in script, "build_exe.ps1 没有写源码指纹"
