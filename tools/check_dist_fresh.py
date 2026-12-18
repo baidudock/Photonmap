@@ -33,6 +33,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from tools import write_build_stamp as build_stamp  # noqa: E402
+
 DEFAULT_DIST = ROOT / "dist" / "PhotonMap"
 # 这些是打包产物里的入口 exe
 EXE_NAMES = ("PhotonMap.exe", "PhotonMapCli.exe")
@@ -114,7 +117,12 @@ def _template_diff(dist_dir: Path) -> list[str]:
 
 
 def check(dist_dir: Path) -> list[str]:
-    """返回问题列表；空列表表示产物是新的。"""
+    """返回问题列表；空列表表示产物是新的。
+
+    **优先用源码指纹**（打包时写进产物的 sha256）—— 精确、不会误报。
+    没有指纹的旧产物（2026-12-18 之前打的）才退回时间戳判断，
+    并明确提示「重跑打包才有精确判据」。
+    """
     issues: list[str] = []
     if not dist_dir.exists():
         return [f"产物目录不存在：{dist_dir}（还没打过包）"]
@@ -123,10 +131,16 @@ def check(dist_dir: Path) -> list[str]:
     if not exes:
         return [f"{dist_dir} 里没有找到 {EXE_NAMES[0]} / {EXE_NAMES[1]}"]
 
+    # 1) 源码指纹（精确判据）
+    stamp_issues = build_stamp.compare(dist_dir)
+    if stamp_issues:
+        issues.extend(stamp_issues)
+    has_stamp = build_stamp.read_stamp(dist_dir) is not None
+
+    # 2) 时间戳（兜底判据，指纹缺失时用）
     newest_exe = max(exes, key=lambda p: p.stat().st_mtime)
     exe_mtime = newest_exe.stat().st_mtime
     src_mtime, src_path = _newest_source_mtime()
-
     if src_mtime > exe_mtime + 1:
         issues.append(
             f"源码比产物新：最新的源码是 {src_path.relative_to(ROOT)}，"
@@ -140,7 +154,13 @@ def check(dist_dir: Path) -> list[str]:
             "改完代码没有重跑打包"
         )
 
+    # 3) 模板逐字节（硬证据，能直接比对）
     issues.extend(_template_diff(dist_dir))
+
+    if not has_stamp and not issues:
+        issues.append(
+            "产物没有源码指纹（2026-12-18 之前打的包），无法精确证明它对应哪版代码"
+        )
     return issues
 
 
