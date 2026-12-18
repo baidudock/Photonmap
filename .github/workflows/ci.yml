@@ -71,6 +71,11 @@ jobs:
       - name: pytest
         run: python -m pytest -q
 
+      # 既有行为冻结（2026-12-18 用户底线）：固定夹具跑首次打开 + 二次打开（命中索引缓存），
+      # 与 tests/golden/behavior_baseline.json 逐字段比对；任何差异都算回归。
+      - name: 行为基线（既有功能不能受影响）
+        run: python tools/behavior_guard.py
+
   frontend:
     name: 前端测试、模板校验与端到端
     runs-on: ubuntu-latest

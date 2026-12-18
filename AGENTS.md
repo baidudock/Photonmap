@@ -3,6 +3,42 @@
 PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON、Leaflet / Google / 百度 HTML），
 也能起本地服务实时显示照片目录、人工补录定位。纯 Python，无数据库。
 
+## 底线：既有功能冻结（用户 2026-12-18 明确要求）
+
+> **软件更新、添加新功能时，对于已经存在的功能，如果没有提出新的要求，不能受到影响。**
+> 这条底线已经被违反过多次（按目录结构猜派生资源把用户照片目录整棵清空、
+> 索引缓存命中后第二次打开页面空白、Watcher 抢跑把启动拖慢一倍），所以不靠自觉，靠流程 + 机器守卫。
+
+动手前 / 动手后必须照做：
+
+1. **默认行为一律冻结**：默认值、默认路径、界面默认状态、接口字段与含义、导出内容、
+   启动时序、已有开关的语义 —— 需求没点名要改就不许变。
+   新功能只做**加法**：新开关默认关闭、默认走老路径；老路径的默认值一个都不许改。
+   改共享核心（`library.py` / `live.py` / `server.py` / `api/*` / `evidence.py` / `templates/*`）
+   之前，先列出所有调用方与受影响的用户旅程，逐条问「不改它会怎样」。
+2. **不许顺手改无关代码**：修 A 就只动 A，别在同一个提交里重构 B 或改 B 的默认值。
+3. **先跑基线再动手**：`python tools/guard.py --fast`（行为基线 + JS 单测 + 模板，几秒）。
+   改完立刻再跑；**行为基线报差异 = 回归，先修代码，不许动基线**。
+4. **只有用户明确要求改变既有行为时才允许更新基线**：
+   `python tools/behavior_guard.py --update --reason "用户要求：……"`（没有 `--reason` 直接拒绝），
+   并且必须把差异逐条告诉用户、由用户确认后才算数。
+5. **交付前必须过门禁**：`python tools/guard.py`（行为基线 + pytest 全量 + JS 单测 + 模板校验）；
+   动过前端交互 / 端到端链路 / 打包流程时跑 `python tools/guard.py --full`（加 e2e 与密钥扫描）。
+   门禁红了不许说「已完成」；也不许靠放宽断言、删测试、改基线让它变绿。
+6. **改完共享核心要做一次真实旅程复验**：至少覆盖受影响的「第一次打开」「第二次打开（复用工作目录）」
+   「设置/换文件夹」「导出」路径。合成夹具覆盖不到的场景要补进 `tools/behavior_guard.py` 的夹具或 pytest，
+   别只写新功能的单测就收工。
+
+机器守卫（不依赖记忆）：
+
+- `tools/behavior_guard.py`：固定夹具（`DSC_*.jpg` + GPS/无 GPS + 副本 + `thumbs` 目录 + Apple Double 垃圾文件）
+  跑两遍「打开 → 后台加载完 → 抓接口」——第二次复用同一工作目录（索引/指纹/缩略图缓存命中），
+  归一化后与金标准 `tests/golden/behavior_baseline.json` 逐字段比对，任何差异退出码 1。
+  覆盖：照片/待确认行、文件夹计数与标签、分组与推断、候选位置、副本 `dup_of`/`dup_count`、
+  WGS-84 与 GCJ-02 坐标、加载三态、静态资源 200。
+- `tests/test_behavior_guard.py`：把「当前代码与金标准一致」「`--update` 必须带理由」接进每次 pytest。
+- `tools/guard.py`：统一门禁入口（`--fast` / 默认 / `--full`）；CI 的 `test` job 也跑行为基线。
+
 ## 定位推断（无 GPS 照片）
 
 - **拍摄时间只有一个口径**：`exif_reader.resolve_taken_at(path, exif_time)` = **文件名时间戳 > EXIF**。
@@ -471,6 +507,8 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
 
 ## Testing instructions
 
+- **回归门禁（先跑这个）**：`python tools/guard.py --fast`（几秒）→ 改完再跑；交付前 `python tools/guard.py`。
+  它包含行为基线（`tools/behavior_guard.py`）、pytest、JS 单测、模板校验，任何一项红都算没完成
 - Unit tests: `.venv/Scripts/python.exe -m pytest -q`（pytest）
 - 定向跑：改 `coords.py` → `-k "coords"`；改导出器/前端 → `-k "baidu or html"`
 - JS tests: `node --test tests/js/*.test.mjs`

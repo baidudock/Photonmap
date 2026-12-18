@@ -1,0 +1,1206 @@
+{
+  "meta": {
+    "reason": "初始基线：2026-12-18 修复启动性能后，把既有用户旅程冻结",
+    "scenario": "behavior_guard@1",
+    "updated_at": "2026-12-18"
+  },
+  "snapshot": {
+    "first_open": {
+      "counts": {
+        "folders": [
+          "album-a",
+          "album-b",
+          "album-b/thumbs"
+        ],
+        "groups": 3,
+        "located": 4,
+        "pending": 2
+      },
+      "folders": {
+        "ok": true,
+        "roots": [
+          "<ROOT>"
+        ]
+      },
+      "geofiles": {
+        "entries": [],
+        "folders": [],
+        "ok": true,
+        "trash": [],
+        "trash_items": []
+      },
+      "groups": [
+        {
+          "count": 4,
+          "end": "2024-01-01 10:05:00",
+          "folder": "album-a",
+          "guess": {
+            "basis": "由 DSC_1001_copy.jpg 与 DSC_1002.jpg 之间的时间插值推得",
+            "confidence": "很可能",
+            "kind": "interpolated",
+            "lat": 30.254,
+            "lon": 120.154
+          },
+          "id": "<h:album-a/DSC_1001.jpg>",
+          "located_members": [
+            "<key:album-a/DSC_1001.jpg>",
+            "<key:album-a/DSC_1001_copy.jpg>",
+            "<key:album-a/DSC_1002.jpg>"
+          ],
+          "members": [
+            "<key:album-a/DSC_1001.jpg>",
+            "<key:album-a/DSC_1001_copy.jpg>",
+            "<key:album-a/DSC_1003.jpg>",
+            "<key:album-a/DSC_1002.jpg>"
+          ],
+          "pending_count": 1,
+          "pending_members": [
+            "<key:album-a/DSC_1003.jpg>"
+          ],
+          "photo_count": 4,
+          "start": "2024-01-01 10:00:00",
+          "thumb": "/files/thumbs/<key:album-a/DSC_1001.jpg>.jpg",
+          "video_count": 0
+        },
+        {
+          "count": 1,
+          "end": "2024-01-02 09:00:00",
+          "folder": "album-b",
+          "guess": {
+            "basis": "来自 DSC_1002.jpg（相差 1375 分钟）",
+            "confidence": "存疑",
+            "kind": "neighbor",
+            "lat": 30.26,
+            "lon": 120.16
+          },
+          "id": "<h:album-b/DSC_2001.jpg>",
+          "located_members": [],
+          "members": [
+            "<key:album-b/DSC_2001.jpg>"
+          ],
+          "pending_count": 1,
+          "pending_members": [
+            "<key:album-b/DSC_2001.jpg>"
+          ],
+          "photo_count": 1,
+          "start": "2024-01-02 09:00:00",
+          "thumb": "/files/thumbs/<key:album-b/DSC_2001.jpg>.jpg",
+          "video_count": 0
+        },
+        {
+          "count": 1,
+          "end": "2024-01-03 12:00:00",
+          "folder": "album-b/thumbs",
+          "guess": {
+            "basis": "来自 DSC_2002.jpg（相差 0 分钟）",
+            "confidence": "很可能",
+            "kind": "neighbor",
+            "lat": 30.3,
+            "lon": 120.2
+          },
+          "id": "<h:album-b/thumbs/DSC_2002.jpg>",
+          "located_members": [
+            "<key:album-b/thumbs/DSC_2002.jpg>"
+          ],
+          "members": [
+            "<key:album-b/thumbs/DSC_2002.jpg>"
+          ],
+          "pending_count": 0,
+          "pending_members": [],
+          "photo_count": 1,
+          "start": "2024-01-03 12:00:00",
+          "thumb": "/files/thumbs/<key:album-b/thumbs/DSC_2002.jpg>.jpg",
+          "video_count": 0
+        }
+      ],
+      "http": {
+        "photo_map_css_nonempty": true,
+        "photo_map_css_status": 200,
+        "photo_map_js_nonempty": true,
+        "photo_map_js_status": 200,
+        "shell_has_activity": true,
+        "shell_status": 200
+      },
+      "loading": {
+        "active": false,
+        "done": 6,
+        "finished": true,
+        "ok": true,
+        "started": true,
+        "total": 6
+      },
+      "loading_before_scan": {
+        "active": false,
+        "done": 0,
+        "finished": false,
+        "ok": true,
+        "started": false,
+        "total": 0
+      },
+      "photos": {
+        "pending": [
+          {
+            "altitude": null,
+            "candidate": {
+              "confidence": "很可能",
+              "delta_seconds": 0,
+              "kind": "interpolated",
+              "kind_label": "时间插值",
+              "lat": 30.254,
+              "lon": 120.154,
+              "source_name": "DSC_1001_copy.jpg 与 DSC_1002.jpg 之间"
+            },
+            "candidates": [
+              {
+                "confidence": "很可能",
+                "delta_seconds": 0,
+                "kind": "interpolated",
+                "kind_label": "时间插值",
+                "lat": 30.254,
+                "lon": 120.154,
+                "source_name": "DSC_1001_copy.jpg 与 DSC_1002.jpg 之间"
+              },
+              {
+                "confidence": "很可能",
+                "delta_seconds": 120,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.25,
+                "lon": 120.15,
+                "source_name": "DSC_1001_copy.jpg"
+              },
+              {
+                "confidence": "很可能",
+                "delta_seconds": 120,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.25,
+                "lon": 120.15,
+                "source_name": "DSC_1001.jpg"
+              }
+            ],
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1003.jpg>",
+            "key": "<key:album-a/DSC_1003.jpg>",
+            "kind": "photo",
+            "lat": 0.0,
+            "livp": false,
+            "livp_media": "",
+            "lon": 0.0,
+            "marker": "/files/markers/<key:album-a/DSC_1003.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1003.jpg>",
+            "name": "DSC_1003.jpg",
+            "original": "api/original/<key:album-a/DSC_1003.jpg>",
+            "source": "none",
+            "source_kind": "camera",
+            "status": "pending",
+            "taken_at": "2024-01-01 10:02:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1003.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:02:00 DSC_1003.jpg",
+            "wgs_lat": 0.0,
+            "wgs_lon": 0.0
+          },
+          {
+            "altitude": null,
+            "candidate": {
+              "confidence": "很可能",
+              "delta_seconds": 0,
+              "kind": "sequence",
+              "kind_label": "连拍序号",
+              "lat": 30.3,
+              "lon": 120.2,
+              "source_name": "DSC_2002.jpg"
+            },
+            "candidates": [
+              {
+                "confidence": "很可能",
+                "delta_seconds": 0,
+                "kind": "sequence",
+                "kind_label": "连拍序号",
+                "lat": 30.3,
+                "lon": 120.2,
+                "source_name": "DSC_2002.jpg"
+              },
+              {
+                "confidence": "存疑",
+                "delta_seconds": 82500,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.26,
+                "lon": 120.16,
+                "source_name": "DSC_1002.jpg"
+              },
+              {
+                "confidence": "存疑",
+                "delta_seconds": 82800,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.25,
+                "lon": 120.15,
+                "source_name": "DSC_1001_copy.jpg"
+              }
+            ],
+            "folder": "album-b",
+            "full": "/files/full/<key:album-b/DSC_2001.jpg>",
+            "key": "<key:album-b/DSC_2001.jpg>",
+            "kind": "photo",
+            "lat": 0.0,
+            "livp": false,
+            "livp_media": "",
+            "lon": 0.0,
+            "marker": "/files/markers/<key:album-b/DSC_2001.jpg>.jpg",
+            "media": "/api/transcode/<key:album-b/DSC_2001.jpg>",
+            "name": "DSC_2001.jpg",
+            "original": "api/original/<key:album-b/DSC_2001.jpg>",
+            "source": "none",
+            "source_kind": "camera",
+            "status": "pending",
+            "taken_at": "2024-01-02 09:00:00",
+            "thumb": "/files/thumbs/<key:album-b/DSC_2001.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-02 09:00:00 DSC_2001.jpg",
+            "wgs_lat": 0.0,
+            "wgs_lon": 0.0
+          }
+        ],
+        "photos": [
+          {
+            "altitude": null,
+            "dup_count": 1,
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1001.jpg>",
+            "key": "<key:album-a/DSC_1001.jpg>",
+            "kind": "photo",
+            "lat": 30.25,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.15,
+            "marker": "/files/markers/<key:album-a/DSC_1001.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1001.jpg>",
+            "name": "DSC_1001.jpg",
+            "original": "api/original/<key:album-a/DSC_1001.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-01 10:00:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1001.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:00:00 DSC_1001.jpg",
+            "wgs_lat": 30.25,
+            "wgs_lon": 120.15
+          },
+          {
+            "altitude": null,
+            "dup_count": 1,
+            "dup_of": "<key:album-a/DSC_1001.jpg>",
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1001_copy.jpg>",
+            "key": "<key:album-a/DSC_1001_copy.jpg>",
+            "kind": "photo",
+            "lat": 30.25,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.15,
+            "marker": "/files/markers/<key:album-a/DSC_1001_copy.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1001_copy.jpg>",
+            "name": "DSC_1001_copy.jpg",
+            "original": "api/original/<key:album-a/DSC_1001_copy.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-01 10:00:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1001_copy.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:00:00 DSC_1001_copy.jpg",
+            "wgs_lat": 30.25,
+            "wgs_lon": 120.15
+          },
+          {
+            "altitude": null,
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1002.jpg>",
+            "key": "<key:album-a/DSC_1002.jpg>",
+            "kind": "photo",
+            "lat": 30.26,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.16,
+            "marker": "/files/markers/<key:album-a/DSC_1002.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1002.jpg>",
+            "name": "DSC_1002.jpg",
+            "original": "api/original/<key:album-a/DSC_1002.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-01 10:05:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1002.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:05:00 DSC_1002.jpg",
+            "wgs_lat": 30.26,
+            "wgs_lon": 120.16
+          },
+          {
+            "altitude": null,
+            "folder": "album-b/thumbs",
+            "full": "/files/full/<key:album-b/thumbs/DSC_2002.jpg>",
+            "key": "<key:album-b/thumbs/DSC_2002.jpg>",
+            "kind": "photo",
+            "lat": 30.3,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.2,
+            "marker": "/files/markers/<key:album-b/thumbs/DSC_2002.jpg>.jpg",
+            "media": "/api/transcode/<key:album-b/thumbs/DSC_2002.jpg>",
+            "name": "DSC_2002.jpg",
+            "original": "api/original/<key:album-b/thumbs/DSC_2002.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-03 12:00:00",
+            "thumb": "/files/thumbs/<key:album-b/thumbs/DSC_2002.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-03 12:00:00 DSC_2002.jpg",
+            "wgs_lat": 30.3,
+            "wgs_lon": 120.2
+          }
+        ],
+        "system": "wgs84"
+      },
+      "photos_gcj02": {
+        "pending": [
+          {
+            "altitude": null,
+            "candidate": {
+              "confidence": "很可能",
+              "delta_seconds": 0,
+              "kind": "interpolated",
+              "kind_label": "时间插值",
+              "lat": 30.2516714,
+              "lon": 120.1589736,
+              "source_name": "DSC_1001_copy.jpg 与 DSC_1002.jpg 之间"
+            },
+            "candidates": [
+              {
+                "confidence": "很可能",
+                "delta_seconds": 0,
+                "kind": "interpolated",
+                "kind_label": "时间插值",
+                "lat": 30.2516714,
+                "lon": 120.1589736,
+                "source_name": "DSC_1001_copy.jpg 与 DSC_1002.jpg 之间"
+              },
+              {
+                "confidence": "很可能",
+                "delta_seconds": 120,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.247678,
+                "lon": 120.1549829,
+                "source_name": "DSC_1001_copy.jpg"
+              },
+              {
+                "confidence": "很可能",
+                "delta_seconds": 120,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.247678,
+                "lon": 120.1549829,
+                "source_name": "DSC_1001.jpg"
+              }
+            ],
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1003.jpg>",
+            "key": "<key:album-a/DSC_1003.jpg>",
+            "kind": "photo",
+            "lat": 0.0,
+            "livp": false,
+            "livp_media": "",
+            "lon": 0.0,
+            "marker": "/files/markers/<key:album-a/DSC_1003.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1003.jpg>",
+            "name": "DSC_1003.jpg",
+            "original": "api/original/<key:album-a/DSC_1003.jpg>",
+            "source": "none",
+            "source_kind": "camera",
+            "status": "pending",
+            "taken_at": "2024-01-01 10:02:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1003.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:02:00 DSC_1003.jpg",
+            "wgs_lat": 0.0,
+            "wgs_lon": 0.0
+          },
+          {
+            "altitude": null,
+            "candidate": {
+              "confidence": "很可能",
+              "delta_seconds": 0,
+              "kind": "sequence",
+              "kind_label": "连拍序号",
+              "lat": 30.2975928,
+              "lon": 120.2048643,
+              "source_name": "DSC_2002.jpg"
+            },
+            "candidates": [
+              {
+                "confidence": "很可能",
+                "delta_seconds": 0,
+                "kind": "sequence",
+                "kind_label": "连拍序号",
+                "lat": 30.2975928,
+                "lon": 120.2048643,
+                "source_name": "DSC_2002.jpg"
+              },
+              {
+                "confidence": "存疑",
+                "delta_seconds": 82500,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.2576611,
+                "lon": 120.1649594,
+                "source_name": "DSC_1002.jpg"
+              },
+              {
+                "confidence": "存疑",
+                "delta_seconds": 82800,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.247678,
+                "lon": 120.1549829,
+                "source_name": "DSC_1001_copy.jpg"
+              }
+            ],
+            "folder": "album-b",
+            "full": "/files/full/<key:album-b/DSC_2001.jpg>",
+            "key": "<key:album-b/DSC_2001.jpg>",
+            "kind": "photo",
+            "lat": 0.0,
+            "livp": false,
+            "livp_media": "",
+            "lon": 0.0,
+            "marker": "/files/markers/<key:album-b/DSC_2001.jpg>.jpg",
+            "media": "/api/transcode/<key:album-b/DSC_2001.jpg>",
+            "name": "DSC_2001.jpg",
+            "original": "api/original/<key:album-b/DSC_2001.jpg>",
+            "source": "none",
+            "source_kind": "camera",
+            "status": "pending",
+            "taken_at": "2024-01-02 09:00:00",
+            "thumb": "/files/thumbs/<key:album-b/DSC_2001.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-02 09:00:00 DSC_2001.jpg",
+            "wgs_lat": 0.0,
+            "wgs_lon": 0.0
+          }
+        ],
+        "photos": [
+          {
+            "altitude": null,
+            "dup_count": 1,
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1001.jpg>",
+            "key": "<key:album-a/DSC_1001.jpg>",
+            "kind": "photo",
+            "lat": 30.247678,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.1549829,
+            "marker": "/files/markers/<key:album-a/DSC_1001.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1001.jpg>",
+            "name": "DSC_1001.jpg",
+            "original": "api/original/<key:album-a/DSC_1001.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-01 10:00:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1001.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:00:00 DSC_1001.jpg",
+            "wgs_lat": 30.25,
+            "wgs_lon": 120.15
+          },
+          {
+            "altitude": null,
+            "dup_count": 1,
+            "dup_of": "<key:album-a/DSC_1001.jpg>",
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1001_copy.jpg>",
+            "key": "<key:album-a/DSC_1001_copy.jpg>",
+            "kind": "photo",
+            "lat": 30.247678,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.1549829,
+            "marker": "/files/markers/<key:album-a/DSC_1001_copy.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1001_copy.jpg>",
+            "name": "DSC_1001_copy.jpg",
+            "original": "api/original/<key:album-a/DSC_1001_copy.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-01 10:00:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1001_copy.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:00:00 DSC_1001_copy.jpg",
+            "wgs_lat": 30.25,
+            "wgs_lon": 120.15
+          },
+          {
+            "altitude": null,
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1002.jpg>",
+            "key": "<key:album-a/DSC_1002.jpg>",
+            "kind": "photo",
+            "lat": 30.2576611,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.1649594,
+            "marker": "/files/markers/<key:album-a/DSC_1002.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1002.jpg>",
+            "name": "DSC_1002.jpg",
+            "original": "api/original/<key:album-a/DSC_1002.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-01 10:05:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1002.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:05:00 DSC_1002.jpg",
+            "wgs_lat": 30.26,
+            "wgs_lon": 120.16
+          },
+          {
+            "altitude": null,
+            "folder": "album-b/thumbs",
+            "full": "/files/full/<key:album-b/thumbs/DSC_2002.jpg>",
+            "key": "<key:album-b/thumbs/DSC_2002.jpg>",
+            "kind": "photo",
+            "lat": 30.2975928,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.2048643,
+            "marker": "/files/markers/<key:album-b/thumbs/DSC_2002.jpg>.jpg",
+            "media": "/api/transcode/<key:album-b/thumbs/DSC_2002.jpg>",
+            "name": "DSC_2002.jpg",
+            "original": "api/original/<key:album-b/thumbs/DSC_2002.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-03 12:00:00",
+            "thumb": "/files/thumbs/<key:album-b/thumbs/DSC_2002.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-03 12:00:00 DSC_2002.jpg",
+            "wgs_lat": 30.3,
+            "wgs_lon": 120.2
+          }
+        ],
+        "system": "gcj02"
+      },
+      "trash": {
+        "items": [],
+        "jobs": {},
+        "ok": true
+      }
+    },
+    "scenario": "behavior_guard@1",
+    "second_open": {
+      "counts": {
+        "folders": [
+          "album-a",
+          "album-b",
+          "album-b/thumbs"
+        ],
+        "groups": 3,
+        "located": 4,
+        "pending": 2
+      },
+      "folders": {
+        "ok": true,
+        "roots": [
+          "<ROOT>"
+        ]
+      },
+      "geofiles": {
+        "entries": [],
+        "folders": [],
+        "ok": true,
+        "trash": [],
+        "trash_items": []
+      },
+      "groups": [
+        {
+          "count": 4,
+          "end": "2024-01-01 10:05:00",
+          "folder": "album-a",
+          "guess": {
+            "basis": "由 DSC_1001_copy.jpg 与 DSC_1002.jpg 之间的时间插值推得",
+            "confidence": "很可能",
+            "kind": "interpolated",
+            "lat": 30.254,
+            "lon": 120.154
+          },
+          "id": "<h:album-a/DSC_1001.jpg>",
+          "located_members": [
+            "<key:album-a/DSC_1001.jpg>",
+            "<key:album-a/DSC_1001_copy.jpg>",
+            "<key:album-a/DSC_1002.jpg>"
+          ],
+          "members": [
+            "<key:album-a/DSC_1001.jpg>",
+            "<key:album-a/DSC_1001_copy.jpg>",
+            "<key:album-a/DSC_1003.jpg>",
+            "<key:album-a/DSC_1002.jpg>"
+          ],
+          "pending_count": 1,
+          "pending_members": [
+            "<key:album-a/DSC_1003.jpg>"
+          ],
+          "photo_count": 4,
+          "start": "2024-01-01 10:00:00",
+          "thumb": "/files/thumbs/<key:album-a/DSC_1001.jpg>.jpg",
+          "video_count": 0
+        },
+        {
+          "count": 1,
+          "end": "2024-01-02 09:00:00",
+          "folder": "album-b",
+          "guess": {
+            "basis": "来自 DSC_1002.jpg（相差 1375 分钟）",
+            "confidence": "存疑",
+            "kind": "neighbor",
+            "lat": 30.26,
+            "lon": 120.16
+          },
+          "id": "<h:album-b/DSC_2001.jpg>",
+          "located_members": [],
+          "members": [
+            "<key:album-b/DSC_2001.jpg>"
+          ],
+          "pending_count": 1,
+          "pending_members": [
+            "<key:album-b/DSC_2001.jpg>"
+          ],
+          "photo_count": 1,
+          "start": "2024-01-02 09:00:00",
+          "thumb": "/files/thumbs/<key:album-b/DSC_2001.jpg>.jpg",
+          "video_count": 0
+        },
+        {
+          "count": 1,
+          "end": "2024-01-03 12:00:00",
+          "folder": "album-b/thumbs",
+          "guess": {
+            "basis": "来自 DSC_2002.jpg（相差 0 分钟）",
+            "confidence": "很可能",
+            "kind": "neighbor",
+            "lat": 30.3,
+            "lon": 120.2
+          },
+          "id": "<h:album-b/thumbs/DSC_2002.jpg>",
+          "located_members": [
+            "<key:album-b/thumbs/DSC_2002.jpg>"
+          ],
+          "members": [
+            "<key:album-b/thumbs/DSC_2002.jpg>"
+          ],
+          "pending_count": 0,
+          "pending_members": [],
+          "photo_count": 1,
+          "start": "2024-01-03 12:00:00",
+          "thumb": "/files/thumbs/<key:album-b/thumbs/DSC_2002.jpg>.jpg",
+          "video_count": 0
+        }
+      ],
+      "http": {
+        "photo_map_css_nonempty": true,
+        "photo_map_css_status": 200,
+        "photo_map_js_nonempty": true,
+        "photo_map_js_status": 200,
+        "shell_has_activity": true,
+        "shell_status": 200
+      },
+      "loading": {
+        "active": false,
+        "done": 6,
+        "finished": true,
+        "ok": true,
+        "started": true,
+        "total": 6
+      },
+      "loading_before_scan": {
+        "active": false,
+        "done": 0,
+        "finished": false,
+        "ok": true,
+        "started": false,
+        "total": 0
+      },
+      "photos": {
+        "pending": [
+          {
+            "altitude": null,
+            "candidate": {
+              "confidence": "很可能",
+              "delta_seconds": 0,
+              "kind": "interpolated",
+              "kind_label": "时间插值",
+              "lat": 30.254,
+              "lon": 120.154,
+              "source_name": "DSC_1001_copy.jpg 与 DSC_1002.jpg 之间"
+            },
+            "candidates": [
+              {
+                "confidence": "很可能",
+                "delta_seconds": 0,
+                "kind": "interpolated",
+                "kind_label": "时间插值",
+                "lat": 30.254,
+                "lon": 120.154,
+                "source_name": "DSC_1001_copy.jpg 与 DSC_1002.jpg 之间"
+              },
+              {
+                "confidence": "很可能",
+                "delta_seconds": 120,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.25,
+                "lon": 120.15,
+                "source_name": "DSC_1001_copy.jpg"
+              },
+              {
+                "confidence": "很可能",
+                "delta_seconds": 120,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.25,
+                "lon": 120.15,
+                "source_name": "DSC_1001.jpg"
+              }
+            ],
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1003.jpg>",
+            "key": "<key:album-a/DSC_1003.jpg>",
+            "kind": "photo",
+            "lat": 0.0,
+            "livp": false,
+            "livp_media": "",
+            "lon": 0.0,
+            "marker": "/files/markers/<key:album-a/DSC_1003.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1003.jpg>",
+            "name": "DSC_1003.jpg",
+            "original": "api/original/<key:album-a/DSC_1003.jpg>",
+            "source": "none",
+            "source_kind": "camera",
+            "status": "pending",
+            "taken_at": "2024-01-01 10:02:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1003.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:02:00 DSC_1003.jpg",
+            "wgs_lat": 0.0,
+            "wgs_lon": 0.0
+          },
+          {
+            "altitude": null,
+            "candidate": {
+              "confidence": "很可能",
+              "delta_seconds": 0,
+              "kind": "sequence",
+              "kind_label": "连拍序号",
+              "lat": 30.3,
+              "lon": 120.2,
+              "source_name": "DSC_2002.jpg"
+            },
+            "candidates": [
+              {
+                "confidence": "很可能",
+                "delta_seconds": 0,
+                "kind": "sequence",
+                "kind_label": "连拍序号",
+                "lat": 30.3,
+                "lon": 120.2,
+                "source_name": "DSC_2002.jpg"
+              },
+              {
+                "confidence": "存疑",
+                "delta_seconds": 82500,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.26,
+                "lon": 120.16,
+                "source_name": "DSC_1002.jpg"
+              },
+              {
+                "confidence": "存疑",
+                "delta_seconds": 82800,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.25,
+                "lon": 120.15,
+                "source_name": "DSC_1001_copy.jpg"
+              }
+            ],
+            "folder": "album-b",
+            "full": "/files/full/<key:album-b/DSC_2001.jpg>",
+            "key": "<key:album-b/DSC_2001.jpg>",
+            "kind": "photo",
+            "lat": 0.0,
+            "livp": false,
+            "livp_media": "",
+            "lon": 0.0,
+            "marker": "/files/markers/<key:album-b/DSC_2001.jpg>.jpg",
+            "media": "/api/transcode/<key:album-b/DSC_2001.jpg>",
+            "name": "DSC_2001.jpg",
+            "original": "api/original/<key:album-b/DSC_2001.jpg>",
+            "source": "none",
+            "source_kind": "camera",
+            "status": "pending",
+            "taken_at": "2024-01-02 09:00:00",
+            "thumb": "/files/thumbs/<key:album-b/DSC_2001.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-02 09:00:00 DSC_2001.jpg",
+            "wgs_lat": 0.0,
+            "wgs_lon": 0.0
+          }
+        ],
+        "photos": [
+          {
+            "altitude": null,
+            "dup_count": 1,
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1001.jpg>",
+            "key": "<key:album-a/DSC_1001.jpg>",
+            "kind": "photo",
+            "lat": 30.25,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.15,
+            "marker": "/files/markers/<key:album-a/DSC_1001.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1001.jpg>",
+            "name": "DSC_1001.jpg",
+            "original": "api/original/<key:album-a/DSC_1001.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-01 10:00:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1001.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:00:00 DSC_1001.jpg",
+            "wgs_lat": 30.25,
+            "wgs_lon": 120.15
+          },
+          {
+            "altitude": null,
+            "dup_count": 1,
+            "dup_of": "<key:album-a/DSC_1001.jpg>",
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1001_copy.jpg>",
+            "key": "<key:album-a/DSC_1001_copy.jpg>",
+            "kind": "photo",
+            "lat": 30.25,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.15,
+            "marker": "/files/markers/<key:album-a/DSC_1001_copy.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1001_copy.jpg>",
+            "name": "DSC_1001_copy.jpg",
+            "original": "api/original/<key:album-a/DSC_1001_copy.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-01 10:00:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1001_copy.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:00:00 DSC_1001_copy.jpg",
+            "wgs_lat": 30.25,
+            "wgs_lon": 120.15
+          },
+          {
+            "altitude": null,
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1002.jpg>",
+            "key": "<key:album-a/DSC_1002.jpg>",
+            "kind": "photo",
+            "lat": 30.26,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.16,
+            "marker": "/files/markers/<key:album-a/DSC_1002.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1002.jpg>",
+            "name": "DSC_1002.jpg",
+            "original": "api/original/<key:album-a/DSC_1002.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-01 10:05:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1002.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:05:00 DSC_1002.jpg",
+            "wgs_lat": 30.26,
+            "wgs_lon": 120.16
+          },
+          {
+            "altitude": null,
+            "folder": "album-b/thumbs",
+            "full": "/files/full/<key:album-b/thumbs/DSC_2002.jpg>",
+            "key": "<key:album-b/thumbs/DSC_2002.jpg>",
+            "kind": "photo",
+            "lat": 30.3,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.2,
+            "marker": "/files/markers/<key:album-b/thumbs/DSC_2002.jpg>.jpg",
+            "media": "/api/transcode/<key:album-b/thumbs/DSC_2002.jpg>",
+            "name": "DSC_2002.jpg",
+            "original": "api/original/<key:album-b/thumbs/DSC_2002.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-03 12:00:00",
+            "thumb": "/files/thumbs/<key:album-b/thumbs/DSC_2002.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-03 12:00:00 DSC_2002.jpg",
+            "wgs_lat": 30.3,
+            "wgs_lon": 120.2
+          }
+        ],
+        "system": "wgs84"
+      },
+      "photos_gcj02": {
+        "pending": [
+          {
+            "altitude": null,
+            "candidate": {
+              "confidence": "很可能",
+              "delta_seconds": 0,
+              "kind": "interpolated",
+              "kind_label": "时间插值",
+              "lat": 30.2516714,
+              "lon": 120.1589736,
+              "source_name": "DSC_1001_copy.jpg 与 DSC_1002.jpg 之间"
+            },
+            "candidates": [
+              {
+                "confidence": "很可能",
+                "delta_seconds": 0,
+                "kind": "interpolated",
+                "kind_label": "时间插值",
+                "lat": 30.2516714,
+                "lon": 120.1589736,
+                "source_name": "DSC_1001_copy.jpg 与 DSC_1002.jpg 之间"
+              },
+              {
+                "confidence": "很可能",
+                "delta_seconds": 120,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.247678,
+                "lon": 120.1549829,
+                "source_name": "DSC_1001_copy.jpg"
+              },
+              {
+                "confidence": "很可能",
+                "delta_seconds": 120,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.247678,
+                "lon": 120.1549829,
+                "source_name": "DSC_1001.jpg"
+              }
+            ],
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1003.jpg>",
+            "key": "<key:album-a/DSC_1003.jpg>",
+            "kind": "photo",
+            "lat": 0.0,
+            "livp": false,
+            "livp_media": "",
+            "lon": 0.0,
+            "marker": "/files/markers/<key:album-a/DSC_1003.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1003.jpg>",
+            "name": "DSC_1003.jpg",
+            "original": "api/original/<key:album-a/DSC_1003.jpg>",
+            "source": "none",
+            "source_kind": "camera",
+            "status": "pending",
+            "taken_at": "2024-01-01 10:02:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1003.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:02:00 DSC_1003.jpg",
+            "wgs_lat": 0.0,
+            "wgs_lon": 0.0
+          },
+          {
+            "altitude": null,
+            "candidate": {
+              "confidence": "很可能",
+              "delta_seconds": 0,
+              "kind": "sequence",
+              "kind_label": "连拍序号",
+              "lat": 30.2975928,
+              "lon": 120.2048643,
+              "source_name": "DSC_2002.jpg"
+            },
+            "candidates": [
+              {
+                "confidence": "很可能",
+                "delta_seconds": 0,
+                "kind": "sequence",
+                "kind_label": "连拍序号",
+                "lat": 30.2975928,
+                "lon": 120.2048643,
+                "source_name": "DSC_2002.jpg"
+              },
+              {
+                "confidence": "存疑",
+                "delta_seconds": 82500,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.2576611,
+                "lon": 120.1649594,
+                "source_name": "DSC_1002.jpg"
+              },
+              {
+                "confidence": "存疑",
+                "delta_seconds": 82800,
+                "kind": "neighbor",
+                "kind_label": "时间邻近",
+                "lat": 30.247678,
+                "lon": 120.1549829,
+                "source_name": "DSC_1001_copy.jpg"
+              }
+            ],
+            "folder": "album-b",
+            "full": "/files/full/<key:album-b/DSC_2001.jpg>",
+            "key": "<key:album-b/DSC_2001.jpg>",
+            "kind": "photo",
+            "lat": 0.0,
+            "livp": false,
+            "livp_media": "",
+            "lon": 0.0,
+            "marker": "/files/markers/<key:album-b/DSC_2001.jpg>.jpg",
+            "media": "/api/transcode/<key:album-b/DSC_2001.jpg>",
+            "name": "DSC_2001.jpg",
+            "original": "api/original/<key:album-b/DSC_2001.jpg>",
+            "source": "none",
+            "source_kind": "camera",
+            "status": "pending",
+            "taken_at": "2024-01-02 09:00:00",
+            "thumb": "/files/thumbs/<key:album-b/DSC_2001.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-02 09:00:00 DSC_2001.jpg",
+            "wgs_lat": 0.0,
+            "wgs_lon": 0.0
+          }
+        ],
+        "photos": [
+          {
+            "altitude": null,
+            "dup_count": 1,
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1001.jpg>",
+            "key": "<key:album-a/DSC_1001.jpg>",
+            "kind": "photo",
+            "lat": 30.247678,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.1549829,
+            "marker": "/files/markers/<key:album-a/DSC_1001.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1001.jpg>",
+            "name": "DSC_1001.jpg",
+            "original": "api/original/<key:album-a/DSC_1001.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-01 10:00:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1001.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:00:00 DSC_1001.jpg",
+            "wgs_lat": 30.25,
+            "wgs_lon": 120.15
+          },
+          {
+            "altitude": null,
+            "dup_count": 1,
+            "dup_of": "<key:album-a/DSC_1001.jpg>",
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1001_copy.jpg>",
+            "key": "<key:album-a/DSC_1001_copy.jpg>",
+            "kind": "photo",
+            "lat": 30.247678,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.1549829,
+            "marker": "/files/markers/<key:album-a/DSC_1001_copy.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1001_copy.jpg>",
+            "name": "DSC_1001_copy.jpg",
+            "original": "api/original/<key:album-a/DSC_1001_copy.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-01 10:00:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1001_copy.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:00:00 DSC_1001_copy.jpg",
+            "wgs_lat": 30.25,
+            "wgs_lon": 120.15
+          },
+          {
+            "altitude": null,
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/DSC_1002.jpg>",
+            "key": "<key:album-a/DSC_1002.jpg>",
+            "kind": "photo",
+            "lat": 30.2576611,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.1649594,
+            "marker": "/files/markers/<key:album-a/DSC_1002.jpg>.jpg",
+            "media": "/api/transcode/<key:album-a/DSC_1002.jpg>",
+            "name": "DSC_1002.jpg",
+            "original": "api/original/<key:album-a/DSC_1002.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-01 10:05:00",
+            "thumb": "/files/thumbs/<key:album-a/DSC_1002.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-01 10:05:00 DSC_1002.jpg",
+            "wgs_lat": 30.26,
+            "wgs_lon": 120.16
+          },
+          {
+            "altitude": null,
+            "folder": "album-b/thumbs",
+            "full": "/files/full/<key:album-b/thumbs/DSC_2002.jpg>",
+            "key": "<key:album-b/thumbs/DSC_2002.jpg>",
+            "kind": "photo",
+            "lat": 30.2975928,
+            "livp": false,
+            "livp_media": "",
+            "lon": 120.2048643,
+            "marker": "/files/markers/<key:album-b/thumbs/DSC_2002.jpg>.jpg",
+            "media": "/api/transcode/<key:album-b/thumbs/DSC_2002.jpg>",
+            "name": "DSC_2002.jpg",
+            "original": "api/original/<key:album-b/thumbs/DSC_2002.jpg>",
+            "source": "exif",
+            "source_kind": "camera",
+            "status": "located",
+            "taken_at": "2024-01-03 12:00:00",
+            "thumb": "/files/thumbs/<key:album-b/thumbs/DSC_2002.jpg>.jpg",
+            "time_trust": "high",
+            "title": "2024-01-03 12:00:00 DSC_2002.jpg",
+            "wgs_lat": 30.3,
+            "wgs_lon": 120.2
+          }
+        ],
+        "system": "gcj02"
+      },
+      "trash": {
+        "items": [],
+        "jobs": {},
+        "ok": true
+      }
+    }
+  }
+}

@@ -5,6 +5,9 @@ photonmap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
 
 包名 **`photonmap`**（p-h-o-t-o-**n**-m-a-p），不存在 `photomap`。
 **详细架构与踩坑记录见 `docs/architecture.md`**（比这份长，按需读对应章节）。
+**底线（2026-12-18 用户明确要求）：没有新要求的既有功能不能受任何影响。** 规则与机器守卫见
+`AGENTS.md` 顶部「底线：既有功能冻结」；改代码前后跑 `python tools/guard.py --fast`，
+交付前跑 `python tools/guard.py`，行为基线差异先当回归修，不许改基线。
 导出器细节见 `photonmap/exporters/CLAUDE.md`，前端细节见 `photonmap/templates/CLAUDE.md`。
 
 ## 环境与命令
