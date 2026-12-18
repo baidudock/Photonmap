@@ -9,7 +9,26 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
 > 这条底线已经被违反过多次（按目录结构猜派生资源把用户照片目录整棵清空、
 > 索引缓存命中后第二次打开页面空白、Watcher 抢跑把启动拖慢一倍），所以不靠自觉，靠流程 + 机器守卫。
 
-动手前 / 动手后必须照做：
+### 出了事怎么办（预案，2026-12-18 用户要求「必须要有预案」）
+
+排查最费的不是修，是**不知道退到哪**、**不知道问题出在哪个提交**。
+四个工具把这三件事变成命令：
+
+| 场景 | 命令 | 作用 |
+|---|---|---|
+| 想回到「上次确认能用的版本」 | `python tools/safepoint.py list` → `restore --to <名字>` | 一键回退（`reset --hard` 或开分支，不动 HEAD） |
+| 想知道「是哪个提交改坏的」 | `python tools/bisect_regress.py --bad HEAD` | 自动二分，5 次检验定位元凶（约 40 秒） |
+| 想快速搞清现场 | `python tools/triage.py` | 一条命令拿全：提交状态 / launcher 配置 / 数据目录 / 进程 / 端口 / 产物 / 日志 / 行为基线 |
+| 怀疑用户拿到的 exe 是旧的 | `python tools/check_dist_fresh.py` | 产物比源码旧就报错（用户双击的 exe 里没有今天的修复） |
+
+**规矩**：
+- 改完一段、做完一轮验证 → 立刻 `python tools/safepoint.py mark --note "<这个版本是什么状态>"`。
+  安全点要求工作区干净（没验证过的状态不许打成安全点）。
+- 排查前先 `python tools/triage.py`，别再手工一个个查目录、查配置、查进程。
+- 定位不到就 `bisect_regress.py` 试，别靠人工逐个提交对比（2026-12-18 就是这么浪费时间的）。
+- 任何时候 `git reflog` 都能翻回被 reset 掉的提交 —— `reset --hard` 不是不可逆。
+
+### 日常规矩（既有功能不许受影响）
 
 1. **默认行为一律冻结**：默认值、默认路径、界面默认状态、接口字段与含义、导出内容、
    启动时序、已有开关的语义 —— 需求没点名要改就不许变。
@@ -23,11 +42,15 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
    `python tools/behavior_guard.py --update --reason "用户要求：……"`（没有 `--reason` 直接拒绝），
    并且必须把差异逐条告诉用户、由用户确认后才算数。
 5. **交付前必须过门禁**：`python tools/guard.py`（行为基线 + pytest 全量 + JS 单测 + 模板校验）；
-   动过前端交互 / 端到端链路 / 打包流程时跑 `python tools/guard.py --full`（加 e2e 与密钥扫描）。
-   门禁红了不许说「已完成」；也不许靠放宽断言、删测试、改基线让它变绿。
+   动过前端交互 / 端到端链路 / 打包流程时跑 `python tools/guard.py --full`
+   （加 e2e、产物新鲜度、密钥扫描）。门禁红了不许说「已完成」；
+   也不许靠放宽断言、删测试、改基线让它变绿。
 6. **改完共享核心要做一次真实旅程复验**：至少覆盖受影响的「第一次打开」「第二次打开（复用工作目录）」
    「设置/换文件夹」「导出」路径。合成夹具覆盖不到的场景要补进 `tools/behavior_guard.py` 的夹具或 pytest，
    别只写新功能的单测就收工。
+7. **改了 `photonmap/` 下的代码就要重跑 `.\build_exe.ps1`**：用户双击的是 `dist/PhotonMap/PhotonMap.exe`，
+   源码改了不重打包 = 用户拿到的还是旧版（2026-12-18 用户实际遇到的就是这个：
+   「浏览器里能开，封装软件里开不了」）。`check_dist_fresh.py` 会查这件事。
 
 机器守卫（不依赖记忆）：
 
@@ -35,9 +58,15 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   跑两遍「打开 → 后台加载完 → 抓接口」——第二次复用同一工作目录（索引/指纹/缩略图缓存命中），
   归一化后与金标准 `tests/golden/behavior_baseline.json` 逐字段比对，任何差异退出码 1。
   覆盖：照片/待确认行、文件夹计数与标签、分组与推断、候选位置、副本 `dup_of`/`dup_count`、
-  WGS-84 与 GCJ-02 坐标、加载三态、静态资源 200。
-- `tests/test_behavior_guard.py`：把「当前代码与金标准一致」「`--update` 必须带理由」接进每次 pytest。
-- `tools/guard.py`：统一门禁入口（`--fast` / 默认 / `--full`）；CI 的 `test` job 也跑行为基线。
+  WGS-84 与 GCJ-02 坐标、加载三态、静态资源 200、单次打开 20 秒预算。
+  被测代码可用 `PHOTONMAP_PKG_ROOT` 切换（**必须插到 sys.path 最前面**，
+  否则会 import 到当前代码 → 判定假阳性 → 二分失效）。
+- `tools/bisect_regress.py`：拿基线当 oracle 在临时 worktree 里二分，定位「第一个改坏的提交」。
+- `tools/safepoint.py`：安全点（`safe/*` 标签）标记可用版本，一键回退。
+- `tools/triage.py`：现场体检，一条命令拿全现场信息。
+- `tools/check_dist_fresh.py`：产物比源码旧就报错。
+- `tests/test_behavior_guard.py`、`tests/test_guard.py`、`tests/test_recovery_tools.py`：
+  把这些守卫接进每次 pytest（含「旧提交必须被判为回归」这条防假阳性的断言）。
 
 ## 定位推断（无 GPS 照片）
 

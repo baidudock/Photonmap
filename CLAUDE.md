@@ -8,6 +8,14 @@ photonmap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
 **底线（2026-12-18 用户明确要求）：没有新要求的既有功能不能受任何影响。** 规则与机器守卫见
 `AGENTS.md` 顶部「底线：既有功能冻结」；改代码前后跑 `python tools/guard.py --fast`，
 交付前跑 `python tools/guard.py`，行为基线差异先当回归修，不许改基线。
+
+**出事的预案（省时间的关键）**：
+
+- `python tools/triage.py` —— 一条命令拿全现场（提交 / launcher 配置 / 数据目录 / 进程 / 端口 / 产物 / 日志 / 基线）。
+- `python tools/bisect_regress.py --bad HEAD` —— 自动二分出「第一个改坏既有功能的提交」（约 40 秒）。
+- `python tools/safepoint.py list` / `restore --to <名字>` —— 一键回到「上次确认能用的版本」；
+  改完一轮验证就 `mark --note "…"` 打一个安全点。
+- `python tools/check_dist_fresh.py` —— 查用户双击的 exe 是不是旧版（改了 `photonmap/` 就要重跑 `build_exe.ps1`）。
 导出器细节见 `photonmap/exporters/CLAUDE.md`，前端细节见 `photonmap/templates/CLAUDE.md`。
 
 ## 环境与命令
