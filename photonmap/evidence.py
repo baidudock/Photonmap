@@ -24,8 +24,10 @@ from __future__ import annotations
 import math
 import os
 import re
+import struct
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image
@@ -391,6 +393,63 @@ class Fingerprint:
     flatness: float = 0.0
     texture: float = 1.0
 
+    # -- 序列化 -----------------------------------------------------------
+
+    def to_json(self) -> dict:
+        """转成能存进 JSON 的形式（**紧凑**）。
+
+        指纹要**持久化**：几千张的目录算一遍要 22 秒，
+        只在进程内缓存的话每次启动都要重算一遍（2026-12-18）。
+
+        结构签名有 1024 个浮点数，直接转 JSON 要 92 MB —— 太大。
+        这里量化成 int16 存成十六进制字符串：结构签名是标准化过的
+        （范围约 -3～3），乘 10000 取整后判据精度绰绰有余
+        （判据阈值是 0.018 与 0.12），体积降到 1/4。
+        """
+        import struct
+
+        packed = struct.pack(
+            "<%dh" % len(self.structure),
+            *[max(-32768, min(32767, int(v * 10000))) for v in self.structure],
+        )
+        return {
+            "dhash": self.dhash,
+            "color": list(self.color),
+            "luma": round(self.luma, 3),
+            "structure": packed.hex(),
+            "mean_color": list(self.mean_color),
+            "flatness": round(self.flatness, 4),
+            "texture": round(self.texture, 4),
+        }
+
+    @classmethod
+    def from_json(cls, raw) -> "Fingerprint | None":
+        """从 JSON 还原；格式不对就返回 None（宁可重算，别用坏数据）。"""
+        if not isinstance(raw, dict):
+            return None
+        try:
+            import struct
+
+            hexed = raw.get("structure") or ""
+            structure: tuple[float, ...] = ()
+            if hexed:
+                count = len(hexed) // 4
+                raw_bytes = bytes.fromhex(hexed)
+                structure = tuple(
+                    v / 10000.0 for v in struct.unpack("<%dh" % count, raw_bytes)
+                )
+            return cls(
+                dhash=int(raw["dhash"]),
+                color=tuple(int(v) for v in raw["color"]),
+                luma=float(raw["luma"]),
+                structure=structure,
+                mean_color=tuple(int(v) for v in raw.get("mean_color") or (0, 0, 0)),
+                flatness=float(raw.get("flatness") or 0.0),
+                texture=float(raw.get("texture", 1.0)),
+            )
+        except (KeyError, TypeError, ValueError):
+            return None
+
     # -- 分档 -------------------------------------------------------------
 
     @property
@@ -625,11 +684,25 @@ class EvidenceIndex:
 
     @staticmethod
     def _folder_key(path: Path) -> str:
-        """文件夹键：用父目录的完整路径，避免同名文件夹混在一起。"""
+        """文件夹键：用父目录的完整路径，避免同名文件夹混在一起。
+
+        **结果按父目录缓存**：Windows 上 `resolve()` 走
+        GetFinalPathNameByHandle，云盘/机械盘上每次近 0.3ms ——
+        4488 张 × 每批提交重算一次，光这里就 20 秒（2026-12-18 profile）。
+        同一个目录只需要解析一次。
+        """
+        parent_text = str(path.parent)
+        cached = _FOLDER_KEY_CACHE.get(parent_text)
+        if cached is not None:
+            return cached
         try:
-            return str(path.parent.resolve())
+            key = str(path.parent.resolve())
         except OSError:
-            return str(path.parent)
+            key = parent_text
+        if len(_FOLDER_KEY_CACHE) >= 4096:
+            _FOLDER_KEY_CACHE.clear()
+        _FOLDER_KEY_CACHE[parent_text] = key
+        return key
 
     def _index_hash(self, fingerprint: Fingerprint, photo: PhotoRecord) -> None:
         self.hash_records[fingerprint.dhash] = photo
@@ -1032,6 +1105,83 @@ def _texture_correlation(structure: tuple[float, ...]) -> float:
 # 副本去重
 # ---------------------------------------------------------------------------
 
+# 副本候选生成：粗布局向量 + 多偏移网格分桶（2026-12-18）
+#
+# 三条路都不走：
+#  * 颜色签名前 4 格当桶键 —— 那 4 格常是「大片天空」，4488 张里 925 张
+#    落进同一个桶，两两比较 42 万次 × 1024 维结构距离 = 38 秒/次
+#    （每批提交都要算一遍，启动被拖到两分钟）；
+#  * 单表量化结构签名当桶键 —— 量化边界会把同一张图的两份拆进相邻桶，
+#    实测漏掉 10 组副本；
+#  * 暴力两两比 —— O(n²)。
+#
+# 现在的做法：把 32×32 结构签名压成 4×4 的**粗布局向量**（每格是 8×8
+# 格的平均，缩放/重压噪声被平均掉），取其中 4 个相隔的格子
+# （0、5、10、15）建 16 张「错位网格」表：每维偏移取 0 或半步长的 2⁴
+# 种组合。一维量化有个性质 —— 两值之差小于半步长时，两种偏移里
+# 必然有一种把它们分进同一格。所以同图对（实测粗布局单格差最大 0.106，
+# 半步长 0.1875）必然至少共享一张表的桶。候选对再用粗向量距离
+# 预筛一遍才进 `is_same_as`。
+_LAYOUT_SIDE = 4
+_LAYOUT_DIMS = (0, 5, 10, 15)
+_LAYOUT_STEP = 0.375
+_LAYOUT_PREFILTER = 0.05
+
+
+# 文件夹键缓存：父目录路径 → 解析后的完整路径（见 EvidenceIndex._folder_key）
+_FOLDER_KEY_CACHE: dict[str, str] = {}
+
+
+def _layout_vector(fingerprint: Fingerprint) -> tuple[float, ...] | None:
+    """4×4 粗布局向量（16 个浮点）；结构签名长度不对时返回 None。
+
+    按结构签名本身缓存：同一批照片每批提交都要重新分组一遍
+    （4488 张 × 7 次），每次都从 1024 格算平均太浪费。
+    """
+    structure = fingerprint.structure
+    if len(structure) != 1024:
+        return None
+    return _layout_from_structure(structure)
+
+
+@lru_cache(maxsize=8192)
+def _layout_from_structure(structure: tuple[float, ...]) -> tuple[float, ...]:
+    values: list[float] = []
+    for block_y in range(_LAYOUT_SIDE):
+        for block_x in range(_LAYOUT_SIDE):
+            total = 0.0
+            start = block_x * 8
+            for row in range(block_y * 8, block_y * 8 + 8):
+                base = row * 32 + start
+                total += sum(structure[base:base + 8])
+            values.append(total / 64.0)
+    return tuple(values)
+
+
+def _candidate_pairs(
+    layouts: dict[str, tuple[float, ...]],
+) -> set[tuple[str, str]]:
+    """所有可能「像同一张」的路径对（错位网格分桶，宁多勿漏）。"""
+    half = _LAYOUT_STEP / 2
+    pairs: set[tuple[str, str]] = set()
+    for bits in range(16):
+        offsets = [(bits >> index & 1) * half for index in range(4)]
+        buckets: dict[tuple[int, ...], list[str]] = {}
+        for path, layout in layouts.items():
+            key = tuple(
+                int((layout[dim] + offset) // _LAYOUT_STEP)
+                for dim, offset in zip(_LAYOUT_DIMS, offsets)
+            )
+            buckets.setdefault(key, []).append(path)
+        for members in buckets.values():
+            if len(members) < 2:
+                continue
+            for index, left in enumerate(members):
+                for right in members[index + 1:]:
+                    pairs.add((left, right) if left < right else (right, left))
+    return pairs
+
+
 def group_duplicate_images(
     fingerprints: dict[str, Fingerprint],
 ) -> dict[str, list[str]]:
@@ -1086,24 +1236,33 @@ def group_duplicate_images(
         if a != b:
             parent[b] = a
 
-    # 按颜色桶分桶，只在同桶内两两比 —— 几千张照片全比是 O(n²)，
-    # 而不同桶的图结构距离必然大（桶键取颜色签名的前几格）
-    buckets: dict[int, list[str]] = defaultdict(list)
+    # 候选生成用粗布局向量的错位网格分桶（见 _candidate_pairs 注释）：
+    # 4488 张从 38 秒降到 1 秒以内。没有结构签名的老指纹（极少见）
+    # 退回「跟所有照片比」，保证不漏。
+    layouts: dict[str, tuple[float, ...]] = {}
+    unknown: list[str] = []
     for path in paths:
-        fingerprint = fingerprints[path]
-        if fingerprint.color:
-            buckets[EvidenceIndex._color_bucket(fingerprint.color)].append(path)
+        layout = _layout_vector(fingerprints[path])
+        if layout is None:
+            unknown.append(path)
+        else:
+            layouts[path] = layout
 
-    for bucket_paths in buckets.values():
-        if len(bucket_paths) < 2:
+    candidates = _candidate_pairs(layouts)
+    for path in unknown:
+        for other in paths:
+            if path != other:
+                candidates.add((path, other) if path < other else (other, path))
+
+    for left, right in candidates:
+        if left in layouts and right in layouts:
+            first, second = layouts[left], layouts[right]
+            if sum(abs(a - b) for a, b in zip(first, second)) / len(first) > _LAYOUT_PREFILTER:
+                continue
+        if find(left) == find(right):
             continue
-        for index, left in enumerate(bucket_paths):
-            left_fp = fingerprints[left]
-            for right in bucket_paths[index + 1:]:
-                if find(left) == find(right):
-                    continue
-                if left_fp.is_same_as(fingerprints[right]):
-                    union(left, right)
+        if fingerprints[left].is_same_as(fingerprints[right]):
+            union(left, right)
 
     groups: dict[str, list[str]] = defaultdict(list)
     for path in paths:

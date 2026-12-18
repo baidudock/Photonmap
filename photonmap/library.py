@@ -19,7 +19,12 @@ from pathlib import Path
 
 from . import coords
 from .exif_reader import filename_timestamp, read_exif, read_photo, resolve_taken_at
-from .evidence import EvidenceIndex, compute_fingerprints, group_duplicate_images
+from .evidence import (
+    EvidenceIndex,
+    Fingerprint,
+    compute_fingerprints,
+    group_duplicate_images,
+)
 from .sources import SourceInfo, SourceKind, TimeTrust, classify
 from .exporters.html_base import photo_row
 from .ffmpeg_tools import extract_frame
@@ -327,9 +332,15 @@ class PhotoLibrary:
         # 图像指纹缓存：路径 → (文件修改时间, 指纹)。
         # _reindex 每批照片都会重算证据索引，全量算指纹太贵，缓存在这里。
         self._fingerprint_cache: dict[str, tuple] = {}
+        # 已经落盘的指纹（_save_fingerprints 只写新增的）
+        self._fingerprints_saved: set[str] = set()
         self._rows: list[dict] = []
         self._pending: list[dict] = []
         self._sources: dict[str, Path] = {}
+        # 行数据建好了没有：_load_index 只恢复 entries/stamps，行要等第一次
+        # 重建才填上。**不能只看 stamps 相等就短路** —— 那样第二次启动
+        # 直接返回，_rows 一直是空的，页面一张照片都没有（2026-12-18 踩到）。
+        self._rows_ready = False
         # 原始记录（坐标一律 WGS-84），簇分组与位置读写都要用
         self._located_records: list[PhotoRecord] = []
         self._pending_records: list[PhotoRecord] = []
@@ -399,6 +410,8 @@ class PhotoLibrary:
         if self._index_loaded:
             return
         self._index_loaded = True
+        # 指纹先读：它独立于索引文件，索引坏了也还能复用（省下 22 秒）
+        self._load_fingerprints()
         try:
             data = json.loads(self._index_file().read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -416,6 +429,7 @@ class PhotoLibrary:
         if not isinstance(raw_entries, dict):
             return
         restored: dict[str, dict] = {}
+        restored_stamps: dict[str, tuple[float, int]] = {}
         for key, raw in raw_entries.items():
             entry = _entry_from_json(raw)
             if entry is None:
@@ -427,7 +441,29 @@ class PhotoLibrary:
             if not (record.marker and record.marker.exists()):
                 continue
             restored[key] = entry
+            stamp = entry.get("stamp")
+            if stamp:
+                restored_stamps[key] = stamp
         self._entries = restored
+        # **stamps 也要恢复**（2026-12-18 修）：
+        # 恢复的 entry 里带着 stamp，但不填 self._stamps 的话
+        # 1) 「目录没变化」那个判断（stamps == self._stamps）永远为假
+        #    → 每次启动都要全量重建一遍，用户等好几分钟；
+        # 2) 指纹缓存的失效判断也用 stamp → 指纹全算一遍（33 秒）。
+        #
+        # **优先用索引里单独存的 stamps**：它包含解码失败的文件
+        # （坏图、没同步完的视频 —— 这些进不了 entries），只从 entries
+        # 反推的话 stamped 数永远比扫描数少，每次刷新都被当成「有变化」。
+        stored_stamps = data.get("stamps")
+        if isinstance(stored_stamps, dict) and stored_stamps:
+            parsed: dict[str, tuple] = {}
+            for key, raw in stored_stamps.items():
+                if isinstance(raw, list) and len(raw) >= 2:
+                    parsed[key] = tuple(raw)
+            if parsed:
+                self._stamps = parsed
+                return
+        self._stamps = restored_stamps
 
     def _save_index(self) -> None:
         payload = {
@@ -435,11 +471,88 @@ class PhotoLibrary:
             "root": str(self.root),
             "roots": [str(item) for item in self.roots],
             "entries": {key: _entry_to_json(entry) for key, entry in self._entries.items()},
+            # 扫描到的全部文件的 stamp（含解码失败、进不了 entries 的），
+            # 用来判断「目录没变化」——省掉重扫。
+            "stamps": {key: list(stamp) for key, stamp in self._stamps.items()},
         }
         try:
             write_text_atomic(self._index_file(), json.dumps(payload, ensure_ascii=False))
         except OSError as exc:  # 缓存写不进去不影响正常使用
             log.warning("索引缓存写入失败: %s", exc)
+        self._save_fingerprints()
+
+    # -- 指纹缓存（单独一个文件）--------------------------------------------
+
+    def _fingerprint_file(self) -> Path:
+        return self.assets_dir.parent / "fingerprints.json"
+
+    def _save_fingerprints(self) -> None:
+        """把图像指纹存盘。
+
+        **为什么要存**：几千张的目录算一遍指纹要 22 秒，只在进程内缓存的话
+        每次启动都要重算一遍 —— 用户等的是「以前很快能启动」。
+        指纹按「路径 + (mtime, size)」做键，文件没动就直接复用。
+
+        **只写新增的**：每批都全量写 20 MB 太浪费，
+        所以记着哪些已经落盘，只把新的追加进去。
+        """
+        new_items = {}
+        for key, (stamp, fingerprint) in self._fingerprint_cache.items():
+            if key in self._fingerprints_saved or stamp is None:
+                continue
+            new_items[key] = [[stamp[0], stamp[1]], fingerprint.to_json()]
+        if not new_items:
+            return
+        try:
+            path = self._fingerprint_file()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # 合并进已有文件（别人可能已经写进去一些）
+            existing: dict = {}
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("version") == 1:
+                    items = data.get("items")
+                    if isinstance(items, dict):
+                        existing = items
+            except (OSError, ValueError):
+                pass
+            existing.update(new_items)
+            payload = {"version": 1, "items": existing}
+            write_text_atomic(path, json.dumps(payload, ensure_ascii=False))
+            self._fingerprints_saved.update(new_items)
+        except OSError as exc:
+            log.warning("指纹缓存写入失败: %s", exc)
+
+    def _load_fingerprints(self) -> None:
+        """读回指纹缓存。格式不对就当没有（重算一遍而已）。"""
+        try:
+            data = json.loads(self._fingerprint_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict) or data.get("version") != 1:
+            return
+        items = data.get("items")
+        if not isinstance(items, dict):
+            return
+        for key, raw in items.items():
+            if not isinstance(raw, list) or len(raw) != 2:
+                continue
+            stamp, fingerprint_raw = raw
+            if not isinstance(stamp, list) or len(stamp) != 2:
+                continue
+            fingerprint = Fingerprint.from_json(fingerprint_raw)
+            if fingerprint is None:
+                continue
+            self._fingerprint_cache[key] = ((stamp[0], stamp[1]), fingerprint)
+            self._fingerprints_saved.add(key)
+
+    def _stamps_unchanged(self, stamps: dict[str, tuple]) -> bool:
+        """扫描到的文件与上次登记的是否完全一致（没多、没少、没改过）。
+
+        stamps 里包括解码失败的文件（它们进不了 entries，但也在索引里
+        单独存了一份 stamps），所以正常情况下两边应当完全相等。
+        """
+        return bool(self._stamps) and stamps == self._stamps
 
     def refresh(self, progress=None) -> bool:
         """重新扫描目录；内容有变化时返回 True。
@@ -474,7 +587,7 @@ class PhotoLibrary:
                 stamps[str(path)] = stamp
 
         with self._lock:
-            if stamps == self._stamps:
+            if self._rows_ready and self._stamps_unchanged(stamps):
                 return False
         # **重建在锁外做**：_rebuild 里要读 EXIF、生成缩略图、算证据索引，
         # 几千张要好几分钟。锁被占着时所有 HTTP 请求（rows_snapshot 也要
@@ -574,8 +687,10 @@ class PhotoLibrary:
                     stamps[str(path)] = stamp
 
             with self._lock:
-                if stamps == self._stamps:
-                    # 索引没变化 —— 不用重扫，直接报「已就绪」
+                # 「目录没变化」且有行数据 —— 不用重扫，直接报「已就绪」。
+                # 光看 stamps 相等不够：第二次启动时 entries/stamps 是从
+                # 索引恢复的，行数据还没建，直接 return 会让页面一直空白。
+                if self._rows_ready and self._stamps_unchanged(stamps):
                     self._loading.update({"active": False, "done": len(files),
                                           "total": len(files), "finished": True})
                     return
@@ -641,7 +756,23 @@ class PhotoLibrary:
                 continue
             todo_paths.append((key, str(path), stamp))
 
+        # **缓存命中的照片先提交一次**（2026-12-18）：
+        # 目录里有几千张、其中大半上次就扫过时，这一批是「马上能显示」的，
+        # 不该等新照片全部处理完才出现在页面上。
+        committed_all = False
+        cache_hits = bool(located or pending)
+        if cache_hits:
+            self._commit_partial(entries, located, pending, names)
+            with self._lock:
+                self._loading["done"] = done
+            committed_all = not todo_paths
+
         if todo_paths:
+            # 已有照片在页面上时，剩下的新照片不必按 40 张一批慢慢挤：
+            # 每提交一次都要把全库的证据索引/副本分组重算一遍（每次几秒），
+            # 批数越少越快。全冷启动（没有缓存命中）仍保留小批，照片陆续出现。
+            if cache_hits:
+                batch = max(batch, 500)
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 for start in range(0, len(todo_paths), batch):
                     chunk = todo_paths[start:start + batch]
@@ -694,8 +825,24 @@ class PhotoLibrary:
                     self._commit_partial(entries, located, pending, names)
                     with self._lock:
                         self._loading["done"] = done
+                    # 指纹落盘：中途退出也不丢，下次启动直接复用
+                    self._save_fingerprints()
+                    if start + batch >= len(todo_paths):
+                        committed_all = True
 
-        # 最后一批：提交完整结果
+        if committed_all:
+            # 最后一次 _commit_partial 已经是全集，不用再整表重算一遍
+            # （_reindex 一次要几秒，纯属浪费 —— 2026-12-18 省掉）
+            with self._lock:
+                self._entries.update(entries)
+                self._stamps = stamps
+                self._version += 1
+                self._loading.update({"active": False, "done": total, "total": total,
+                                      "finished": True})
+            self._save_index()
+            return
+
+        # 没有提交过（空目录）：算完整结果
         result = self._reindex(located, pending, names)
         with self._lock:
             self._apply_index(result)
@@ -1251,24 +1398,30 @@ class PhotoLibrary:
         调到这里（分批提交让照片陆续出现），而 compute_fingerprints
         是全量的 —— 4488 张算一遍 33 秒，每批都重算的话根本跑不完。
         缓存住以后只有新出现的照片要算，已算过的直接复用。
+
+        **判断用文件自身的 mtime+size，不看 self._stamps**：
+        扫描期间 self._stamps 还是空的（要等全部扫完才填），
+        拿它做键的话缓存永远不命中，等于没缓存。
         """
         records = list(located)
         if pending:
             records.extend(record for record, _ in pending)
 
-        # 快照：_build_evidence 可能已经在锁内被调（apply_sidecars），
-        # 也可能在锁外（_reindex 从 _commit_partial 来）。
-        # **这里绝不能再拿锁** —— 锁是不可重入的，锁内再拿就是死锁。
-        # dict.copy() 本身是原子的，够用。
-        stamps_snapshot = dict(self._stamps)
-
-        # 只把「没缓存或文件变过」的交给 compute_fingerprints
+        # 指纹缓存的键：路径 + (mtime, size)。文件没动就直接复用。
+        # 自己取 stat，不依赖 self._stamps（扫描期间它是空的）。
+        fingerprints: dict = {}
         fresh: list[PhotoRecord] = []
         for record in records:
-            stamp = stamps_snapshot.get(str(record.path))
-            cached = self._fingerprint_cache.get(str(record.path))
-            if cached is not None and stamp is not None and cached[0] == stamp:
-                continue
+            key = str(record.path)
+            cached = self._fingerprint_cache.get(key)
+            if cached is not None:
+                try:
+                    stat = record.path.stat()
+                except OSError:
+                    stat = None
+                if stat is not None and cached[0] == (stat.st_mtime, stat.st_size):
+                    fingerprints[key] = cached[1]
+                    continue
             fresh.append(record)
 
         if fresh:
@@ -1277,14 +1430,13 @@ class PhotoLibrary:
                 fingerprint = computed.get(str(record.path))
                 if fingerprint is None:
                     continue
-                stamp = stamps_snapshot.get(str(record.path))
+                try:
+                    stat = record.path.stat()
+                    stamp = (stat.st_mtime, stat.st_size)
+                except OSError:
+                    stamp = None
                 self._fingerprint_cache[str(record.path)] = (stamp, fingerprint)
-
-        fingerprints: dict = {}
-        for record in records:
-            cached = self._fingerprint_cache.get(str(record.path))
-            if cached is not None:
-                fingerprints[str(record.path)] = cached[1]
+                fingerprints[str(record.path)] = fingerprint
 
         if not fingerprints:
             # 没有缩略图就退化成只用序号/目录/人工确认三类证据
@@ -1449,6 +1601,7 @@ class PhotoLibrary:
         }
         # 行内容换了，缓存里那份就不能再用了
         self._rows_token += 1
+        self._rows_ready = True
 
     def _mark_duplicate_copies(
         self,

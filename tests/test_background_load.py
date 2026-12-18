@@ -89,6 +89,48 @@ def test_deferred_scan_loads_photos_in_batches(tmp_path):
         server.server_close()
 
 
+def test_second_open_with_cached_index_still_shows_photos(tmp_path):
+    """第二次打开（索引缓存命中）也必须把照片行建出来。
+
+    2026-12-18 踩到：_load_index 恢复 entries/stamps 后，
+    后台扫描一看「目录没变化」就直接 return，_rows 一直是空的 ——
+    页面一张照片都没有。修法：只有行数据建好过（_rows_ready）才允许短路。
+    """
+    photos = tmp_path / "photos"
+    _make_photos(photos, 24)
+    workdir = tmp_path / "work"
+
+    def wait_ready(server):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            state = server.library.loading_state()
+            rows = server.library.rows()
+            if not state["active"] and state["done"] > 0:
+                return rows
+            time.sleep(0.05)
+        raise AssertionError("后台扫描超时")
+
+    first = build_server(
+        photos, TILES, workdir=workdir, port=0, background_scan=True
+    )
+    try:
+        first.start_deferred_scan()
+        rows = wait_ready(first)
+        assert len(rows["photos"]) + len(rows["pending"]) == 24
+    finally:
+        first.server_close()
+
+    second = build_server(
+        photos, TILES, workdir=workdir, port=0, background_scan=True
+    )
+    try:
+        second.start_deferred_scan()
+        rows = wait_ready(second)
+        assert len(rows["photos"]) + len(rows["pending"]) == 24
+    finally:
+        second.server_close()
+
+
 def test_loading_endpoint_reports_progress(tmp_path):
     """/api/loading 能报出加载进度。"""
     photos = tmp_path / "photos"
