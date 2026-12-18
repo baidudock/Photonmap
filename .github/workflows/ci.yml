@@ -77,30 +77,14 @@ jobs:
         run: python tools/behavior_guard.py
 
       # 产物源码指纹机制的自检：指纹变了必须被发现（否则产物新鲜度检查形同虚设）
+      #
+      # 注意：这里**不能**内联 `python - <<'PY'` —— 那是 bash 的 heredoc，
+      # 本 job 跑在 Windows + PowerShell 上，会直接报
+      # "ParserError: Missing file specification after redirection operator"。
+      # （2026-12-18 踩过：v0.2.18 第一次推送时三个 Python 版本全红在这上面。）
+      # 所以自检写成独立脚本，Windows / Linux 都能跑。
       - name: 产物源码指纹自检
-        run: |
-          python - <<'PY'
-          import sys, tempfile
-          from pathlib import Path
-          sys.path.insert(0, '.')
-          from tools import write_build_stamp as bs
-          dist = Path(tempfile.mkdtemp())
-          bs.write_stamp(dist)
-          # 干净状态下 compare 必须没有「源码不一致」的问题
-          # （可能有「工作区脏」的提醒 —— 那是另一件事，与指纹机制无关）
-          stale = [i for i in bs.compare(dist) if '另一版源码' in i]
-          assert not stale, stale
-          # 改一个字节，指纹必须变 → compare 必须报出来
-          target = Path('photonmap/__init__.py')
-          original = target.read_bytes()
-          try:
-              target.write_bytes(original + b'\n')
-              issues = [i for i in bs.compare(dist) if '另一版源码' in i]
-              assert issues, '源码改了却没被发现 —— 产物新鲜度检查会永远说一致'
-              print('指纹机制自检通过：源码改动能被检出')
-          finally:
-              target.write_bytes(original)
-          PY
+        run: python tools/selfcheck_build_stamp.py
 
   frontend:
     name: 前端测试、模板校验与端到端
