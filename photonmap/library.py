@@ -13,7 +13,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -107,6 +107,25 @@ def asset_key(path: Path) -> str:
     key = f"{digest}_{safe_stem(path)}"
     _ASSET_KEY_CACHE[cache_key] = key
     return key
+
+
+@dataclass
+class _IndexResult:
+    """_reindex 算好的行数据。
+
+    分成「算」与「换」两段是为了不占着锁做重活：
+    算证据索引、算候选位置要好几秒，锁被占着时
+    所有 HTTP 请求（rows_snapshot 也要这把锁）全部排队，
+    页面就一片空白（2026-12-18 实测 /api/photos 21.9 秒）。
+    """
+
+    rows: list[dict]
+    pending: list[dict]
+    sources: dict[str, Path]
+    located: list[PhotoRecord]
+    pending_records: list[PhotoRecord]
+    # 重建出来的条目（同步全量重建时用；增量路径不填）
+    entries: dict[str, dict] | None = None
 
 
 def _file_stamp(path: Path, stat=None) -> tuple | None:
@@ -457,11 +476,18 @@ class PhotoLibrary:
         with self._lock:
             if stamps == self._stamps:
                 return False
-            self._rebuild(files, stamps, progress)
+        # **重建在锁外做**：_rebuild 里要读 EXIF、生成缩略图、算证据索引，
+        # 几千张要好几分钟。锁被占着时所有 HTTP 请求（rows_snapshot 也要
+        # 这把锁）全部排队 —— 页面就一片空白（2026-12-18 实测 21.9 秒）。
+        result = self._rebuild(files, stamps, progress)
+        with self._lock:
+            if result.entries is not None:
+                self._entries = result.entries
+            self._apply_index(result)
             self._stamps = stamps
             self._version += 1
-            self._save_index()
-            return True
+        self._save_index()
+        return True
 
     # ---------------------------------------------------------------- 加载状态
 
@@ -598,10 +624,13 @@ class PhotoLibrary:
 
         # 命中缓存的直接进结果，不用重读
         todo_paths: list[tuple[str, str, tuple]] = []
+        # 缓存快照：这函数可能跑在锁外，边遍历边读 self._entries 会与并发写撞上。
+        # **不能在这里拿锁**（锁不可重入，锁内再拿会死锁）；dict.copy 本身是原子的。
+        cached_entries = dict(self._entries)
         for path in files:
             key = str(path)
             stamp = stamps[key]
-            cached = self._entries.get(key)
+            cached = cached_entries.get(key)
             if cached and cached["stamp"] == stamp:
                 entries[key] = cached
                 if cached["pending"]:
@@ -667,12 +696,12 @@ class PhotoLibrary:
                         self._loading["done"] = done
 
         # 最后一批：提交完整结果
+        result = self._reindex(located, pending, names)
         with self._lock:
-            self._reindex(located, pending, names)
+            self._apply_index(result)
             self._entries.update(entries)
             self._stamps = stamps
             self._version += 1
-            self._rows_token += 1
             self._loading.update({"active": False, "done": total, "total": total,
                                   "finished": True})
         self._save_index()
@@ -684,14 +713,19 @@ class PhotoLibrary:
         pending: list[tuple[PhotoRecord, str]],
         names: dict[str, str],
     ) -> None:
-        """提交一批已处理好的照片（让它们先出现在页面上）。"""
+        """提交一批已处理好的照片（让它们先出现在页面上）。
+
+        **行数据在锁外算、锁内换**：_reindex 里的证据索引与候选计算要
+        好几秒，锁被占着的话 /api/photos 只能排队，页面一片空白
+        （2026-12-18 实测 21.9 秒）。
+        """
+        result = self._reindex(located, pending, names)
         with self._lock:
             merged = dict(self._entries)
             merged.update(entries)
-            self._reindex(located, pending, names)
             self._entries = merged
+            self._apply_index(result)
             self._version += 1
-            self._rows_token += 1
 
     def apply_sidecars(self, paths) -> int:
         """写完（或删掉）旁车文件后，只更新这几张照片，不重新遍历目录。
@@ -701,6 +735,7 @@ class PhotoLibrary:
         """
         targets = [Path(path) for path in paths]
         self._ensure_asset_dirs()
+        # 第一段（锁内）：读记录、生成缩略图
         with self._lock:
             keys = {str(path) for path in targets}
             located = [r for r in self._located_records if str(r.path) not in keys]
@@ -736,12 +771,16 @@ class PhotoLibrary:
                 changed += 1
             if not changed:
                 return 0
-            self._reindex(
+            reindex_data = (
                 located, pending, {k: e["name"] for k, e in self._entries.items()}
             )
+        # 第二段（锁外）：整表重算要几秒，锁内做会把 HTTP 请求全堵住
+        result = self._reindex(*reindex_data)
+        with self._lock:
+            self._apply_index(result)
             self._version += 1
-            self._save_index()
-            return changed
+        self._save_index()
+        return changed
 
     def set_ai_suggestions(
         self, key: str, places: list[tuple[float, float, str]]
@@ -770,11 +809,12 @@ class PhotoLibrary:
             pending = [
                 (record, asset_key(record.path)) for record in self._pending_records
             ]
-            self._reindex(
-                located, pending, {k: e["name"] for k, e in self._entries.items()}
-            )
+            names = {k: e["name"] for k, e in self._entries.items()}
+        # 重活在锁外算（算证据索引要几秒），算完再回锁里换上
+        result = self._reindex(located, pending, names)
+        with self._lock:
+            self._apply_index(result)
             self._version += 1
-            self._rows_token += 1
         return True
 
     def remove_keys(self, keys) -> list[PhotoRecord]:
@@ -856,6 +896,9 @@ class PhotoLibrary:
             return False
         self._ensure_asset_dirs()
         name = asset_key(path)
+        # 待确认分支才需要整表重算；已定位走增量插入
+        reindex_data = None
+        # 第一段（锁内）：读记录、生成缩略图，登记到索引
         with self._lock:
             if name in self._records_by_key:
                 return False
@@ -904,20 +947,29 @@ class PhotoLibrary:
                 # 所以在记录列表上二分出位置，再把行插到同一个位置。
                 position = _bisect_records(self._located_records, prepared)
                 self._rows.insert(position, row)
+                self._rows_token += 1
+                self._version += 1
             else:
                 # 待确认：候选位置依赖已定位照片的时间轴，
                 # 加回一张待确认照片会改变其它待确认照片的候选 ——
                 # 这种情况下宁可整表重算（待确认的照片通常不多）。
                 self._pending_records.append(prepared)
-                self._reindex(
+                reindex_data = (
                     list(self._located_records),
                     [(r, asset_key(r.path)) for r in self._pending_records],
                     {k: e["name"] for k, e in self._entries.items()},
                 )
-            self._rows_token += 1
-            self._version += 1
-            self._save_index()
-            return True
+
+        # 第二段（锁外）：整表重算要好几秒（证据索引 + 候选位置），
+        # 锁被占着时所有 HTTP 请求都排队，页面一片空白。
+        if reindex_data is not None:
+            result = self._reindex(*reindex_data)
+            with self._lock:
+                self._apply_index(result)
+                self._rows_token += 1
+                self._version += 1
+        self._save_index()
+        return True
 
     def forget_keys(self, keys) -> int:
         """照片文件已经真的搬走了：把它的缩略图缓存与 stamp 也清掉。
@@ -966,14 +1018,18 @@ class PhotoLibrary:
                     self._stamps[str(record.path)] = entry["stamp"]
             # 行要重建：行里带 thumb/marker/folder 等派生字段，
             # 光把记录放回去不够，页面拿的是行。
-            self._reindex(
+            reindex_data = (
                 list(self._located_records),
                 [(record, asset_key(record.path)) for record in self._pending_records],
                 {k: e["name"] for k, e in self._entries.items()},
             )
             self._version += 1
-            self._save_index()
-            return len(missing)
+        # 重活在锁外算（算证据索引要几秒），算完再回锁里换上
+        result = self._reindex(*reindex_data)
+        with self._lock:
+            self._apply_index(result)
+        self._save_index()
+        return len(missing)
 
     def _read_record(self, path: Path) -> tuple[PhotoRecord | None, PhotoRecord | None]:
         """读一张照片，返回 (已定位的记录, 待确认的记录)，两者至多一个非空。
@@ -1073,10 +1129,13 @@ class PhotoLibrary:
         # 先把需要重新解析/生成缩略图的挑出来；解码与编码在 Pillow 的 C 层，
         # 放线程池里能真吃满多核。上百张照片的目录首次扫描会快好几倍。
         todo: list[tuple[str, str, PhotoRecord, tuple, bool]] = []
+        # 缓存快照：_rebuild 可能跑在锁外，边遍历边读 self._entries 会与并发写撞上。
+        # **不能在这里拿锁**（锁不可重入，锁内再拿会死锁）；dict.copy 本身是原子的。
+        cached_entries = dict(self._entries)
         for path in files:
             key = str(path)
             stamp = stamps[key]
-            cached = self._entries.get(key)
+            cached = cached_entries.get(key)
             if cached and cached["stamp"] == stamp:
                 entries[key] = cached
                 if cached["pending"]:
@@ -1121,8 +1180,12 @@ class PhotoLibrary:
                 else:
                     located.append(prepared)
 
-        self._entries = entries
-        self._reindex(located, pending, {k: e["name"] for k, e in entries.items()})
+        # 不在这里写 self._entries —— 调用方在锁内换（_rebuild 现在可能跑在锁外）
+        result = self._reindex(
+            located, pending, {k: e["name"] for k, e in entries.items()}
+        )
+        result.entries = entries
+        return result
 
     def _ensure_asset_dirs(self) -> None:
         """缩略图/标记图目录在每轮重建入口建一次。
@@ -1193,10 +1256,16 @@ class PhotoLibrary:
         if pending:
             records.extend(record for record, _ in pending)
 
+        # 快照：_build_evidence 可能已经在锁内被调（apply_sidecars），
+        # 也可能在锁外（_reindex 从 _commit_partial 来）。
+        # **这里绝不能再拿锁** —— 锁是不可重入的，锁内再拿就是死锁。
+        # dict.copy() 本身是原子的，够用。
+        stamps_snapshot = dict(self._stamps)
+
         # 只把「没缓存或文件变过」的交给 compute_fingerprints
         fresh: list[PhotoRecord] = []
         for record in records:
-            stamp = self._stamps.get(str(record.path))
+            stamp = stamps_snapshot.get(str(record.path))
             cached = self._fingerprint_cache.get(str(record.path))
             if cached is not None and stamp is not None and cached[0] == stamp:
                 continue
@@ -1208,7 +1277,7 @@ class PhotoLibrary:
                 fingerprint = computed.get(str(record.path))
                 if fingerprint is None:
                     continue
-                stamp = self._stamps.get(str(record.path))
+                stamp = stamps_snapshot.get(str(record.path))
                 self._fingerprint_cache[str(record.path)] = (stamp, fingerprint)
 
         fingerprints: dict = {}
@@ -1278,6 +1347,13 @@ class PhotoLibrary:
 
         names 是「路径 → 资源名」的现成映射（entries 里就有）：
         不用再对每张照片跑一次 resolve() 去算哈希。
+
+        **调用方必须已经持有 self._lock**（_commit_partial / apply_sidecars
+        都在锁内调它）。但这里的重活——算证据索引、算候选位置——
+        要好几秒，锁被占着的话所有 HTTP 请求（rows_snapshot 也要这把锁）
+        全部排队，页面就一片空白（2026-12-18 实测 /api/photos 21.9 秒）。
+
+        所以分成两段：**重活在锁外算，行数据在锁内一次性换上**。
         """
         names = names or {}
         located.sort(key=_sort_key)
@@ -1349,16 +1425,28 @@ class PhotoLibrary:
             row["candidate"] = row["candidates"][0] if row["candidates"] else None
             pending_rows.append(row)
 
-        self._rows = rows
-        self._pending = pending_rows
-        self._sources = sources
-        self._located_records = list(located)
-        self._pending_records = [record for record, _ in pending]
+        self._mark_duplicate_copies(rows, pending_rows, evidence, located, pending)
+        # 行数据算好了，返回给调用方在**锁内**换上：
+        # 上面那些重活（证据索引、候选计算）不该占着锁。
+        return _IndexResult(
+            rows=rows,
+            pending=pending_rows,
+            sources=sources,
+            located=list(located),
+            pending_records=[record for record, _ in pending],
+        )
+
+    def _apply_index(self, result) -> None:
+        """把算好的行数据换上（**必须在锁内调用**）。"""
+        self._rows = result.rows
+        self._pending = result.pending
+        self._sources = result.sources
+        self._located_records = result.located
+        self._pending_records = result.pending_records
         self._records_by_key = {
             asset_key(record.path): record
-            for record in list(located) + [record for record, _ in pending]
+            for record in list(result.located) + list(result.pending_records)
         }
-        self._mark_duplicate_copies(rows, pending_rows, evidence)
         # 行内容换了，缓存里那份就不能再用了
         self._rows_token += 1
 
@@ -1367,6 +1455,8 @@ class PhotoLibrary:
         rows: list[dict],
         pending_rows: list[dict],
         evidence: EvidenceIndex | None,
+        located: list[PhotoRecord],
+        pending: list[tuple[PhotoRecord, str]],
     ) -> None:
         """给同一张图的多个副本打标记。
 
@@ -1377,6 +1467,9 @@ class PhotoLibrary:
         只在**同一类里**找副本（已定位的归已定位的，待确认的归待确认的）：
         一张有 GPS 的照片与它没 GPS 的副本**不是重复**——那个副本
         正是需要靠前者来定位的，折叠掉等于把线索藏起来了。
+
+        记录从参数传入而不是读实例属性：_reindex 现在可能跑在锁外，
+        实例上的还是上一轮的记录（2026-12-18）。
         """
         if not self.dedupe_copies or evidence is None:
             return
@@ -1385,7 +1478,7 @@ class PhotoLibrary:
         # 指纹是按路径存的，所以先建「key → 路径」的映射。
         key_to_path = {
             asset_key(record.path): str(record.path)
-            for record in list(self._located_records) + list(self._pending_records)
+            for record in list(located) + [r for r, _ in pending]
         }
 
         for group_rows in (rows, pending_rows):
