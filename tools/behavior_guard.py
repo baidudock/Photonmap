@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import shutil
 import sys
@@ -49,7 +50,23 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-GOLDEN = ROOT / "tests" / "golden" / "behavior_baseline.json"
+# **被测代码根目录**：默认是本仓库；`tools/bisect_regress.py` 把它指向
+# 某个历史检出的 worktree，于是一份基线能拿去测任意历史版本。
+# 必须在 import photonmap 之前设好，否则会 import 到本仓库的版本。
+#
+# **必须插到 sys.path 最前面**：本仓库本身也在 sys.path 里（脚本所在目录
+# 的上级），而它排在前面时 import photonmap 会拿到**当前**代码而不是
+# 被测版本 —— 表现是「旧提交也通过判定」的假阳性，二分直接废掉。
+PKG_ROOT = Path(os.environ.get("PHOTONMAP_PKG_ROOT") or ROOT).resolve()
+while str(PKG_ROOT) in sys.path:
+    sys.path.remove(str(PKG_ROOT))
+sys.path.insert(0, str(PKG_ROOT))
+
+# **基线文件**：始终读主仓库的（固定路径；不随被测版本变）。
+GOLDEN = Path(
+    os.environ.get("PHOTONMAP_GOLDEN")
+    or (ROOT / "tests" / "golden" / "behavior_baseline.json")
+)
 SCENARIO = "behavior_guard@1"
 # 扫描 / 后台加载的等待上限（夹具只有几张图，正常一两秒内完成）
 READY_TIMEOUT = 90.0

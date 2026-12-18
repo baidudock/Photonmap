@@ -85,6 +85,10 @@ def _step_js() -> list[str]:
     return [_node(), "--test", *files]
 
 
+def _step_dist_fresh() -> list[str]:
+    return [sys.executable, str(ROOT / "tools" / "check_dist_fresh.py")]
+
+
 def _step_templates() -> list[str]:
     return [sys.executable, str(ROOT / "tools" / "check_templates.py")]
 
@@ -107,6 +111,7 @@ def _build_steps(tier: str) -> list[tuple[str, list[str], str]]:
     if tier in ("standard", "full"):
         steps.append(("pytest 全量", _step_pytest(), "tests/"))
     if tier == "full":
+        steps.append(("打包产物新鲜度", _step_dist_fresh(), "tools/check_dist_fresh.py"))
         steps.append(("端到端（真实浏览器）", _step_e2e(), "tools/e2e_*.mjs"))
         steps.append(("密钥扫描", _step_secrets(), "tools/scan_secrets.py"))
     return steps
