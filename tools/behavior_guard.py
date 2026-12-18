@@ -485,6 +485,7 @@ def main(argv: list[str] | None = None) -> int:
         golden_path.write_text(
             json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
+            newline="\n",
         )
         changed = diff_snapshots(old.get("snapshot", {}) if old else {}, snapshot)
         print(f"已更新行为基线：{golden_path.relative_to(ROOT) if golden_path.is_relative_to(ROOT) else golden_path}")
