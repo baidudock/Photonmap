@@ -89,7 +89,16 @@ def _list_safepoints() -> list[dict]:
             continue
         name, sha, created = parts[0], parts[1], parts[2]
         note = parts[3] if len(parts) > 3 else ""
-        items.append({"name": name, "sha": sha, "created": created, "note": note})
+        # **annotated 标签的 objectname 是标签对象，不是提交** ——
+        # 直接拿它算 rev-list 会算错「偏离多少个提交」。要解引用到提交。
+        commit = _git("rev-parse", "--verify", f"refs/tags/{name}^{{commit}}")[1].strip()
+        items.append({
+            "name": name,
+            "sha": commit or sha,
+            "tag_object": sha,
+            "created": created,
+            "note": note,
+        })
     return items
 
 
