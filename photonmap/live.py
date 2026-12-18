@@ -1075,7 +1075,16 @@ class LiveServer(ThreadingHTTPServer):
         return False
 
     def switch_roots(self, roots: list[Path]) -> None:
-        """换一组照片目录：重建库，端口和页面都不用变。"""
+        """换一组照片目录：重建库，端口和页面都不用变。
+
+        **扫描必须放到后台**：几千张照片的目录冷扫描要一两分钟
+        （解码 EXIF、生成缩略图、算图像指纹），原来在请求线程里同步做，
+        结果整个服务被占住 —— 页面上 /api/photos 与 /api/loading 全部超时，
+        表现就是「设置完文件夹后一直转圈、一张照片都不显示」。
+
+        现在立刻换库（页面马上能响应），扫描在后台跑，
+        前端靠 /api/loading 的进度条看着照片一批批出现。
+        """
         library = self.library
         new_library = PhotoLibrary(
             roots,
@@ -1088,7 +1097,6 @@ class LiveServer(ThreadingHTTPServer):
             backup_dir=library.backup_dir,
             place_resolver=getattr(self, "_folder_place_resolver", None),
         )
-        new_library.refresh()
         watcher = getattr(self, "watcher", None)
         if watcher is not None:
             watcher.stop()
@@ -1098,6 +1106,9 @@ class LiveServer(ThreadingHTTPServer):
             replacement = Watcher(new_library, watcher.interval)
             replacement.start()
             self.watcher = replacement
+        # 后台扫描：与启动时同一套（start_background_refresh 会分批提交，
+        # 照片能陆续出现在页面上，不必等全部扫完）
+        new_library.start_background_refresh()
 
 
 

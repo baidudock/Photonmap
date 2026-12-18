@@ -877,18 +877,55 @@ def compute_fingerprints(
     实测（500 张缩略图）：旧实现 2.38ms/张，
     现在 6.75ms/张——多出来的 4.4ms 花在更稳的判据上，
     相对整个扫描流程（500 张冷扫描约 11 秒）可以接受。
+
+    **有缓存**：4488 张的目录算一遍要 33 秒，而每次「设置文件夹」都会
+    重算一遍（换目录 → 重建库 → 重新建证据索引）。缓存键是
+    「源文件路径 + mtime + 尺寸 + 计算尺寸」，文件没动就直接复用。
     """
     result: dict[str, Fingerprint] = {}
     for record in records:
         source = record.thumbnail or record.path
+        cache_key = _fingerprint_cache_key(source, size)
+        cached = _FINGERPRINT_CACHE.get(cache_key)
+        if cached is not None:
+            result[str(record.path)] = cached
+            continue
         try:
             from .imaging import open_oriented
 
             with open_oriented(source, max_size=size) as img:
-                result[str(record.path)] = _fingerprint_of(img)
+                fingerprint = _fingerprint_of(img)
         except Exception:  # noqa: BLE001 —— 单张失败不影响整批
             continue
+        result[str(record.path)] = fingerprint
+        if len(_FINGERPRINT_CACHE) >= _FINGERPRINT_CACHE_LIMIT:
+            # 内存不能一直涨：清掉一半（dict 保序，清前面那些最老的）
+            for key in list(_FINGERPRINT_CACHE)[: _FINGERPRINT_CACHE_LIMIT // 2]:
+                _FINGERPRINT_CACHE.pop(key, None)
+        _FINGERPRINT_CACHE[cache_key] = fingerprint
     return result
+
+
+def _fingerprint_cache_key(source: Path, size: int) -> tuple:
+    """指纹缓存的键：源文件 + 它的修改时间/大小 + 计算尺寸。
+
+    文件被改过（mtime 变了）缓存自然失效。
+    取不到 stat 时用 None 占位 —— 那样永远算「没命中」，
+    只是慢一点，不会算错。
+    """
+    try:
+        stat = source.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        stamp = None
+    return (str(source), stamp, size)
+
+
+# 指纹缓存：进程内共享，换目录重建库时同一批缩略图不用重算。
+# 上限 20000 条 —— 4488 张的目录换几次目录也就万把条，
+# 再多就该清一轮，否则内存一直涨。
+_FINGERPRINT_CACHE: dict[tuple, Fingerprint] = {}
+_FINGERPRINT_CACHE_LIMIT = 20000
 
 
 def _fingerprint_of(image) -> Fingerprint:

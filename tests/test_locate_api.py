@@ -693,3 +693,82 @@ def test_locate_without_write_exif_keeps_original(photo_dir, tmp_path):
             "session": data["session"], "token": token,
         })
     assert read_exif(photo_dir / "IMG_0001.jpg").lat == original
+
+
+def test_switch_roots_does_not_block_the_server(photo_dir, tmp_path, monkeypatch):
+    """换照片目录不能把服务堵死。
+
+    2026-12-18 用户事故：设置里换目录后页面一直「正在载入…」，
+    /api/photos 与 /api/loading 全部超时。根因是 switch_roots 里
+    `new_library.refresh()` **同步**跑在请求线程里 —— 几千张照片的目录
+    冷扫描要一两分钟，整个服务期间无响应。
+
+    现在扫描放到后台，换完目录立刻返回。
+    """
+    other = tmp_path / "别的照片"
+    other.mkdir()
+    write_gps_photo(other / "IMG_9.jpg", 39.9, 116.4)
+
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        # 把 refresh 换成慢的：模拟几千张的目录冷扫描
+        original = server.library.refresh
+
+        def slow_refresh(*args, **kwargs):
+            time.sleep(2.0)
+            return original(*args, **kwargs)
+
+        server.library.refresh = slow_refresh
+
+        started = time.monotonic()
+        with _post_json(base, "/api/folders", {
+            "session": server.session,
+            "folders": [str(other)],
+        }) as res:
+            assert res.status == 200
+        elapsed = time.monotonic() - started
+
+        assert elapsed < 1.5, f"换目录被扫描堵住了，耗时 {elapsed:.1f}s"
+
+        # 换完之后服务还得能应答：不能因为新库在扫描就全线超时
+        with urllib.request.urlopen(base + "/api/folders", timeout=10) as res:
+            payload = json.loads(res.read().decode("utf-8"))
+        assert payload["roots"] == [str(other)]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_switch_roots_scans_in_background(photo_dir, tmp_path):
+    """换完目录后照片要能自己出现（后台扫描），不用再手动触发。"""
+    other = tmp_path / "另一个相册"
+    other.mkdir()
+    write_gps_photo(other / "IMG_9.jpg", 39.9, 116.4)
+
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        with _post_json(base, "/api/folders", {
+            "session": server.session,
+            "folders": [str(other)],
+        }) as res:
+            assert res.status == 200
+
+        # 后台扫描会陆续把照片加进来
+        deadline = time.monotonic() + 20
+        names = []
+        while time.monotonic() < deadline:
+            names = [r["name"] for r in server.library.rows()["photos"]]
+            if any("IMG_9" in n for n in names):
+                break
+            time.sleep(0.3)
+        assert any("IMG_9" in n for n in names), f"新目录的照片没出现：{names}"
+    finally:
+        server.shutdown()
+        server.server_close()

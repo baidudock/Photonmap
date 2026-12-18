@@ -109,14 +109,18 @@ def asset_key(path: Path) -> str:
     return key
 
 
-def _file_stamp(path: Path) -> tuple | None:
+def _file_stamp(path: Path, stat=None) -> tuple | None:
     """文件的变化标记。
 
     旁车文件的改动也要算进来——用户确认位置后只写旁车文件，
     原图本身没动，不把它算进去的话缓存不会失效。
+
+    `stat` 是调用方已经拿到的 stat 结果（扫描目录时顺手取的），
+    传了就直接用，省掉一次磁盘往返。
     """
     try:
-        stat = path.stat()
+        if stat is None:
+            stat = path.stat()
     except OSError:
         return None
     try:
@@ -301,6 +305,9 @@ class PhotoLibrary:
         self._lock = threading.Lock()
         self._entries: dict[str, dict] = {}
         self._stamps: dict[str, tuple[float, int]] = {}
+        # 图像指纹缓存：路径 → (文件修改时间, 指纹)。
+        # _reindex 每批照片都会重算证据索引，全量算指纹太贵，缓存在这里。
+        self._fingerprint_cache: dict[str, tuple] = {}
         self._rows: list[dict] = []
         self._pending: list[dict] = []
         self._sources: dict[str, Path] = {}
@@ -511,13 +518,17 @@ class PhotoLibrary:
             self._load_index()
             files: list[Path] = []
             seen: set[str] = set()
+            scanned_stats: dict[str, object] = {}
             for base in self.roots:
                 try:
-                    found = _server_dep("scan_directory")(
+                    # with_stat=True：目录遍历本来就会 stat 每个条目，
+                    # 顺手留下就不用再 stat 一遍（几千张的目录能省几秒磁盘往返）
+                    found, stats = _server_dep("scan_directory")(
                         base,
                         recursive=self.recursive,
                         extensions=MEDIA_EXTENSIONS,
                         exclude_dirs=self._excluded_dirs(),
+                        with_stat=True,
                     )
                 except FileNotFoundError:
                     log.warning("照片目录不存在，跳过：%s", base)
@@ -528,10 +539,11 @@ class PhotoLibrary:
                         continue
                     seen.add(key)
                     files.append(path)
+                    scanned_stats[key] = stats.get(key)
             files.sort()
             stamps: dict[str, tuple] = {}
             for path in files:
-                stamp = _file_stamp(path)
+                stamp = _file_stamp(path, stat=scanned_stats.get(str(path)))
                 if stamp is not None:
                     stamps[str(path)] = stamp
 
@@ -564,6 +576,12 @@ class PhotoLibrary:
 
         线程池照旧吃满多核（解码与编码在 Pillow 的 C 层），
         区别只是**不再等全部做完才提交**。
+
+        **读 EXIF 也在线程池里做**（2026-12-18 修）：
+        原来「读 EXIF」是在主线程里串行跑完 4676 张才进分批处理，
+        那 50 秒里进度条不动、列表一直是空的 —— 用户看到的就是
+        「设置完文件夹后一片空白，什么都不显示」。
+        两段都放线程池：第一批照片几十毫秒就出现在页面上。
         """
         self._ensure_asset_dirs()
         total = len(files)
@@ -572,8 +590,14 @@ class PhotoLibrary:
         pending: list[tuple[PhotoRecord, str]] = []
         done = 0
 
-        # 先把需要重新解析/生成缩略图的挑出来
-        todo: list[tuple[str, str, PhotoRecord, tuple, bool]] = []
+        # 先把需要重新解析/生成缩略图的挑出来。
+        # **读 EXIF 也放进线程池**：它在 Pillow 的 C 层，放主线程里
+        # 串行跑几千张要一分钟，那段时间进度条不动、页面空白。
+        workers = min(8, os.cpu_count() or 4)
+        names = {key: entry["name"] for key, entry in self._entries.items()}
+
+        # 命中缓存的直接进结果，不用重读
+        todo_paths: list[tuple[str, str, tuple]] = []
         for path in files:
             key = str(path)
             stamp = stamps[key]
@@ -586,49 +610,61 @@ class PhotoLibrary:
                     located.append(cached["record"])
                 done += 1
                 continue
-            record, waiting = self._read_record(path)
-            source = record if record is not None else waiting
-            if source is None:
-                done += 1
-                continue
-            todo.append((key, asset_key(path), source, stamp, record is None))
+            todo_paths.append((key, str(path), stamp))
 
-        workers = min(8, os.cpu_count() or 4)
-        names = {key: entry["name"] for key, entry in self._entries.items()}
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            # **分批提交、分批取回**：每批处理完就提交一次索引，
-            # 照片能陆续出现在页面上。
-            # （一次性 submit 全部再按顺序取 future.result() 看着像流式，
-            #   其实还是按提交顺序阻塞 —— 与 pool.map 一样，必须自己分批。）
-            for start in range(0, len(todo), batch):
-                chunk = todo[start:start + batch]
-                futures = [pool.submit(self._prepare, item[2], item[1]) for item in chunk]
-                for item, future in zip(chunk, futures):
-                    key, name, _source, stamp, is_pending = item
-                    try:
-                        prepared = future.result()
-                    except Exception as exc:  # noqa: BLE001 —— 单张失败不影响其它
-                        log.warning("处理 %s 失败：%s", name, exc)
-                        prepared = None
-                    done += 1
-                    if prepared is not None:
+        if todo_paths:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for start in range(0, len(todo_paths), batch):
+                    chunk = todo_paths[start:start + batch]
+                    # 第一步：读 EXIF（I/O + 解码，放线程池里并行）
+                    read_results = list(
+                        pool.map(lambda item: self._read_record(Path(item[1])), chunk)
+                    )
+                    # 第二步：生成缩略图与标记图（也是 Pillow 的 C 层）
+                    # 只对真正读到记录的那些做，保持与 chunk 一一对应
+                    prepare_jobs = []
+                    for (key, path_text, stamp), (record, waiting) in zip(chunk, read_results):
+                        source = record if record is not None else waiting
+                        if source is None:
+                            prepare_jobs.append(None)
+                        else:
+                            prepare_jobs.append((asset_key(Path(path_text)), source))
+                    prepared_list = list(
+                        pool.map(
+                            lambda job: None
+                            if job is None
+                            else self._safe_prepare(job[1], job[0]),
+                            prepare_jobs,
+                        )
+                    )
+                    for (key, path_text, stamp), (record, waiting), prepared in zip(
+                        chunk, read_results, prepared_list
+                    ):
+                        source = record if record is not None else waiting
+                        done += 1
+                        if source is None or prepared is None:
+                            # 解码失败 / 还没同步完：不显示，免得地图上出现破图
+                            if progress is not None:
+                                progress(done, total)
+                            continue
+                        name = asset_key(Path(path_text))
                         entries[key] = {
                             "name": name,
                             "record": prepared,
                             "stamp": stamp,
-                            "pending": is_pending,
+                            "pending": record is None,
                         }
                         names[key] = name
-                        if is_pending:
+                        if record is None:
                             pending.append((prepared, name))
                         else:
                             located.append(prepared)
-                    if progress is not None:
-                        progress(done, total)
-                # 这一批处理完了：提交一次索引，让照片先出现在页面上
-                self._commit_partial(entries, located, pending, names)
-                with self._lock:
-                    self._loading["done"] = done
+                        if progress is not None:
+                            progress(done, total)
+                    # 这一批处理完了：提交一次索引，让照片先出现在页面上
+                    self._commit_partial(entries, located, pending, names)
+                    with self._lock:
+                        self._loading["done"] = done
 
         # 最后一批：提交完整结果
         with self._lock:
@@ -1097,6 +1133,17 @@ class PhotoLibrary:
         (self.assets_dir / "thumbs").mkdir(parents=True, exist_ok=True)
         (self.assets_dir / "markers").mkdir(parents=True, exist_ok=True)
 
+    def _safe_prepare(self, record: PhotoRecord, name: str) -> PhotoRecord | None:
+        """_prepare 的容错版：单张失败不该让整批崩掉。
+
+        pool.map 会把异常原样抛回来，一个坏文件就能让整轮扫描失败。
+        """
+        try:
+            return self._prepare(record, name)
+        except Exception as exc:  # noqa: BLE001 —— 单张失败不影响其它
+            log.warning("处理 %s 失败：%s", name, exc)
+            return None
+
     def _prepare(self, record: PhotoRecord, name: str) -> PhotoRecord | None:
         """生成缩略图与标记图；已存在则复用。解码不出来就返回 None。"""
         thumbs = self.assets_dir / "thumbs"
@@ -1136,11 +1183,40 @@ class PhotoLibrary:
 
         待确认照片的哈希也要算：副本匹配是「拿这张去比对已定位的那张」，
         两边都得有哈希才知道它们是不是同一张图。
+
+        **指纹按「路径 + 修改时间」缓存在库里**：_reindex 每批照片都会
+        调到这里（分批提交让照片陆续出现），而 compute_fingerprints
+        是全量的 —— 4488 张算一遍 33 秒，每批都重算的话根本跑不完。
+        缓存住以后只有新出现的照片要算，已算过的直接复用。
         """
         records = list(located)
         if pending:
             records.extend(record for record, _ in pending)
-        fingerprints = compute_fingerprints(records)
+
+        # 只把「没缓存或文件变过」的交给 compute_fingerprints
+        fresh: list[PhotoRecord] = []
+        for record in records:
+            stamp = self._stamps.get(str(record.path))
+            cached = self._fingerprint_cache.get(str(record.path))
+            if cached is not None and stamp is not None and cached[0] == stamp:
+                continue
+            fresh.append(record)
+
+        if fresh:
+            computed = compute_fingerprints(fresh)
+            for record in fresh:
+                fingerprint = computed.get(str(record.path))
+                if fingerprint is None:
+                    continue
+                stamp = self._stamps.get(str(record.path))
+                self._fingerprint_cache[str(record.path)] = (stamp, fingerprint)
+
+        fingerprints: dict = {}
+        for record in records:
+            cached = self._fingerprint_cache.get(str(record.path))
+            if cached is not None:
+                fingerprints[str(record.path)] = cached[1]
+
         if not fingerprints:
             # 没有缩略图就退化成只用序号/目录/人工确认三类证据
             return EvidenceIndex(located, place_resolver=self.place_resolver)

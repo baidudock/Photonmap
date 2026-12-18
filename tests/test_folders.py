@@ -64,9 +64,19 @@ def test_folders_api_switches_roots(photo_dir, tmp_path):
         assert payload["ok"] is True
         assert payload["roots"] == [str(other)]
 
-        with urllib.request.urlopen(base + "/api/photos") as res:
-            rows = json.loads(res.read().decode("utf-8"))
-        assert [row["name"] for row in rows["photos"]] == ["x.jpg"]
+        # **切换后的扫描在后台跑**（2026-12-18 改）：几千张照片的目录
+        # 冷扫描要一两分钟，放在请求线程里同步做会把整个服务堵死。
+        # 所以这里要等照片自己出现，而不是立刻就能查到。
+        deadline = time.monotonic() + 20
+        names = []
+        while time.monotonic() < deadline:
+            with urllib.request.urlopen(base + "/api/photos") as res:
+                rows = json.loads(res.read().decode("utf-8"))
+            names = [row["name"] for row in rows["photos"]]
+            if names:
+                break
+            time.sleep(0.3)
+        assert names == ["x.jpg"], f"新目录的照片没出现：{names}"
     finally:
         server.shutdown()
         server.server_close()

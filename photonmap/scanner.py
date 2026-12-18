@@ -123,6 +123,7 @@ def scan_directory(
     extensions: set[str] | None = None,
     exclude_dirs=None,
     skip_derived: bool = False,
+    with_stat: bool = False,
 ) -> list[Path]:
     """返回目录下所有图片路径，按路径排序。
 
@@ -135,16 +136,23 @@ def scan_directory(
     也算不上稀奇。两条都命中时，用户设好的整个照片目录会被判成导出产物
     → **一张照片、一个视频都读不到**。用户显式指定的目录，无论结构如何
     都必须扫；要排除派生资源，请用 `exclude_dirs` 明确告知。
+
+    `with_stat=True` 时额外返回「路径 → stat 结果」的字典：目录遍历本来
+    就会拿到每个条目的 stat，顺手留下就不用再 stat 一遍（几千张的目录
+    能省几秒磁盘往返）。返回值变成 `(路径列表, stat 字典)`。
     """
     root = Path(root)
     if not root.exists():
         raise FileNotFoundError(f"目录不存在: {root}")
     if root.is_file():
-        return [root] if root.suffix.lower() in (extensions or IMAGE_EXTENSIONS) else []
+        if root.suffix.lower() in (extensions or IMAGE_EXTENSIONS):
+            return ([root], {str(root): root.stat()}) if with_stat else [root]
+        return ([], {}) if with_stat else []
 
     exts = {e.lower() for e in (extensions or IMAGE_EXTENSIONS)}
     excluded = _normalized(exclude_dirs)
     found: list[Path] = []
+    stats: dict[str, os.stat_result] = {}
 
     def collect(directory: str) -> None:
         try:
@@ -166,7 +174,13 @@ def scan_directory(
                         pending_dirs.append(entry.path)
                         continue
                     if os.path.splitext(name)[1].lower() in exts:
-                        found.append(Path(entry.path))
+                        path = Path(entry.path)
+                        found.append(path)
+                        if with_stat:
+                            try:
+                                stats[entry.path] = entry.stat()
+                            except OSError:
+                                pass
         except OSError:
             # 权限不足 / 同步软件临时锁住目录：跳过，别让整次扫描失败
             return
@@ -191,4 +205,5 @@ def scan_directory(
         if skip_derived and key != root_key and _is_derived_dir(directory):
             continue
         collect(directory)
-    return sorted(found)
+    found.sort()
+    return (found, stats) if with_stat else found
