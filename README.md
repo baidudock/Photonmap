@@ -144,6 +144,18 @@ docs/               架构说明与使用说明书
 ## 测试
 
 ```bash
+python tools/guard.py --fast     # 回归门禁（行为基线 + 前端 + 模板，几秒）
+python tools/guard.py             # 交付前跑这个（加上 pytest 全量）
+python tools/guard.py --full      # 发版前跑这个（加上端到端、产物新鲜度、密钥扫描）
+```
+
+门禁里的「行为基线」是既有功能的金标准快照：固定夹具跑「第一次打开」与
+「第二次打开（命中索引缓存）」两遍，与 `tests/golden/behavior_baseline.json`
+逐字段比对。**没有明确要求时，既有行为不许变** —— 报差异就是回归。
+
+单项检查：
+
+```bash
 python -m pytest -q              # Python 测试
 node --test tests/js/*.test.mjs   # 前端测试（需要 node）
 python tools/check_templates.py   # 模板渲染体检
@@ -154,6 +166,19 @@ python tools/scan_secrets.py      # 密钥扫描（工作树 + Git 历史）
 Jinja2，改坏了平时没感觉，只有打开那个引擎的页面时才炸。
 
 推送到 GitHub 会自动跑 CI（pytest 多 Python 版本、前端测试、打包校验、密钥扫描）。
+
+## 出问题时（预案）
+
+```bash
+python tools/triage.py                          # 一条命令拿全现场：代码状态 / 配置 / 缓存目录 / 进程 / 端口 / 产物 / 日志
+python tools/bisect_regress.py --bad HEAD       # 自动二分：找出是哪个提交改坏了（约 40 秒）
+python tools/safepoint.py list                  # 看有哪些「确认可用」的安全点
+python tools/safepoint.py restore --to <名字>   # 一键回到那个安全点
+python tools/check_dist_fresh.py                # 查当前 exe 是不是旧版（改了源码没重打包）
+```
+
+安全点用 `python tools/safepoint.py mark --note "这个版本是什么状态"` 打，
+要求工作区干净 —— 没验证过的状态不该被当成「可用版本」。
 
 ## 发版同步
 

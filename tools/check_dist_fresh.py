@@ -138,17 +138,20 @@ def check(dist_dir: Path) -> list[str]:
     has_stamp = build_stamp.read_stamp(dist_dir) is not None
 
     # 2) 时间戳（兜底判据，指纹缺失时用）
+    # **有指纹时不要用时间戳判「源码比产物新」** —— 指纹已经精确回答了
+    # 「是不是同一版源码」，时间戳只会在「文件被改过又改回去」时误报
+    # （CI 的指纹自检就会临时改一下 __init__.py 再改回去）。
     newest_exe = max(exes, key=lambda p: p.stat().st_mtime)
     exe_mtime = newest_exe.stat().st_mtime
     src_mtime, src_path = _newest_source_mtime()
-    if src_mtime > exe_mtime + 1:
+    if not has_stamp and src_mtime > exe_mtime + 1:
         issues.append(
             f"源码比产物新：最新的源码是 {src_path.relative_to(ROOT)}，"
             f"产物 exe 早于它 —— 用户双击的 exe 里没有这些改动"
         )
 
     commit_time, commit_label = _last_commit_time()
-    if commit_time and commit_time > exe_mtime + 1:
+    if not has_stamp and commit_time and commit_time > exe_mtime + 1:
         issues.append(
             f"最近一次改动打包内容的提交（{commit_label}）晚于产物 —— "
             "改完代码没有重跑打包"
