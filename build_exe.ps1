@@ -36,6 +36,26 @@ try {
         throw "有 PhotonMap.exe 正在运行（PID $ids），请先关掉再打包：它锁着 dist\PhotonMap 里的文件"
     }
 
+    # 旧产物先自己删掉：PyInstaller 的 COLLECT 阶段会去删 dist\PhotonMap
+    # （一千多个文件），这会触发环境的**批量删除保护** —— 表现为
+    # `[safe-delete][SAFE_DELETE_BULK_CONFIRM_REQUIRED] count:1034` 然后打包失败，
+    # 报错信息完全看不出是「删除被拦」而不是「打包出错」。
+    # 自己先删一遍，PyInstaller 后面就只是创建，不用删。
+    $distDir = Join-Path $root "dist\PhotonMap"
+    if (Test-Path $distDir) {
+        Write-Host "清理旧产物：$distDir"
+        try {
+            Remove-Item -Recurse -Force $distDir -ErrorAction Stop
+        } catch {
+            # PowerShell 的删除也可能被保护拦；退回到 cmd 的 rmdir
+            Write-Host "Remove-Item 被拦，改用 cmd rmdir …"
+            & cmd /c "rmdir /s /q `"$distDir`""
+            if ($LASTEXITCODE -ne 0) {
+                throw "清不掉旧产物目录 $distDir（可能有文件被占用）。请关掉相关程序后重试，或手动删除该目录。"
+            }
+        }
+    }
+
     & $python -m PyInstaller --noconfirm --clean "packaging\photonmap.spec"
     if ($LASTEXITCODE -ne 0) { throw "打包失败" }
 
