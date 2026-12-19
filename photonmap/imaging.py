@@ -28,11 +28,72 @@ _LIVP_IMAGE_SUFFIXES = (".heic", ".heif", ".jpg", ".jpeg")
 _LIVP_VIDEO_SUFFIXES = (".mov", ".mp4")
 
 
+# 解码护栏（纵深防御，2026-12-19）
+#
+# Pillow 自己有一道保护：像素数超过 2×MAX_IMAGE_PIXELS 就抛
+# DecompressionBombError。但那道保护有两个缺口：
+#   1. 阈值是「约 1.79 亿像素」——一张 12000×12000 的图会整份进内存
+#      （解码后 RGB 约 430 MB），本机吃得下，别人机器上不一定；
+#   2. 在 0.89 亿～1.79 亿之间只发一条警告，不拦。
+#
+# 这里把「单张图解码后的像素上限」显式定下来：超过就当这张图有问题，
+# 不去解它。阈值取 8000 万像素（约 8000×10000 的原图，RGB 解码后
+# 约 240 MB）——真实手机原图一般在 1200 万～5000 万像素之间，
+# 8000 万留足了余量，同时把「几百 MB 的单次解码」挡在外面。
+#
+# **这是加法不是改行为**：正常照片一律照旧解码；被拦的只有超大异常图，
+# 而超大图以前也只会把内存吃满、最后让扫描线程崩掉。
+MAX_DECODE_PIXELS = 80_000_000
+
+# .livp 是 zip 容器：解压后的条目大小上限。
+# 一个几百 KB 的 .livp 完全可能声明出一个几百 MB 的内嵌条目（zip 炸弹）。
+# 正常 livp 的静态图与短视频都在几十 MB 以内，200 MB 足够宽裕。
+MAX_LIVP_ENTRY_BYTES = 200 * 1024 * 1024
+
+
+class ImageTooLargeError(ValueError):
+    """图片的像素数超过解码上限。"""
+
+
+def _check_decode_size(img) -> None:
+    """解码前检查像素数，超过上限就拒掉这张图。
+
+    必须在真正解码（load()）之前调用：header 里的尺寸是免费的，
+    读完 header 就能判断，不用为一张注定要拒的图分配几百 MB 内存。
+    """
+    width, height = getattr(img, "size", (0, 0))
+    pixels = max(1, int(width)) * max(1, int(height))
+    if pixels > MAX_DECODE_PIXELS:
+        raise ImageTooLargeError(
+            f"图片尺寸过大（{width}×{height}，{pixels} 像素），"
+            f"超过解码上限 {MAX_DECODE_PIXELS} 像素"
+        )
+
+
+def _check_livp_entry(archive: zipfile.ZipFile, name: str) -> int:
+    """看一眼 zip 条目声明的解压后大小，超过上限就拒。
+
+    先看 header 里的 uncompressed size，不解压就知道要占多大地方 ——
+    这正是 zip 炸弹的破绽：文件头很小，声明的内容很大。
+    """
+    try:
+        info = archive.getinfo(name)
+    except KeyError:
+        return 0
+    size = int(info.file_size or 0)
+    if size > MAX_LIVP_ENTRY_BYTES:
+        raise ValueError(
+            f"容器内条目过大（{size} 字节），超过上限 {MAX_LIVP_ENTRY_BYTES} 字节"
+        )
+    return size
+
+
 def extract_livp_image(path: Path) -> bytes:
     """从 vivo 的 .livp 容器里取出内嵌的静态照片。"""
     with zipfile.ZipFile(path) as archive:
         for name in archive.namelist():
             if name.lower().endswith(_LIVP_IMAGE_SUFFIXES):
+                _check_livp_entry(archive, name)
                 return archive.read(name)
     raise ValueError(f"容器里没有静态照片: {path}")
 
@@ -42,6 +103,7 @@ def extract_livp_video(path: Path) -> bytes | None:
     with zipfile.ZipFile(path) as archive:
         for name in archive.namelist():
             if name.lower().endswith(_LIVP_VIDEO_SUFFIXES):
+                _check_livp_entry(archive, name)
                 return archive.read(name)
     return None
 
@@ -57,6 +119,9 @@ def extract_livp_video_to(path: Path, destination: Path) -> bool:
         for name in archive.namelist():
             if not name.lower().endswith(_LIVP_VIDEO_SUFFIXES):
                 continue
+            # 流式写也要先看声明的大小：不然一个几百 KB 的容器
+            # 能把磁盘写满几百 MB
+            _check_livp_entry(archive, name)
             destination.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(name) as src, destination.open("wb") as out:
                 shutil.copyfileobj(src, out, length=1024 * 1024)
@@ -66,7 +131,11 @@ def extract_livp_video_to(path: Path, destination: Path) -> bool:
 
 @contextmanager
 def open_image(path: Path):
-    """打开照片图像，产出与 `PIL.Image.open` 同样的上下文管理器。"""
+    """打开照片图像，产出与 `PIL.Image.open` 同样的上下文管理器。
+
+    这里同时是解码护栏的落点：所有要读像素的路径都经过这个入口，
+    所以像素上限只需在这里守一次。
+    """
     path = Path(path)
     if path.suffix.lower() == ".livp":
         with zipfile.ZipFile(path) as archive:
@@ -74,12 +143,15 @@ def open_image(path: Path):
                 if name.lower().endswith(_LIVP_IMAGE_SUFFIXES):
                     # 流式读：内嵌的静态图动辄好几 MB，
                     # 整个读进内存再交给 Pillow 没必要
+                    _check_livp_entry(archive, name)
                     with archive.open(name) as fp:
                         with Image.open(fp) as img:
+                            _check_decode_size(img)
                             yield img
                     return
         raise ValueError(f"容器里没有静态照片: {path}")
     with Image.open(path) as img:
+        _check_decode_size(img)
         yield img
 
 
