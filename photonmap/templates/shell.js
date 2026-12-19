@@ -1618,6 +1618,19 @@ function renderLists() {
        原来挤成一行「候选：很可能（来自 XXX·时间插值）」，
        依据类型埋在括号末尾，扫一眼看不出这位置靠不靠谱。
        这里用 DOM 拼，文本天然免转义。 */
+    /* 「还有 N 份重复」**独立于有没有候选**，而且要放在这一行的**第一个**
+       hint 位置。
+       以前这半句是拼在依据摘要后面的（所以与候选绑在一起），
+       2026-12-19 拆分依据显示时如果把它留在候选分支里，
+       「没有候选的行」就丢掉这句提示了（e2e_dup_copies 抓到了这个）。
+       放在最前面还有个好处：行里第一个 hint 就是「还有几份副本」，
+       与改动前「扫一眼就能看到副本数」的观感一致。 */
+    if (dupCount > 0) {
+      const dupEl = document.createElement('div');
+      dupEl.className = 'hint cand-detail';
+      dupEl.textContent = '还有 ' + dupCount + ' 份重复';
+      body.appendChild(dupEl);
+    }
     if (candidate) {
       const head = document.createElement('div');
       head.className = 'hint cand-head';
@@ -1633,8 +1646,7 @@ function renderLists() {
       body.appendChild(head);
       const detail = document.createElement('div');
       detail.className = 'hint cand-detail';
-      detail.textContent = '来自 ' + (candidate.source_name || '') +
-        (dupCount > 0 ? '（还有 ' + dupCount + ' 份重复）' : '');
+      detail.textContent = '来自 ' + (candidate.source_name || '');
       body.appendChild(detail);
     } else {
       const hintEl = document.createElement('div');

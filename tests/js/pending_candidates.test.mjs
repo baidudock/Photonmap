@@ -145,8 +145,9 @@ function loadPhotoMap() {
 
 /* 把抠出来的循环包成一个可调用的函数。
  * shownPending 在 shell.js 里是 renderLists() 的局部变量，
- * 所以这里把它当参数传进去，而不是塞进 vm 的全局。 */
-function makeRenderer(shownPending) {
+ * 所以这里把它当参数传进去，而不是塞进 vm 的全局。
+ * dupCount 用来模拟「这张照片还有几份副本」。 */
+function makeRenderer(shownPending, dupCount = 0) {
   const html = fs.readFileSync(SHELL, 'utf8');
   /* 从「重复照片折叠」那几行开始抠 —— pendingCopies / pendingShown
      都在这里定义，是循环的前置。 */
@@ -174,7 +175,7 @@ function makeRenderer(shownPending) {
     PHOTOS: [],
     openLocate(key) { opened.push(key); },
     splitDuplicates(list) { return { copies: [], representatives: list }; },
-    duplicateCount() { return 0; },
+    duplicateCount() { return dupCount; },
   });
   vm.runInContext(source, context);
   context.renderPendingStub(shownPending);
@@ -240,4 +241,27 @@ test('待确认行仍能点开定位浮层', () => {
   row.dispatch('click', {});
   assert.equal(opened.length, 1);
   assert.equal(opened[0], 'k1');
+});
+
+/* -- 副本提示：2026-12-19 拆分依据显示时踩过的坑 ---------------------- */
+/* 「还有 N 份重复」这半句以前是拼在依据摘要后面的，
+   拆分显示时若把它留在候选分支里，「没有候选的行」就丢了这句提示
+   （e2e_dup_copies.mjs 抓到的真实回归）。 */
+test('副本提示与有没有候选无关', () => {
+  const withCandidate = makeRenderer([CANDIDATE], 2);
+  const withoutCandidate = makeRenderer([{ ...CANDIDATE, candidate: null }], 2);
+  assert.match(withCandidate.box.querySelectorAll('.pending')[0].textContent, /还有 2 份重复/);
+  assert.match(withoutCandidate.box.querySelectorAll('.pending')[0].textContent, /还有 2 份重复/);
+});
+
+test('副本提示是这一行的第一个 hint（与改动前的观感一致）', () => {
+  const { box } = makeRenderer([{ ...CANDIDATE, candidate: null }], 2);
+  const first = box.querySelectorAll('.pending')[0].querySelector('.hint');
+  assert.ok(first, '要有 hint 元素');
+  assert.match(first.textContent, /还有 2 份重复/);
+});
+
+test('没有副本时不显示副本提示', () => {
+  const { box } = makeRenderer([CANDIDATE], 0);
+  assert.doesNotMatch(box.querySelectorAll('.pending')[0].textContent, /份重复/);
 });
