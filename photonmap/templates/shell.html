@@ -383,6 +383,23 @@
   .group .nm { font-size: 12px; color: #e8eaed; }
   .group .hint { font-size: 11px; color: #9aa0a6; margin-top: 2px; line-height: 1.5; }
   .group .guess { font-size: 11px; color: #8ab4f8; margin-top: 2px; line-height: 1.5; }
+  /* 推断依据分行显示（2026-12-19）：第一行依据类型 + 置信度，
+     第二行 basis（怎么推出来的）。原来是挤成一行的长文本。 */
+  .group .guess-head { display: flex; align-items: baseline; gap: 6px; }
+  .group .guess-kind { font-weight: 600; }
+  .group .guess-conf { color: #9aa0a6; }
+  .group .guess-basis { display: block; margin-top: 1px; color: #8ab4f8; }
+  /* 依据可靠度分色：越可靠越亮，最弱用灰色。
+     颜色只是辅助 —— 依据类型名本身已经说清了是哪一类。
+     这三个类不限定在 .group 下：侧栏待确认区与定位浮层也用同一套分色。 */
+  .tier-strong { color: #7ee0a0; }
+  .tier-medium { color: #8ab4f8; }
+  .tier-weak { color: #9aa0a6; }
+  /* 待确认区的依据摘要（2026-12-19）：与分组行、候选卡片同一套分行样式 */
+  .pending .cand-head { display: flex; align-items: baseline; gap: 6px; }
+  .pending .cand-kind { font-weight: 600; }
+  .pending .cand-conf { color: #9aa0a6; }
+  .pending .cand-detail { margin-top: 1px; }
   .group .acts { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; align-items: center; }
   .group .acts button { padding: 3px 8px; font-size: 11px; font-family: inherit;
                         background: #1d242b; color: #c3c9d0; border: 1px solid #2f3740;
@@ -531,6 +548,19 @@
                           background: #1d242b; color: #c3c9d0; border: 1px solid #2f3740;
                           border-radius: 4px; cursor: pointer; }
   #locate .cands button:hover { background: #262e37; }
+  /* 候选卡片（2026-12-19）：依据类型与来源分行显示。
+     第一行是「依据是什么 + 有多可信」，第二行是「具体来自哪张照片、差多久」。 */
+  #locate .cands .cands-title { margin-bottom: 6px; }
+  #locate .cands .cand-head { display: flex; align-items: baseline; gap: 8px; }
+  #locate .cands .cand-kind { font-weight: 600; }
+  #locate .cands .cand-conf { font-size: 11px; color: #9aa0a6; }
+  #locate .cands .cand-detail { display: block; margin-top: 2px;
+                                 font-size: 11px; color: #8ab4f8; }
+  /* 依据可靠度分色：越可靠颜色越亮，最弱的用灰色 ——
+     颜色只是辅助，文字本身（依据类型名）已经说清了是哪一类。 */
+  #locate .cands .tier-strong { color: #7ee0a0; }
+  #locate .cands .tier-medium { color: #8ab4f8; }
+  #locate .cands .tier-weak { color: #9aa0a6; }
   #locate .foot { display: flex; justify-content: space-between; align-items: center;
                   gap: 8px; padding: 12px 16px; border-top: 1px solid #262b31; }
   #locate .foot .coord { font-size: 12px; color: #9aa0a6; }

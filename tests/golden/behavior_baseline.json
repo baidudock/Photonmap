@@ -1,8 +1,8 @@
 {
   "meta": {
-    "reason": "初始基线：2026-12-18 修复启动性能后，把既有用户旅程冻结",
+    "reason": "用户要求（任务2 定位依据可视化）：分组推断 guess 新增 kind_label 字段（依据类型中文名），供前端分行显示依据类型。纯加法：既有字段全部保留，无删除或语义改动。",
     "scenario": "behavior_guard@1",
-    "updated_at": "2026-12-18"
+    "updated_at": "2026-12-19"
   },
   "snapshot": {
     "first_open": {
@@ -38,6 +38,7 @@
             "basis": "由 DSC_1001_copy.jpg 与 DSC_1002.jpg 之间的时间插值推得",
             "confidence": "很可能",
             "kind": "interpolated",
+            "kind_label": "时间插值",
             "lat": 30.254,
             "lon": 120.154
           },
@@ -70,6 +71,7 @@
             "basis": "来自 DSC_1002.jpg（相差 1375 分钟）",
             "confidence": "存疑",
             "kind": "neighbor",
+            "kind_label": "时间邻近",
             "lat": 30.26,
             "lon": 120.16
           },
@@ -95,6 +97,7 @@
             "basis": "来自 DSC_2002.jpg（相差 0 分钟）",
             "confidence": "很可能",
             "kind": "neighbor",
+            "kind_label": "时间邻近",
             "lat": 30.3,
             "lon": 120.2
           },
@@ -637,6 +640,7 @@
             "basis": "由 DSC_1001_copy.jpg 与 DSC_1002.jpg 之间的时间插值推得",
             "confidence": "很可能",
             "kind": "interpolated",
+            "kind_label": "时间插值",
             "lat": 30.254,
             "lon": 120.154
           },
@@ -669,6 +673,7 @@
             "basis": "来自 DSC_1002.jpg（相差 1375 分钟）",
             "confidence": "存疑",
             "kind": "neighbor",
+            "kind_label": "时间邻近",
             "lat": 30.26,
             "lon": 120.16
           },
@@ -694,6 +699,7 @@
             "basis": "来自 DSC_2002.jpg（相差 0 分钟）",
             "confidence": "很可能",
             "kind": "neighbor",
+            "kind_label": "时间邻近",
             "lat": 30.3,
             "lon": 120.2
           },

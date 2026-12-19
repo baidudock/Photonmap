@@ -197,3 +197,25 @@ def test_infer_survives_mixed_timezones():
     guess = infer(group)          # 不抛异常
     assert guess is not None
     assert guess.kind in ("interpolated", "neighbor")
+
+
+def test_group_guess_dict_has_kind_label():
+    """簇级推断要带上依据类型的中文名（2026-12-19）。
+
+    侧栏要分行显示「依据是什么」，前端不该自己维护一份 kind → 中文映射表：
+    两边各一份很容易对不上，后端加字段更可靠。
+    """
+    located = [
+        record("a", 30.0, 120.0, T0),
+        record("b", 30.1, 120.0, T0 + timedelta(hours=1)),
+    ]
+    pending = [record("p", 0, 0, T0 + timedelta(minutes=30))]
+    group = build_groups(located, pending)[0]
+    guess = infer(group)
+    assert guess is not None
+    assert guess.kind == "interpolated"
+    data = guess.to_dict()
+    assert data["kind_label"] == "时间插值"
+    # 既有字段一个都不能少
+    for key in ("lat", "lon", "confidence", "kind", "basis"):
+        assert key in data, key

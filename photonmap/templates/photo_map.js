@@ -17,6 +17,33 @@
     return isFinite(n) ? n.toFixed(digits === undefined ? 6 : digits) : '';
   }
 
+  /* 候选依据的可靠度分级（2026-12-19）。
+     顺序与后端 geo.CANDIDATE_KIND_RANKS 一致：数字越小越可靠。
+     前端只做**展示分级**（颜色深浅），不参与排序 —— 排序仍由服务端决定，
+     前端擅自改顺序会与后端的依据可靠度口径不一致。 */
+  var CANDIDATE_KIND_TIERS = {
+    interpolated: 0,  // 时间插值：两点之间按时间线性推
+    neighbor: 1,      // 时间邻近：直接用最近那张的位置
+    duplicate: 2,     // 图像副本：同一张图，但可能是巧合
+    anchor: 3,        // 人工标定：用户自己点的
+    sequence: 4,      // 连拍序号
+    ai_name: 5,       // AI 识别地名
+    folder: 6,        // 同目录
+    place_name: 7,    // 目录地名：外网解析目录名里的词，可能指错地方
+    median: 2         // 组内中位数（簇级推断专用）：多张已定位照片的公共位置
+  };
+
+  /* 依据可靠度 → 展示等级。
+     strong：可靠（时间类与人工标定）；medium：有据但会认错（副本/连拍/AI）；
+     weak：最弱（同目录、目录地名）。颜色由 CSS 的 .tier-* 类决定。 */
+  function candidateTier(kind) {
+    var rank = CANDIDATE_KIND_TIERS[kind];
+    if (rank === undefined) return 'medium';
+    if (rank <= 3) return 'strong';
+    if (rank <= 5) return 'medium';
+    return 'weak';
+  }
+
   function coordText(lat, lon, digits) {
     var a = num(lat, digits);
     var b = num(lon, digits);
@@ -2238,6 +2265,8 @@
     heatPaint: heatPaint,
     esc: esc,
     num: num,
+    candidateTier: candidateTier,
+    CANDIDATE_KIND_TIERS: CANDIDATE_KIND_TIERS,
     coordText: coordText,
     clusterByPixel: clusterByPixel,
     ClusterView: ClusterView,

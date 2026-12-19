@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SHELL = path.join(HERE, '..', '..', 'photonmap', 'templates', 'shell.js');
+const PHOTO_MAP_JS = path.join(HERE, '..', '..', 'photonmap', 'templates', 'photo_map.js');
 
 /* ---------------------- 够用的 DOM 桩件 ---------------------- */
 
@@ -46,7 +47,6 @@ class StubElement {
     this.children = [];
     this.listeners = new Map();
     this.className = '';
-    this.textContent = '';
     this.title = '';
     this.type = '';
     this.hidden = false;
@@ -60,6 +60,22 @@ class StubElement {
     this._html = value;
   }
   get innerHTML() { return this._html || ''; }
+  /* 2026-12-19：候选改成 innerHTML 渲染后，断言要从 HTML 里取纯文本。
+     浏览器里 textContent 会自动去掉标签，这里照着做一份简化版：
+     去标签、还原实体。没有单独设过 textContent 时才用 HTML 里的文字。 */
+  get textContent() {
+    if (this._text !== undefined) return this._text;
+    const html = this._html || '';
+    if (!html) return '';
+    return html
+      .replace(/<[^>]*>/g, '')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'");
+  }
+  set textContent(value) { this._text = value; }
   appendChild(child) {
     this.children.push(child);
     return child;
@@ -119,6 +135,21 @@ class StubDocument {
 
 /* ---------------------- 抠出候选渲染逻辑 ---------------------- */
 
+/* 加载 photo_map.js 拿 PhotoMap（2026-12-19）。
+ * 候选渲染现在用到 PhotoMap.esc 与 PhotoMap.candidateTier，
+ * 抠出来的片段在 vm 里独立跑，得把这个全局补进去 ——
+ * 生产环境里 shell.js 与 photo_map.js 是一起加载的，本来就有。 */
+function loadPhotoMap() {
+  const sandbox = { console };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    'window = globalThis; document = { addEventListener() {}, querySelector() { return null; } };',
+    sandbox
+  );
+  vm.runInContext(fs.readFileSync(PHOTO_MAP_JS, 'utf8'), sandbox);
+  return sandbox.PhotoMap;
+}
+
 function loadCandidates() {
   const html = fs.readFileSync(SHELL, 'utf8');
   const start = html.indexOf('/* 渲染浮层里的「换一个候选位置」按钮组。');
@@ -137,6 +168,7 @@ function loadCandidates() {
     document,
     console,
     locateCands,
+    PhotoMap: loadPhotoMap(),
     setPoint(lat, lon) { points.push({ lat, lon }); },
   });
   vm.runInContext(source, context);
@@ -355,4 +387,90 @@ test('全部地名都解析不出坐标时提醒用户', async () => {
   assert.equal(searchInput.value, '虚构地名');
   assert.equal(alerts.length, 1, alerts.join(' | '));
   assert.match(alerts[0], /没能定位到具体位置/);
+});
+
+/* ------------------------------------------------------------------ */
+/* 2026-12-19：依据可视化（分行 + 按可靠度分色）                          */
+/* ------------------------------------------------------------------ */
+
+test('候选按行显示依据类型与来源，不挤在一行里', () => {
+  const { api, box } = loadCandidates();
+  api.renderLocateCandidates({
+    candidates: [
+      {
+        lat: 30.24, lon: 120.14, confidence: '很可能',
+        source_name: 'IMG_0001.jpg 与 IMG_0002.jpg 之间',
+        kind: 'interpolated', kind_label: '时间插值', delta_seconds: 0,
+      },
+    ],
+  });
+  const html = box.querySelectorAll('button')[0].innerHTML;
+  /* 依据类型与来源分成两个元素，不在同一个文本节点里 */
+  assert.match(html, /cand-kind/);
+  assert.match(html, /cand-detail/);
+  assert.match(html, /时间插值/);
+  assert.match(html, /IMG_0001\.jpg 与 IMG_0002\.jpg 之间/);
+});
+
+test('依据类型按可靠度分色：时间插值最强、目录地名最弱', () => {
+  const { api, box } = loadCandidates();
+  api.renderLocateCandidates({
+    candidates: [
+      { lat: 1, lon: 2, confidence: '很可能', source_name: 'a',
+        kind: 'interpolated', kind_label: '时间插值', delta_seconds: 0 },
+      { lat: 1, lon: 2, confidence: '存疑', source_name: 'b',
+        kind: 'place_name', kind_label: '目录地名', delta_seconds: 0 },
+      { lat: 1, lon: 2, confidence: '可能', source_name: 'c',
+        kind: 'ai_name', kind_label: 'AI 识别地名', delta_seconds: 0 },
+    ],
+  });
+  const rows = box.querySelectorAll('button');
+  assert.match(rows[0].innerHTML, /tier-strong/);
+  assert.match(rows[1].innerHTML, /tier-weak/);
+  assert.match(rows[2].innerHTML, /tier-medium/);
+});
+
+test('候选顺序与点击行为不变（依据展示不影响排序）', () => {
+  const { api, box, points } = loadCandidates();
+  api.renderLocateCandidates({
+    candidates: [
+      { lat: 10, lon: 20, confidence: '很可能', source_name: 'first',
+        kind: 'interpolated', kind_label: '时间插值', delta_seconds: 0 },
+      { lat: 30, lon: 40, confidence: '可能', source_name: 'second',
+        kind: 'place_name', kind_label: '目录地名', delta_seconds: 60 },
+    ],
+  });
+  const rows = box.querySelectorAll('button');
+  assert.equal(rows.length, 2);
+  /* 顺序按服务端给的来，前端不自己重排 */
+  assert.match(rows[0].innerHTML, /first/);
+  assert.match(rows[1].innerHTML, /second/);
+  rows[1].dispatch('click', {});
+  assert.equal(points.length, 1);
+  assert.equal(points[0].lat, 30);
+});
+
+test('候选里的用户可控文本被转义，不会拼成 HTML', () => {
+  const { api, box } = loadCandidates();
+  api.renderLocateCandidates({
+    candidates: [
+      { lat: 1, lon: 2, confidence: '可能',
+        source_name: '<img src=x onerror=alert(1)>',
+        kind: 'folder', kind_label: '同目录', delta_seconds: 0 },
+    ],
+  });
+  const html = box.querySelectorAll('button')[0].innerHTML;
+  assert.ok(!html.includes('<img'), '不该出现未转义的标签');
+  assert.match(html, /&lt;img/);
+});
+
+test('缺少 kind 时按中等等级显示，不报错', () => {
+  const { api, box } = loadCandidates();
+  api.renderLocateCandidates({
+    candidates: [
+      { lat: 1, lon: 2, confidence: '可能', source_name: 'x', delta_seconds: 0 },
+    ],
+  });
+  const html = box.querySelectorAll('button')[0].innerHTML;
+  assert.match(html, /tier-medium/);
 });

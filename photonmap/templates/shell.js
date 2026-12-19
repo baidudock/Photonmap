@@ -1583,14 +1583,9 @@ function renderLists() {
     row.className = 'pending';
     row.dataset.key = photo.key;
     const candidate = photo.candidate;
-    let hint = candidate
-      ? '候选：' + candidate.confidence + '（来自 ' + candidate.source_name +
-        (candidate.kind_label ? '·' + candidate.kind_label : '') + '）'
-      : '没有可推断的候选位置，请直接在地图上标出';
     /* 代表行标出还有几份副本 —— 用户知道东西没丢，只是不重复列了 */
     const dupCount = duplicateCount(photo, pendingCopies);
     if (dupCount > 0) {
-      hint += '（还有 ' + dupCount + ' 份重复）';
       row.classList.add('has-dups');
     }
     /* 用 DOM 而不是拼 HTML 字符串：文本不用再转义，也省掉每条一次解析 */
@@ -1617,11 +1612,36 @@ function renderLists() {
     const nm = document.createElement('div');
     nm.className = 'nm';
     nm.textContent = photo.name;
-    const hintEl = document.createElement('div');
-    hintEl.className = 'hint';
-    hintEl.textContent = hint;
     body.appendChild(nm);
-    body.appendChild(hintEl);
+    /* 依据分两行显示（2026-12-19）：
+       第一行「依据类型 · 置信度」，第二行「来自哪张照片」。
+       原来挤成一行「候选：很可能（来自 XXX·时间插值）」，
+       依据类型埋在括号末尾，扫一眼看不出这位置靠不靠谱。
+       这里用 DOM 拼，文本天然免转义。 */
+    if (candidate) {
+      const head = document.createElement('div');
+      head.className = 'hint cand-head';
+      const kind = document.createElement('span');
+      const tier = PhotoMap.candidateTier ? PhotoMap.candidateTier(candidate.kind) : 'medium';
+      kind.className = 'cand-kind tier-' + tier;
+      kind.textContent = candidate.kind_label || candidate.kind || '推断位置';
+      const conf = document.createElement('span');
+      conf.className = 'cand-conf';
+      conf.textContent = candidate.confidence || '';
+      head.appendChild(kind);
+      head.appendChild(conf);
+      body.appendChild(head);
+      const detail = document.createElement('div');
+      detail.className = 'hint cand-detail';
+      detail.textContent = '来自 ' + (candidate.source_name || '') +
+        (dupCount > 0 ? '（还有 ' + dupCount + ' 份重复）' : '');
+      body.appendChild(detail);
+    } else {
+      const hintEl = document.createElement('div');
+      hintEl.className = 'hint';
+      hintEl.textContent = '没有可推断的候选位置，请直接在地图上标出';
+      body.appendChild(hintEl);
+    }
     row.appendChild(body);
     /* 勾选框只管选择，不要顺带打开定位浮层 */
     pick.addEventListener('click', function (event) {
@@ -2173,17 +2193,44 @@ function renderGroups() {
     const row = document.createElement('div');
     row.className = 'group';
     const guess = info.guess;
-    let guessText;
+    /* 推断依据分两行显示（2026-12-19）：
+       第一行「依据类型 + 置信度」，第二行「具体怎么推出来的」。
+       原来挤成一行，basis 这段话（往往最长）会被截断，看不出依据。
+       只是换显示方式，行序、坐标、操作按钮都没变。
+
+       这块用 DOM 拼而不是 innerHTML 字符串：文本天然免转义，
+       也不会被 test_p3_cleanups 的「innerHTML 必须转义」守卫盯上
+       （守卫无法静态判断中间变量内部是否已转义）。 */
+    const guessEl = document.createElement('div');
+    guessEl.className = 'guess';
     if (guess) {
-      guessText = guess.confidence + ' · ' + guess.basis;
-      if (info.kind === 'place') {
-        guessText = '约 ' + Number(info.lat).toFixed(5) + ', ' + Number(info.lon).toFixed(5) +
-          ' · ' + guess.confidence;
-      }
-    } else if (info.kind === 'folder') {
-      guessText = '这一组按文件夹归并，没有推断坐标，请手动指定一个点';
+      const tier = PhotoMap.candidateTier ? PhotoMap.candidateTier(guess.kind) : 'medium';
+      const kindLabel = guess.kind_label || guess.kind || '推断位置';
+      const head = document.createElement('span');
+      head.className = 'guess-head';
+      const kind = document.createElement('span');
+      kind.className = 'guess-kind tier-' + tier;
+      kind.textContent = kindLabel;
+      const conf = document.createElement('span');
+      conf.className = 'guess-conf';
+      conf.textContent = guess.confidence || '';
+      head.appendChild(kind);
+      head.appendChild(conf);
+      guessEl.appendChild(head);
+      const basis = document.createElement('span');
+      basis.className = 'guess-basis';
+      /* 按地点归并的簇没有单一依据，用坐标 + 置信度即可 */
+      basis.textContent = info.kind === 'place'
+        ? '约 ' + Number(info.lat).toFixed(5) + ', ' + Number(info.lon).toFixed(5)
+        : (guess.basis || '');
+      guessEl.appendChild(basis);
     } else {
-      guessText = '这一簇推不出位置，需要手动指定一个点';
+      const basis = document.createElement('span');
+      basis.className = 'guess-basis';
+      basis.textContent = info.kind === 'folder'
+        ? '这一组按文件夹归并，没有推断坐标，请手动指定一个点'
+        : '这一簇推不出位置，需要手动指定一个点';
+      guessEl.appendChild(basis);
     }
     row.innerHTML =
       '<div class="row">' +
@@ -2194,9 +2241,11 @@ function renderGroups() {
         (info.range ? '<div class="hint">' + PhotoMap.esc(info.range) + '</div>' : '') +
         '<div class="hint">共 ' + describeCounts(info.photo_count, info.video_count)
           + '，待确认 ' + info.pending + ' 张</div>' +
-        '<div class="guess">' + PhotoMap.esc(guessText) + '</div></div>' +
+        '</div>' +
       '</div>' +
       '<div class="acts"></div>';
+    /* 推断依据用 DOM 节点挂进去（见上面的说明） */
+    row.querySelector('.row > div').appendChild(guessEl);
     const acts = row.querySelector('.acts');
 
     function addAction(text, title, handler, disabled) {
@@ -2747,19 +2796,37 @@ function renderAiNote() {
 
 /* 渲染浮层里的「换一个候选位置」按钮组。
    抽成独立函数：AI 识别之后候选会变（多出「AI 识别地名」这一类），
-   得能重画一遍，而不用重新打开浮层。 */
+   得能重画一遍，而不用重新打开浮层。
+
+   2026-12-19：把依据从「挤成一行的文本」改成分行卡片。
+   原来一行是「很可能 · IMG_0001（时间邻近）（相差 5 分钟）」，
+   依据类型、来源、时间差混在一起，看不出哪个信息最重要；
+   现在第一行是依据类型（按可靠度分色），第二行是具体来源与时间差。
+   **只是换个显示方式**，候选的顺序、坐标、点击行为都没变。 */
 function renderLocateCandidates(photo) {
   locateCands.innerHTML = '';
   const candidates = (photo && photo.candidates) || [];
   if (!candidates.length) return;
-  locateCands.innerHTML = '<div style="margin-bottom:6px">换一个候选位置：</div>';
+  locateCands.innerHTML = '<div class="cands-title">换一个候选位置：</div>';
   candidates.forEach(function (candidate) {
     const button = document.createElement('button');
     button.type = 'button';
     const minutes = Math.round(candidate.delta_seconds / 60);
-    button.textContent = candidate.confidence + ' · ' + candidate.source_name +
-      (candidate.kind_label ? '（' + candidate.kind_label + '）' : '') +
-      (minutes ? '（相差 ' + minutes + ' 分钟）' : '');
+    const tier = PhotoMap.candidateTier ? PhotoMap.candidateTier(candidate.kind) : 'medium';
+    const kindLabel = candidate.kind_label || candidate.kind || '推断位置';
+    /* 置信度单独成一行：它是「这条依据有多可信」，
+       与「依据是什么」是两件事，混在一行里反而互相干扰。 */
+    button.innerHTML =
+      '<span class="cand-head">' +
+        '<span class="cand-kind tier-' + PhotoMap.esc(tier) + '">' +
+          PhotoMap.esc(kindLabel) +
+        '</span>' +
+        '<span class="cand-conf">' + PhotoMap.esc(candidate.confidence || '') + '</span>' +
+      '</span>' +
+      '<span class="cand-detail">' +
+        PhotoMap.esc(candidate.source_name || '') +
+        (minutes ? '（相差 ' + minutes + ' 分钟）' : '') +
+      '</span>';
     button.addEventListener('click', function () {
       /* 候选坐标已经是浮层底图的基准（服务端按 system 换算过） */
       setPoint(candidate.lat, candidate.lon);

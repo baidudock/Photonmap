@@ -31,6 +31,9 @@ INTERPOLATE_MAX_DISTANCE_KM = 50.0
 EARTH_RADIUS_KM = 6371.0
 
 # 候选的依据类型 → 给用户看的中文说明
+#
+# "median" 是**簇级**推断专用的依据（组内多张已定位照片的中位数，
+# 见 groups.py），单张照片的候选里不会出现。
 CANDIDATE_KIND_LABELS = {
     "neighbor": "时间邻近",
     "interpolated": "时间插值",
@@ -40,6 +43,7 @@ CANDIDATE_KIND_LABELS = {
     "place_name": "目录地名",
     "ai_name": "AI 识别地名",
     "anchor": "人工标定",
+    "median": "组内中位数",
 }
 
 # 候选依据类型的**可靠度排序**（数字越小越可靠）。

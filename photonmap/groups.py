@@ -15,7 +15,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from statistics import median
 
-from .geo import MAX_GAP_SECONDS, confidence_of, haversine_km, interpolate_position
+from .geo import (
+    CANDIDATE_KIND_LABELS,
+    MAX_GAP_SECONDS,
+    confidence_of,
+    haversine_km,
+    interpolate_position,
+)
 from .models import PhotoRecord
 
 # 相邻拍摄时间差超过这个值就算换了一场，另起一簇
@@ -44,6 +50,9 @@ class GroupGuess:
             "lon": round(self.lon, 7),
             "confidence": self.confidence,
             "kind": self.kind,
+            # 依据类型的中文名（2026-12-19）：侧栏要分行显示「依据是什么」，
+            # 光有 kind 的话前端得自己维护一份映射表，两边容易对不上。
+            "kind_label": CANDIDATE_KIND_LABELS.get(self.kind, self.kind),
             "basis": self.basis,
         }
 
