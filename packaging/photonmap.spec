@@ -82,7 +82,9 @@ def _webview2_loader() -> list:
         # pywebview 版本变了、目录结构不同 → 跳过，不让打包直接失败
         # （真出问题时会在 smoke_install.ps1 的启动检查里被发现）
         return []
-    return [(".", str(loader), "BINARY")]
+    # dest 必须是文件名，不能是 "."：PyInstaller 会把 dest="." 解析成
+    # _internal 目录本身，复制时 PermissionError（2026-12-20 打包实测踩到）。
+    return [("WebView2Loader.dll", str(loader), "BINARY")]
 
 # 桌面窗口：pywebview 用 pythonnet 调起系统 WebView2。
 # 三者必须一起 collect_all，少一个运行时就会出现 CLR 装配错误
