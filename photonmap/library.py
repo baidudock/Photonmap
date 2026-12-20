@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 import time
+from copy import copy
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -1464,7 +1465,15 @@ class PhotoLibrary:
         """
         records = list(located)
         if pending:
-            records.extend(record for record, _ in pending)
+            records.extend(
+                record for record, _ in pending
+                # 无 GPS 视频没有缩略图（待确认视频不抽首帧，见 _prepare），
+                # compute_fingerprints 会退化成 open_oriented(原视频) 去解码
+                # 13 GB 的视频文件 —— 实测让启动卡在 4488/4676 几分钟。
+                # 视频本来也算不出有意义的图像指纹，前端用的是播放三角占位，
+                # 不需要副本检测，直接排除。
+                if not (record.kind == "video" and not record.thumbnail)
+            )
 
         # 指纹缓存的键：路径 + (mtime, size)。文件没动就直接复用。
         # 自己取 stat，不依赖 self._stamps（扫描期间它是空的）。
@@ -1510,6 +1519,8 @@ class PhotoLibrary:
         timeline: tuple[list[float], list[PhotoRecord]],
         evidence: EvidenceIndex | None,
         ai_places: list[tuple[float, float, str]] | None = None,
+        *,
+        skip_place_name: bool = False,
     ) -> list:
         """给一张待确认照片算候选位置。
 
@@ -1518,11 +1529,18 @@ class PhotoLibrary:
 
         `ai_places` 是 AI 猜的地名（已解析成 WGS-84 坐标），
         作为独立依据类型的候选参与排序。
+
+        `skip_place_name`：跳过目录名地名的外网 geocode（待确认视频用）。
+        浅拷贝 evidence 只为关掉 resolver，by_folder 等索引共享只读引用，
+        不影响其它记录。
         """
         candidates: list = []
         if evidence is None:
             candidates = suggest_sorted(timeline, record)
         else:
+            if skip_place_name:
+                evidence = copy(evidence)
+                evidence.place_resolver = None
             info = record.source_info
             time_usable = info is None or info.time_trust.usable
             if time_usable:
@@ -1607,7 +1625,12 @@ class PhotoLibrary:
         for record, name in sorted(pending, key=lambda item: _sort_key(item[0])):
             sources[name] = record.path
             candidates = self._candidates_for(
-                record, timeline, evidence, self._ai_suggestions.get(name)
+                record, timeline, evidence, self._ai_suggestions.get(name),
+                # 待确认视频跳过目录名地名解析（外网 geocode）：184 个视频逐张
+                # 撞 nominatim（6 秒超时）实测把启动卡在 4488/4676 好几分钟。
+                # 只禁用 place_name 这一类候选，folder/sequence/duplicate 等
+                # 本地证据照常算（夹具 VID_3001 的「同目录」候选必须保留）。
+                skip_place_name=record.kind == "video",
             )
             row = photo_row(
                 record,

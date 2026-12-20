@@ -121,3 +121,48 @@ def test_photo_without_gps_unaffected(tmp_path):
 
     assert len(rows["pending"]) == 1
     assert rows["pending"][0]["kind"] == "photo"
+
+
+def test_pending_video_skips_geocode_candidates(tmp_path, monkeypatch):
+    """待确认视频不算「目录地名」候选 —— 否则 184 个视频逐个撞外网 geocode 卡死启动。
+
+    2026-12-20 实测：无 GPS 视频进 pending 后，_reindex 对每个 pending 算候选，
+    目录地名走 nominatim（每次 6 秒超时），启动卡在 4488/4676 好几分钟。
+    修法是对视频跳过 place_name 这一类候选；folder/sequence 等**本地**证据
+    照常算，所以这里钉住「resolver 没被调用」，而不是「完全没有候选」。
+    """
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    write_mov(photos / "VID_0001.mov", lat=0.0, lon=0.0, with_location=False)
+
+    def _boom(token):
+        raise AssertionError("待确认视频不该触发目录地名 geocode")
+
+    # 给库注入一个会炸的 resolver，任何 geocode 调用都会失败
+    lib = PhotoLibrary(photos, tmp_path / "files", place_resolver=_boom)
+    lib.refresh()
+    rows = lib.rows()
+    assert len(rows["pending"]) == 1
+    assert rows["pending"][0]["kind"] == "video"
+    assert all(
+        c.get("kind") != "place_name" for c in rows["pending"][0].get("candidates", [])
+    )
+
+
+def test_pending_video_skips_fingerprint_decode(tmp_path, monkeypatch):
+    """待确认视频（无缩略图）不进指纹计算 —— 否则用原视频解码，13 GB 卡死。"""
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    write_mov(photos / "VID_0001.mov", lat=0.0, lon=0.0, with_location=False)
+
+    import photonmap.library as library_module
+
+    def _boom(records, *a, **kw):
+        for r in records:
+            assert r.kind != "video", "无缩略图的视频不该进 compute_fingerprints"
+        return {}
+
+    monkeypatch.setattr(library_module, "compute_fingerprints", _boom)
+
+    lib = _library(tmp_path, photos)
+    assert len(lib.rows()["pending"]) == 1
