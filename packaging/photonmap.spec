@@ -53,6 +53,37 @@ a.datas += _as_toc(_ffmpeg_datas, "DATA")
 a.binaries += _as_toc(_ffmpeg_binaries, "BINARY")
 a.hiddenimports += _ffmpeg_hidden
 
+
+def _webview2_loader() -> list:
+    """把 x64 的 WebView2Loader.dll 放到 exe 同级目录。
+
+    **为什么必须单独做**（2026-12-19 实测）：
+    pywebview 的 webview/lib/ 里带了 ``runtimes/win-x64/native/WebView2Loader.dll``，
+    ``collect_all`` 会原样搬到 ``webview/lib/runtimes/win-x64/native/``。
+    但 .NET 的 native probing 只在**程序集所在目录**与 PATH 里找 DLL，
+    不会去找 ``runtimes/<rid>/native/`` 这种 NuGet 布局。
+
+    结果：打包版一启动就报
+    ``WebView2 initialization failed ... (0x80080005) CO_E_SERVER_EXEC_FAILURE``，
+    桌面窗口起不来，只能回退到浏览器模式（用户看到的就是「封装软件里打不开」）。
+    源码运行正常（site-packages 里有 .deps.json 兜底），所以本地测不出来。
+
+    验证方式：把 x64 的那份复制到 ``_internal/`` 根目录后，exe 的窗口正常弹出，
+    日志里不再有 WebView2 初始化失败。
+    """
+    import importlib.util
+
+    spec = importlib.util.find_spec("webview")
+    if spec is None or not spec.submodule_search_locations:
+        return []
+    package_dir = Path(list(spec.submodule_search_locations)[0])
+    loader = package_dir / "lib" / "runtimes" / "win-x64" / "native" / "WebView2Loader.dll"
+    if not loader.exists():
+        # pywebview 版本变了、目录结构不同 → 跳过，不让打包直接失败
+        # （真出问题时会在 smoke_install.ps1 的启动检查里被发现）
+        return []
+    return [(".", str(loader), "BINARY")]
+
 # 桌面窗口：pywebview 用 pythonnet 调起系统 WebView2。
 # 三者必须一起 collect_all，少一个运行时就会出现 CLR 装配错误
 # （2026-12-13 的 PoC 实测：加上这三个参数后 exe 能正常弹原生窗口）。
@@ -61,6 +92,9 @@ for _module in ("webview", "pythonnet", "clr_loader"):
     a.datas += _as_toc(_d, "DATA")
     a.binaries += _as_toc(_b, "BINARY")
     a.hiddenimports += _h
+
+# WebView2Loader.dll 单独放根目录（见 _webview2_loader 的注释）
+a.binaries += _webview2_loader()
 
 # libx265 **不能删**：pillow_heif 的 _pillow_heif.pyd 在导入时就要加载它，
 # 缺了它连 HEIC/LIVP 解码都起不来（灯箱大图直接 500）。
