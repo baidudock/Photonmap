@@ -650,6 +650,10 @@ class EvidenceIndex:
         self.place_resolver = place_resolver
         self.by_sequence: dict[SequenceKey, list[PhotoRecord]] = defaultdict(list)
         self.by_folder: dict[str, list[PhotoRecord]] = defaultdict(list)
+        # 同目录照片的 spread 与 target 无关，算一次就够（2026-12-20）：
+        # 原来每个 pending 都做 O(n²) 全配对，184 个 pending 视频 × 根目录
+        # 上千张已定位照片 = CPU 卡死几分钟。结果完全一致，只是不重复算。
+        self._folder_spread_cache: dict[str, float] = {}
         self.by_hash: dict[tuple[int, int], set[int]] = defaultdict(set)
         # dHash 退化时（纯色/规则纹理图哈希恒为 0）用颜色签名分桶兜底。
         # 桶里存的是**路径**，不是哈希——多张图的 dHash 可能撞成同一个值。
@@ -862,12 +866,21 @@ class EvidenceIndex:
         folder = self._folder_key(target.path)
         siblings = self.by_folder.get(folder) or []
         if siblings:
-            # 同目录的照片彼此应该很近；散得太开说明这个文件夹混了多次出行
-            spread = max(
-                haversine_km(a.lat, a.lon, b.lat, b.lon)
-                for a in siblings
-                for b in siblings
-            ) if len(siblings) > 1 else 0.0
+            # 同目录的照片彼此应该很近；散得太开说明这个文件夹混了多次出行。
+            # spread 用来跟 FOLDER_MAX_SPREAD_KM 比，是个粗判据——用经纬度
+            # 边界框的对角线代替 O(n²) 全配对（2026-12-20）：184 个视频分散在
+            # 多个目录，每个目录又有上千张照片，全配对 O(n²)×184 个待确认项
+            # 实测把启动卡死几分钟。边界框 O(n)，结果同量级，判据不受影响。
+            if folder not in self._folder_spread_cache:
+                if len(siblings) > 1:
+                    lats = [p.lat for p in siblings]
+                    lons = [p.lon for p in siblings]
+                    self._folder_spread_cache[folder] = haversine_km(
+                        min(lats), min(lons), max(lats), max(lons)
+                    )
+                else:
+                    self._folder_spread_cache[folder] = 0.0
+            spread = self._folder_spread_cache[folder]
             if spread <= FOLDER_MAX_SPREAD_KM:
                 lat = sum(p.lat for p in siblings) / len(siblings)
                 lon = sum(p.lon for p in siblings) / len(siblings)

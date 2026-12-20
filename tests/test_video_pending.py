@@ -166,3 +166,34 @@ def test_pending_video_skips_fingerprint_decode(tmp_path, monkeypatch):
 
     lib = _library(tmp_path, photos)
     assert len(lib.rows()["pending"]) == 1
+
+
+def test_many_pending_videos_folder_candidates_fast(tmp_path):
+    """大量待确认视频 + 大目录时，候选计算不能退化成 O(n²) 卡死启动。
+
+    2026-12-20 实测：184 个视频分散在含上千张已定位照片的目录里，
+    _folder_candidates 的 spread 全配对 O(n²)×184 个待确认项 = CPU 卡死几分钟。
+    改成 O(n) 边界框后同量级结果。这里用 40 张照片 + 12 个视频钉住耗时。
+    """
+    import time as _time
+    from datetime import timedelta
+    from conftest import write_gps_photo
+
+    photos = tmp_path / "photos"
+    photos.mkdir()
+    for i in range(40):
+        write_gps_photo(
+            photos / f"DSC_{i:04d}.jpg",
+            30.0 + i * 0.0001, 120.0 + i * 0.0001,
+            datetime(2024, 1, 1, 10, 0, 0) + timedelta(seconds=i),
+        )
+    for i in range(12):
+        write_mov(photos / f"VID_{i:04d}.mov", 0, 0, with_location=False)
+
+    t0 = _time.monotonic()
+    lib = _library(tmp_path, photos)
+    elapsed = _time.monotonic() - t0
+
+    rows = lib.rows()
+    assert len(rows["pending"]) == 12
+    assert elapsed < 15, f"候选计算退化成 O(n²)，耗时 {elapsed:.1f}s"
