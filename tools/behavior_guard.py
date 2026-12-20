@@ -154,6 +154,21 @@ def _write_photo(path: Path, *, seed: int, taken: datetime, lat=None, lon=None) 
     _texture(seed).save(path, exif=piexif.dump(exif), quality=88)
 
 
+def _write_video_without_gps(path: Path) -> None:
+    """写一个**没有 GPS** 的最小 MOV（不是可播放的真实视频）。
+
+    为什么夹具里要放它（2026-12-20）：
+    无 GPS 的视频以前被 ``library._read_record`` 直接丢掉 —— 目录里 32% 的
+    视频在界面上完全不存在。现在它们进待确认区（可见、可人工标位置），
+    这条行为必须有守卫，否则以后改回去没人知道。
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # 最小 MOV：ftyp + 一个空的 moov（没有 udta → 解析不出坐标）
+    ftyp = b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00qt  "
+    moov = b"\x00\x00\x00\x08moov"
+    path.write_bytes(ftyp + moov)
+
+
 def build_fixture(fixture: Path) -> Path:
     """搭一套固定照片目录，返回照片根目录。"""
     photos = fixture / "photos"
@@ -183,6 +198,9 @@ def build_fixture(fixture: Path) -> Path:
     # Apple Double 垃圾文件与非媒体文件：必须被扫描跳过
     (album_b / "._DSC_9999.jpg").write_bytes(b"not a real jpeg")
     (album_b / "notes.txt").write_text("not media", encoding="utf-8")
+    # 无 GPS 的视频 → 必须进待确认区（以前被直接丢掉，界面上完全看不见，
+    # 2026-12-20 改的）
+    _write_video_without_gps(album_a / "VID_3001.mov")
     # 空目录：不应产生任何照片或文件夹
     (photos / "empty").mkdir(parents=True)
     return photos

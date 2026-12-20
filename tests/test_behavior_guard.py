@@ -51,7 +51,8 @@ def test_scenario_covers_historical_regression_points(capsys):
     counts = first["counts"]
     # album-b/thumbs 是我们自己的照片目录，默认必须扫到
     assert "album-b/thumbs" in counts["folders"]
-    assert counts["located"] == 4 and counts["pending"] == 2
+    # 2026-12-20：夹具多了 VID_3001.mov（无 GPS 视频进待确认区，用户要求 ①）
+    assert counts["located"] == 4 and counts["pending"] == 3
     names = {row["name"] for row in first["photos"]["photos"]}
     assert "DSC_2002.jpg" in names, "thumbs 目录里的照片被当成派生资源跳过了"
     copy_row = next(r for r in first["photos"]["photos"] if r["name"] == "DSC_1001_copy.jpg")

@@ -1245,10 +1245,38 @@ class PhotoLibrary:
             exif = read_exif(path)
             return replace(record, source="exif" if exif.has_gps else "fallback"), None
 
-        # 视频没有 GPS 就彻底跳过：它本来也不该用 fallback 兜底，
-        # 更不能像照片那样进待确认队列
+        # 视频没有 GPS：进待确认队列，**但不用 fallback 兜底**
+        # （fallback 是给照片的兜底坐标，不该套到视频上）。
+        #
+        # 为什么 2026-12-20 改了：以前这里直接 `return None, None` 把视频丢掉，
+        # 结果**目录里 32% 的视频在界面上完全不存在** —— 不在地图上、
+        # 不在侧栏计数里、不在待确认区，用户根本不知道它们存在。
+        # 实测：570 个视频里 386 个有坐标（显示在地图上），
+        # 另外 184 个（合计 13 GB）一个都看不见。
+        #
+        # 进待确认区后：用户能看到、能人工补录位置（视频同样能标位置），
+        # 前端也能按需截帧（`kind === 'video'` 的分支本来就齐）。
         if path.suffix.lower() in VIDEO_EXTENSIONS:
-            return None, None
+            # 即便有 fallback 也进待确认区：fallback 是给照片的兜底坐标，
+            # 套到视频上会凭空给一个「已定位」的假坐标（原代码视频一律跳过，
+            # 从没用过 fallback）——保持这个约定，只把视频变成可见待确认。
+            location = read_video_location(path)
+            return None, PhotoRecord(
+                path=path,
+                lat=0.0,
+                lon=0.0,
+                altitude=location.altitude if location else None,
+                taken_at=resolve_taken_at(
+                    path, location.taken_at if location else None
+                ),
+                kind="video",
+                source="none",
+                source_info=classify(
+                    path.name,
+                    has_exif_time=location.taken_at is not None if location else False,
+                    has_filename_time=filename_timestamp(path) is not None,
+                ),
+            )
 
         if fallback is None:
             # 既没有坐标也没法推断 → 进入待确认队列
@@ -1354,7 +1382,11 @@ class PhotoLibrary:
         (self.assets_dir / "thumbs").mkdir(parents=True, exist_ok=True)
         (self.assets_dir / "markers").mkdir(parents=True, exist_ok=True)
 
-    def _safe_prepare(self, record: PhotoRecord, name: str) -> PhotoRecord | None:
+    def _safe_prepare(
+        self,
+        record: PhotoRecord,
+        name: str,
+    ) -> PhotoRecord | None:
         """_prepare 的容错版：单张失败不该让整批崩掉。
 
         pool.map 会把异常原样抛回来，一个坏文件就能让整轮扫描失败。
@@ -1365,14 +1397,30 @@ class PhotoLibrary:
             log.warning("处理 %s 失败：%s", name, exc)
             return None
 
-    def _prepare(self, record: PhotoRecord, name: str) -> PhotoRecord | None:
-        """生成缩略图与标记图；已存在则复用。解码不出来就返回 None。"""
+    def _prepare(
+        self,
+        record: PhotoRecord,
+        name: str,
+    ) -> PhotoRecord | None:
+        """生成缩略图与标记图；已存在则复用。解码不出来就返回 None。
+
+        待确认的视频（`source == "none"`）不抽首帧（2026-12-20）：
+        用户要看到它、能给它标位置，但此刻还不需要封面 —— 前端对没有缩略图的
+        视频会画播放三角占位（`photo_map.js` 的 `video-placeholder`），够用。
+        后台给几百个视频抽帧代价很大（184 个实测 55 秒，打包版还会下载 70 MB
+        ffmpeg）。用户标完位置后它变成已定位视频（source 不再是 none），
+        那时照常抽帧。判据用 record 自身状态，不给调用方加参数——
+        这样 monkeypatch `_prepare` 的既有测试签名不受影响。
+        """
         thumbs = self.assets_dir / "thumbs"
         markers = self.assets_dir / "markers"
 
         thumb = thumbs / f"{name}.jpg"
         marker = markers / f"{name}.jpg"
         if record.kind == "video":
+            if record.source == "none":
+                # 待确认视频：不抽帧，没有缩略图也照常返回（前端有占位图）
+                return record
             # 视频没有 Pillow 能解的帧：先用 ffmpeg 抽首帧；抽不出来就保留占位，
             # 记录本身照常返回（不能像照片解码失败那样丢掉）
             if not thumb.exists():

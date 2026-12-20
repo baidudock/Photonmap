@@ -1,8 +1,8 @@
 {
   "meta": {
-    "reason": "用户要求（任务2 定位依据可视化）：分组推断 guess 新增 kind_label 字段（依据类型中文名），供前端分行显示依据类型。纯加法：既有字段全部保留，无删除或语义改动。",
+    "reason": "用户要求 ①：无 GPS 的视频进待确认区（以前被直接丢掉，界面上完全不可见）",
     "scenario": "behavior_guard@1",
-    "updated_at": "2026-12-19"
+    "updated_at": "2026-12-20"
   },
   "snapshot": {
     "first_open": {
@@ -12,9 +12,9 @@
           "album-b",
           "album-b/thumbs"
         ],
-        "groups": 3,
+        "groups": 4,
         "located": 4,
-        "pending": 2
+        "pending": 3
       },
       "folders": {
         "ok": true,
@@ -114,6 +114,25 @@
           "start": "2024-01-03 12:00:00",
           "thumb": "/files/thumbs/<key:album-b/thumbs/DSC_2002.jpg>.jpg",
           "video_count": 0
+        },
+        {
+          "count": 1,
+          "end": "",
+          "folder": "album-a",
+          "guess": null,
+          "id": "<h:album-a/VID_3001.mov>",
+          "located_members": [],
+          "members": [
+            "<key:album-a/VID_3001.mov>"
+          ],
+          "pending_count": 1,
+          "pending_members": [
+            "<key:album-a/VID_3001.mov>"
+          ],
+          "photo_count": 0,
+          "start": "",
+          "thumb": "",
+          "video_count": 1
         }
       ],
       "http": {
@@ -126,11 +145,11 @@
       },
       "loading": {
         "active": false,
-        "done": 6,
+        "done": 7,
         "finished": true,
         "ok": true,
         "started": true,
-        "total": 6
+        "total": 7
       },
       "loading_before_scan": {
         "active": false,
@@ -263,6 +282,50 @@
             "thumb": "/files/thumbs/<key:album-b/DSC_2001.jpg>.jpg",
             "time_trust": "high",
             "title": "2024-01-02 09:00:00 DSC_2001.jpg",
+            "wgs_lat": 0.0,
+            "wgs_lon": 0.0
+          },
+          {
+            "altitude": null,
+            "candidate": {
+              "confidence": "很可能",
+              "delta_seconds": 0,
+              "kind": "folder",
+              "kind_label": "同目录",
+              "lat": 30.2533333,
+              "lon": 120.1533333,
+              "source_name": "同文件夹 3 张已定位照片"
+            },
+            "candidates": [
+              {
+                "confidence": "很可能",
+                "delta_seconds": 0,
+                "kind": "folder",
+                "kind_label": "同目录",
+                "lat": 30.2533333,
+                "lon": 120.1533333,
+                "source_name": "同文件夹 3 张已定位照片"
+              }
+            ],
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/VID_3001.mov>",
+            "key": "<key:album-a/VID_3001.mov>",
+            "kind": "video",
+            "lat": 0.0,
+            "livp": false,
+            "livp_media": "",
+            "lon": 0.0,
+            "marker": "",
+            "media": "/api/transcode/<key:album-a/VID_3001.mov>",
+            "name": "VID_3001.mov",
+            "original": "api/original/<key:album-a/VID_3001.mov>",
+            "source": "none",
+            "source_kind": "unknown",
+            "status": "pending",
+            "taken_at": "",
+            "thumb": "",
+            "time_trust": "none",
+            "title": "VID_3001.mov",
             "wgs_lat": 0.0,
             "wgs_lon": 0.0
           }
@@ -493,6 +556,50 @@
             "thumb": "/files/thumbs/<key:album-b/DSC_2001.jpg>.jpg",
             "time_trust": "high",
             "title": "2024-01-02 09:00:00 DSC_2001.jpg",
+            "wgs_lat": 0.0,
+            "wgs_lon": 0.0
+          },
+          {
+            "altitude": null,
+            "candidate": {
+              "confidence": "很可能",
+              "delta_seconds": 0,
+              "kind": "folder",
+              "kind_label": "同目录",
+              "lat": 30.2510058,
+              "lon": 120.1583085,
+              "source_name": "同文件夹 3 张已定位照片"
+            },
+            "candidates": [
+              {
+                "confidence": "很可能",
+                "delta_seconds": 0,
+                "kind": "folder",
+                "kind_label": "同目录",
+                "lat": 30.2510058,
+                "lon": 120.1583085,
+                "source_name": "同文件夹 3 张已定位照片"
+              }
+            ],
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/VID_3001.mov>",
+            "key": "<key:album-a/VID_3001.mov>",
+            "kind": "video",
+            "lat": 0.0,
+            "livp": false,
+            "livp_media": "",
+            "lon": 0.0,
+            "marker": "",
+            "media": "/api/transcode/<key:album-a/VID_3001.mov>",
+            "name": "VID_3001.mov",
+            "original": "api/original/<key:album-a/VID_3001.mov>",
+            "source": "none",
+            "source_kind": "unknown",
+            "status": "pending",
+            "taken_at": "",
+            "thumb": "",
+            "time_trust": "none",
+            "title": "VID_3001.mov",
             "wgs_lat": 0.0,
             "wgs_lon": 0.0
           }
@@ -614,9 +721,9 @@
           "album-b",
           "album-b/thumbs"
         ],
-        "groups": 3,
+        "groups": 4,
         "located": 4,
-        "pending": 2
+        "pending": 3
       },
       "folders": {
         "ok": true,
@@ -716,6 +823,25 @@
           "start": "2024-01-03 12:00:00",
           "thumb": "/files/thumbs/<key:album-b/thumbs/DSC_2002.jpg>.jpg",
           "video_count": 0
+        },
+        {
+          "count": 1,
+          "end": "",
+          "folder": "album-a",
+          "guess": null,
+          "id": "<h:album-a/VID_3001.mov>",
+          "located_members": [],
+          "members": [
+            "<key:album-a/VID_3001.mov>"
+          ],
+          "pending_count": 1,
+          "pending_members": [
+            "<key:album-a/VID_3001.mov>"
+          ],
+          "photo_count": 0,
+          "start": "",
+          "thumb": "",
+          "video_count": 1
         }
       ],
       "http": {
@@ -728,11 +854,11 @@
       },
       "loading": {
         "active": false,
-        "done": 6,
+        "done": 7,
         "finished": true,
         "ok": true,
         "started": true,
-        "total": 6
+        "total": 7
       },
       "loading_before_scan": {
         "active": false,
@@ -865,6 +991,50 @@
             "thumb": "/files/thumbs/<key:album-b/DSC_2001.jpg>.jpg",
             "time_trust": "high",
             "title": "2024-01-02 09:00:00 DSC_2001.jpg",
+            "wgs_lat": 0.0,
+            "wgs_lon": 0.0
+          },
+          {
+            "altitude": null,
+            "candidate": {
+              "confidence": "很可能",
+              "delta_seconds": 0,
+              "kind": "folder",
+              "kind_label": "同目录",
+              "lat": 30.2533333,
+              "lon": 120.1533333,
+              "source_name": "同文件夹 3 张已定位照片"
+            },
+            "candidates": [
+              {
+                "confidence": "很可能",
+                "delta_seconds": 0,
+                "kind": "folder",
+                "kind_label": "同目录",
+                "lat": 30.2533333,
+                "lon": 120.1533333,
+                "source_name": "同文件夹 3 张已定位照片"
+              }
+            ],
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/VID_3001.mov>",
+            "key": "<key:album-a/VID_3001.mov>",
+            "kind": "video",
+            "lat": 0.0,
+            "livp": false,
+            "livp_media": "",
+            "lon": 0.0,
+            "marker": "",
+            "media": "/api/transcode/<key:album-a/VID_3001.mov>",
+            "name": "VID_3001.mov",
+            "original": "api/original/<key:album-a/VID_3001.mov>",
+            "source": "none",
+            "source_kind": "unknown",
+            "status": "pending",
+            "taken_at": "",
+            "thumb": "",
+            "time_trust": "none",
+            "title": "VID_3001.mov",
             "wgs_lat": 0.0,
             "wgs_lon": 0.0
           }
@@ -1095,6 +1265,50 @@
             "thumb": "/files/thumbs/<key:album-b/DSC_2001.jpg>.jpg",
             "time_trust": "high",
             "title": "2024-01-02 09:00:00 DSC_2001.jpg",
+            "wgs_lat": 0.0,
+            "wgs_lon": 0.0
+          },
+          {
+            "altitude": null,
+            "candidate": {
+              "confidence": "很可能",
+              "delta_seconds": 0,
+              "kind": "folder",
+              "kind_label": "同目录",
+              "lat": 30.2510058,
+              "lon": 120.1583085,
+              "source_name": "同文件夹 3 张已定位照片"
+            },
+            "candidates": [
+              {
+                "confidence": "很可能",
+                "delta_seconds": 0,
+                "kind": "folder",
+                "kind_label": "同目录",
+                "lat": 30.2510058,
+                "lon": 120.1583085,
+                "source_name": "同文件夹 3 张已定位照片"
+              }
+            ],
+            "folder": "album-a",
+            "full": "/files/full/<key:album-a/VID_3001.mov>",
+            "key": "<key:album-a/VID_3001.mov>",
+            "kind": "video",
+            "lat": 0.0,
+            "livp": false,
+            "livp_media": "",
+            "lon": 0.0,
+            "marker": "",
+            "media": "/api/transcode/<key:album-a/VID_3001.mov>",
+            "name": "VID_3001.mov",
+            "original": "api/original/<key:album-a/VID_3001.mov>",
+            "source": "none",
+            "source_kind": "unknown",
+            "status": "pending",
+            "taken_at": "",
+            "thumb": "",
+            "time_trust": "none",
+            "title": "VID_3001.mov",
             "wgs_lat": 0.0,
             "wgs_lon": 0.0
           }

@@ -247,7 +247,14 @@ def test_photo_row_has_size(tmp_path):
         assert row["size"] > 0
 
 
-def test_no_gps_video_not_pending_even_with_stale_thumb(tmp_path):
+def test_no_gps_video_pending_without_stale_thumb(tmp_path):
+    """无 GPS 的视频进待确认区；残留的旧缩略图不能被当成已定位封面。
+
+    2026-12-20 行为变更（用户要求 ①）：以前无 GPS 视频整个丢掉，旧测试钉的是
+    「即使有 stale thumb 也不进 pending」。现在视频要可见、可人工标位置，
+    所以改为进 pending；但原测试防的「stale thumb 误判为已定位」仍要守住——
+    因此断言 pending 里的视频 thumb 为空、不在已定位列表里。
+    """
     root = tmp_path / "media"
     write_mov(root / "clip.mov", 0, 0, with_location=False)
     workdir = tmp_path / "work"
@@ -257,7 +264,12 @@ def test_no_gps_video_not_pending_even_with_stale_thumb(tmp_path):
         directory.mkdir(parents=True, exist_ok=True)
         Image.new("RGB", (16, 16), (5, 5, 5)).save(directory / f"{key}.jpg")
     with _running(root, tmp_path) as (server, base):
-        assert _get_json(base, "/api/photos")["pending"] == []
+        data = _get_json(base, "/api/photos")
+        assert data["photos"] == [], "无 GPS 视频不该出现在已定位列表"
+        assert len(data["pending"]) == 1, "无 GPS 视频要进待确认区"
+        row = data["pending"][0]
+        assert row["kind"] == "video"
+        assert not row.get("thumb"), "残留的旧缩略图不能当成待确认视频的封面"
 
 
 def test_video_thumbnail_generated_by_ffmpeg(tmp_path):
