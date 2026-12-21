@@ -44,6 +44,8 @@ EXPECTED_POST = {
     "/api/trash/restore", "/api/trash/purge", "/api/trash/purge-all",
     "/api/ai/locate", "/api/bye", "/api/folders", "/api/browse",
     "/api/geofiles", "/api/geofiles/upload",
+    # 批量 AI 识别（2026-12-21）：一次给多张待确认照片猜地名
+    "/api/ai/locate-batch",
 }
 
 
