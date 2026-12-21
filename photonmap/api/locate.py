@@ -17,6 +17,63 @@ from .common import _server_dep, encode_full_image
 log = logging.getLogger("photonmap.server")
 
 
+# 批量 AI 识别一次最多处理多少张。
+#
+# 每张都要把照片发给外部模型、再走地理编码，既花钱也花时间
+# （实测单张几秒）。不设上限的话，误点「整簇」碰上几百张照片
+# 就会发出几百次请求 —— 用户只想要几个候选，账单却是几百张。
+# 30 张大约几分钟，是可感知但可接受的量级；超了就提示分批。
+MAX_AI_BATCH = 30
+
+
+def recognize_one(library, geocoder, key: str) -> tuple[list[str], list[dict]]:
+    """识别一张照片，返回 (模型给的地名, 已解析成坐标的地点)。
+
+    这是单张与批量共用的核心：两条路走同一套「压缩 → 模型猜地名 →
+    地理编码反查」链路，口径不会分叉。
+
+    **不写库** —— 批量要一次性提交所有结果（见 set_ai_suggestions_batch），
+    逐张写会触发 N 次全量重索引，几千张的目录会卡几分钟。
+    异常由调用方决定怎么处理：单张转成 HTTP 错误，批量记成这一张失败、
+    其它照常继续。
+    """
+    from .. import ai
+
+    source = library.source_of(key)
+    if source is None:
+        raise FileNotFoundError(key)
+
+    image = encode_full_image(source)
+
+    context = ""
+    row = next(
+        (r for r in library.rows()["photos"] if r["key"] == key), None
+    )
+    if row and row.get("taken_at"):
+        context = f"拍摄时间 {row['taken_at']}，文件名 {row['name']}"
+
+    suggestions = ai.suggest_places(image, context=context)
+
+    places: list[dict] = []
+    for name in suggestions:
+        try:
+            found = geocoder.search(name, limit=1)
+        except Exception as exc:  # noqa: BLE001 —— 地理编码挂了不影响地名结果
+            log.warning("地名解析失败 %s: %s", name, exc)
+            found = []
+        if not found:
+            continue
+        places.append(
+            {
+                "name": name,
+                "lat": found[0]["lat"],
+                "lon": found[0]["lon"],
+                "label": found[0].get("label") or name,
+            }
+        )
+    return suggestions, places
+
+
 class LocateApi:
     """定位相关：签发令牌、确认候选、批量定位、AI 猜地名、关闭服务。"""
 
@@ -329,44 +386,11 @@ class LocateApi:
             return
 
         try:
-            image = encode_full_image(source)
-        except Exception as exc:
-            log.warning("准备图片失败 %s: %s", source.name, exc)
-            self.send_error(500, "Internal Server Error")
-            return
-
-        context = ""
-        row = next(
-            (r for r in self.server.library.rows()["photos"] if r["key"] == key), None
-        )
-        if row and row.get("taken_at"):
-            context = f"拍摄时间 {row['taken_at']}，文件名 {row['name']}"
-
-        try:
-            suggestions = ai.suggest_places(image, context=context)
+            suggestions, places = recognize_one(self.server.library, self.server.geocoder, key)
         except Exception as exc:
             log.warning("AI 识别失败: %s", exc)
             self.send_error(502, f"AI request failed: {exc}".encode("latin-1", "replace")[:200])
             return
-
-        # 地名 → 坐标。查不到就只给地名，让用户自己搜。
-        places: list[dict] = []
-        for name in suggestions:
-            try:
-                found = self.server.geocoder.search(name, limit=1)
-            except Exception as exc:  # noqa: BLE001 —— 地理编码挂了不影响地名结果
-                log.warning("地名解析失败 %s: %s", name, exc)
-                found = []
-            if not found:
-                continue
-            places.append(
-                {
-                    "name": name,
-                    "lat": found[0]["lat"],
-                    "lon": found[0]["lon"],
-                    "label": found[0].get("label") or name,
-                }
-            )
 
         # 写进库：下一次建行时这些地名会作为候选出现
         if places:
@@ -386,6 +410,101 @@ class LocateApi:
                 "places": places,
             }
         )
+
+    def _handle_ai_locate_batch(self) -> None:
+        """批量 AI 识别：一次给多张照片猜地名。
+
+        与单张端点（/api/ai/locate）是**并存**的两条路，单张的行为完全不变。
+        这里只为「一次处理一批」而存在，主要差别：
+        - 串行处理，不打并发 —— 外部模型有速率限制，并发只会一起失败；
+        - 一张失败不拖垮整批，失败原因逐个记下来返回；
+        - 全部识别完**一次性**写库，只重建一次索引（逐张写会卡几分钟）。
+
+        没有做成一个后台任务：识别要花几分钟，但用户需要看到「哪张成功、
+        哪张失败」，同步返回一份逐张结果最直接；前端在等待期间显示进度提示。
+        """
+        from .. import ai
+
+        payload = self._read_json()
+        if payload is None:
+            return
+        if payload.get("session") != self.server.session:
+            self.send_error(409, "Stale Session")
+            return
+
+        raw_keys = payload.get("keys")
+        if not isinstance(raw_keys, list) or not raw_keys:
+            self.send_error(400, "Bad Request")
+            return
+        # 去重且只留字符串，防止同一个 key 被识别多次（白花钱）
+        keys: list[str] = []
+        for item in raw_keys:
+            if isinstance(item, str) and item and item not in keys:
+                keys.append(item)
+        if not keys:
+            self.send_error(400, "Bad Request")
+            return
+        if len(keys) > MAX_AI_BATCH:
+            self._send_error_json(
+                400, f"一次最多识别 {MAX_AI_BATCH} 张，请分批操作"
+            )
+            return
+
+        ok, reason = ai.available()
+        if not ok:
+            self.send_error(501, reason.encode("latin-1", "replace")[:200])
+            return
+
+        library = self.server.library
+        # 只认当前库里的照片，且不认已定位的（已定位的不需要猜地名）
+        pending_keys = {row["key"] for row in library.rows()["pending"]}
+        recognized: dict[str, list[tuple[float, float, str]]] = {}
+        results: list[dict] = []
+        succeeded = 0
+        failed = 0
+
+        for key in keys:
+            if key not in pending_keys:
+                results.append({"key": key, "ok": False, "error": "照片不存在或已定位"})
+                failed += 1
+                continue
+            source = library.source_of(key)
+            name = source.name if source is not None else key
+            try:
+                suggestions, places = recognize_one(library, self.server.geocoder, key)
+            except Exception as exc:  # noqa: BLE001 —— 一张失败不能拖垮整批
+                log.warning("批量 AI 识别失败 %s: %s", key, exc)
+                results.append({"key": key, "name": name, "ok": False, "error": str(exc)[:120]})
+                failed += 1
+                continue
+            if places:
+                recognized[key] = [(p["lat"], p["lon"], p["name"]) for p in places]
+                succeeded += 1
+            else:
+                failed += 1
+            results.append({
+                "key": key,
+                "name": name,
+                "ok": bool(places),
+                "suggestions": suggestions,
+                "places": places,
+                "error": "" if places else "没认出地点线索，或地名解析不到坐标",
+            })
+            print(
+                f"[{time.strftime('%H:%M:%S')}] 批量 AI：{name} → {suggestions}",
+                flush=True,
+            )
+
+        # 一次性写库：N 张只重建一次索引
+        changed = library.set_ai_suggestions_batch(recognized)
+        self._send_json({
+            "ok": True,
+            "total": len(keys),
+            "succeeded": succeeded,
+            "failed": failed,
+            "changed": changed,
+            "results": results,
+        })
 
     def _handle_bye(self) -> None:
         """页面关了（sendBeacon）：给启动器一个关停信号。

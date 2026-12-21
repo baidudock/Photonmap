@@ -555,6 +555,8 @@ class LiveHandler(
                 self._handle_trash_purge_all()
             elif path == "/api/ai/locate":
                 self._handle_ai_locate()
+            elif path == "/api/ai/locate-batch":
+                self._handle_ai_locate_batch()
             elif path == "/api/bye":
                 self._handle_bye()
             elif path == "/api/folders":

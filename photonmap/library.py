@@ -976,6 +976,51 @@ class PhotoLibrary:
             self._version += 1
         return True
 
+    def set_ai_suggestions_batch(
+        self, suggestions: dict[str, list[tuple[float, float, str]]]
+    ) -> int:
+        """一次写入多张照片的 AI 建议，**只重索引一次**。
+
+        逐张调用 set_ai_suggestions() 的话，每张都要 _reindex() 一次 ——
+        几千张的目录里一次重建要好几秒，批量识别 30 张就是几分钟纯等待。
+        这里把所有结果收齐后一次性换上，只重建一次。
+
+        返回真正改动的张数（内容一样的跳过，不涨版本号）。
+        """
+        if not suggestions:
+            return 0
+        normalized: dict[str, list[tuple[float, float, str]]] = {}
+        for key, places in suggestions.items():
+            normalized[key] = [
+                (round(float(lat), 7), round(float(lon), 7), str(name))
+                for lat, lon, name in places
+            ]
+
+        with self._lock:
+            changed = {
+                key: places
+                for key, places in normalized.items()
+                if self._ai_suggestions.get(key) != places
+            }
+            if not changed:
+                return 0
+            for key, places in changed.items():
+                if places:
+                    self._ai_suggestions[key] = places
+                else:
+                    self._ai_suggestions.pop(key, None)
+            located = list(self._located_records)
+            pending = [
+                (record, asset_key(record.path)) for record in self._pending_records
+            ]
+            names = {k: e["name"] for k, e in self._entries.items()}
+        # 重活在锁外算（算证据索引要几秒），算完再回锁里换上
+        result = self._reindex(located, pending, names)
+        with self._lock:
+            self._apply_index(result)
+            self._version += 1
+        return len(changed)
+
     def remove_keys(self, keys) -> list[PhotoRecord]:
         """把指定的照片**从索引里定点摘掉**，不重扫整个目录。
 
