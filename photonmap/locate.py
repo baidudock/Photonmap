@@ -44,6 +44,32 @@ def read_sidecar(photo_path: Path) -> tuple[float, float] | None:
     return lat, lon
 
 
+def read_sidecar_full(photo_path: Path) -> dict | None:
+    """读旁车文件的完整内容；没有或损坏时返回 None。
+
+    与 :func:`read_sidecar` 的区别：那个只给坐标（给定位推断用），
+    这个连 ``source`` / ``updated_at`` 一起给（备份与恢复要保留出处）。
+    新增函数，不改既有读取路径的语义。
+    """
+    path = sidecar_path(photo_path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        lat = float(data["lat"])
+        lon = float(data["lon"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    if not isinstance(data, dict):
+        return None
+    return {
+        "lat": lat,
+        "lon": lon,
+        "source": str(data.get("source") or "manual"),
+        "updated_at": str(data.get("updated_at") or ""),
+    }
+
+
 def write_sidecar(photo_path: Path, lat: float, lon: float, source: str = "manual") -> Path:
     """把坐标写进旁车文件。"""
     path = sidecar_path(photo_path)

@@ -36,6 +36,8 @@ EXPECTED_GET = {
     "/api/loading",
     # AI 可用性：import anthropic 要好几秒，服务端在后台算，页面查这个
     "/api/ai",
+    # 定位数据备份导出（2026-12-21）
+    "/api/location-backup",
 }
 
 EXPECTED_POST = {
@@ -46,6 +48,8 @@ EXPECTED_POST = {
     "/api/geofiles", "/api/geofiles/upload",
     # 批量 AI 识别（2026-12-21）：一次给多张待确认照片猜地名
     "/api/ai/locate-batch",
+    # 定位数据备份恢复（2026-12-21）
+    "/api/location-backup/restore",
 }
 
 

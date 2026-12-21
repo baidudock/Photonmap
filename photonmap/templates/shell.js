@@ -229,6 +229,101 @@ document.getElementById('settings-save').addEventListener('click', function () {
   setTimeout(function () { settingsHint.textContent = ''; }, 3000);
 });
 
+/* ------------------------------------------------- 定位数据备份 / 恢复 */
+
+/* 生成一份 JSON 文件下载。文件名带日期，方便留好几份、不会互相覆盖。 */
+function downloadLocationBackup(data) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  const now = new Date();
+  const pad = function (n) { return String(n).padStart(2, '0'); };
+  const stamp = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate());
+  anchor.href = url;
+  anchor.download = 'photonmap-location-backup-' + stamp + '.json';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  return anchor.download;
+}
+
+/* 把备份交给服务端写回旁车文件。路径匹配只在服务端做，
+   前端只负责把用户选的文件原样送过去 + 带上当前会话。 */
+async function postLocationBackup(data, overwrite) {
+  const res = await fetch('/api/location-backup/restore', {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({}, data, {
+      session: SESSION,
+      overwrite: !!overwrite,
+    })),
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return await res.json();
+}
+
+const backupHint = document.getElementById('backup-hint');
+
+document.getElementById('backup-export').addEventListener('click', async function () {
+  const button = this;
+  button.disabled = true;
+  try {
+    const res = await fetch('/api/location-backup', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (data.format !== 'photonmap-location-backup') throw new Error('备份格式不对');
+    const name = downloadLocationBackup(data);
+    backupHint.textContent = '已导出 ' + data.count + ' 条标定 → ' + name;
+    PhotoMap.toast('已导出 ' + data.count + ' 条定位标定');
+  } catch (err) {
+    backupHint.textContent = '导出失败：' + err.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.getElementById('backup-restore').addEventListener('click', async function () {
+  const button = this;
+  const fileEl = document.getElementById('backup-restore-file');
+  const file = fileEl.files && fileEl.files[0];
+  if (!file) { backupHint.textContent = '请先选择备份文件。'; return; }
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch (err) {
+    backupHint.textContent = '不是合法的 JSON 文件。';
+    return;
+  }
+  if (!data || data.format !== 'photonmap-location-backup' || !Array.isArray(data.entries)) {
+    backupHint.textContent = '不是 PhotonMap 定位备份文件。';
+    return;
+  }
+  const overwrite = document.getElementById('backup-overwrite').checked;
+  if (overwrite && !window.confirm(
+    '已勾选「覆盖已有的标定」：当前已有的定位结果会被备份里的坐标替换。\n确定继续？'
+  )) return;
+  button.disabled = true;
+  backupHint.textContent = '正在恢复 ' + data.entries.length + ' 条…';
+  try {
+    const result = await postLocationBackup(data, overwrite);
+    let text = '恢复 ' + result.restored + ' 条';
+    if (result.skipped) text += '，跳过已有 ' + result.skipped + ' 条';
+    if (result.missing) text += '，当前目录找不到 ' + result.missing + ' 条';
+    if (result.ambiguous) text += '，匹配不唯一 ' + result.ambiguous + ' 条';
+    if (result.invalid) text += '，不合法 ' + result.invalid + ' 条';
+    backupHint.textContent = text + '。';
+    PhotoMap.toast(text);
+    /* 恢复写的是旁车文件，服务端已局部刷新索引；这里拉一次增量让界面同步 */
+    await refreshNow();
+  } catch (err) {
+    backupHint.textContent = '恢复失败：' + err.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
 /* ---------------------------------------------------------------- 地址搜索 */
 
 const geoInput = document.getElementById('geo-search');

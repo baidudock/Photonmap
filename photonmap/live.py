@@ -31,6 +31,7 @@ from PIL import Image
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from . import coords
+from .api.backup import BackupApi
 from .api.common import (
     AMAP_TILES,
     ENGINES,
@@ -335,6 +336,7 @@ class LiveHandler(
     GeofilesApi,
     TrashApi,
     GeocodeApi,
+    BackupApi,
     BaseHTTPRequestHandler,
 ):
     """处理页面、照片列表与静态资源。
@@ -454,6 +456,9 @@ class LiveHandler(
                 # 后台加载进度：启动时照片目录大，扫描在后台跑，
                 # 页面靠这个显示「已加载 N/M 张，可以先看」。
                 self._send_json(self._loading_payload())
+            elif path == "/api/location-backup":
+                # 定位数据（旁车文件）备份：用户主动点时才会走到这里
+                self._backup_export()
             elif path.startswith("/files/full/"):
                 self._send_full(path[len("/files/full/"):])
             elif path.startswith("/files/"):
@@ -557,6 +562,8 @@ class LiveHandler(
                 self._handle_ai_locate()
             elif path == "/api/ai/locate-batch":
                 self._handle_ai_locate_batch()
+            elif path == "/api/location-backup/restore":
+                self._backup_restore()
             elif path == "/api/bye":
                 self._handle_bye()
             elif path == "/api/folders":

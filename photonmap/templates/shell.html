@@ -227,7 +227,8 @@
   .folder-actions { display: flex; gap: 6px; padding: 6px 0 2px; }
   .folder-actions button { padding: 5px 10px; font-size: 12px; font-family: inherit;
                            background: #1d242b; color: #e8eaed; border: 1px solid #2f3740;
-                           border-radius: 4px; cursor: pointer; }
+                           border-radius: 4px; cursor: pointer; white-space: nowrap; }
+  .folder-actions input[type="file"] { flex: 1; min-width: 0; width: auto; font-size: 11px; }
   #folder-apply { background: #1d4e86; border-color: #6ea8fe; color: #fff; }
 
   /* 选文件夹的弹窗 */
@@ -652,6 +653,25 @@
         <button type="button" id="folder-apply">应用</button>
       </div>
       <div class="hint" id="folder-hint">可以添加多个文件夹一起看；应用后页面会重新加载。</div>
+    </details>
+
+    <!-- 定位数据备份（2026-12-21）：人工标定的坐标散落在照片旁的
+         .photonmap.json 里，换机/重装最容易丢。默认收起，不点不占地方。 -->
+    <details class="settings-block" id="backup-block">
+      <summary>定位数据备份</summary>
+      <div class="hint">备份只含人工标定的坐标与相对路径，不含照片本身。换机或重装前导出，之后在这里恢复。</div>
+      <div class="folder-actions">
+        <button type="button" id="backup-export">导出备份</button>
+      </div>
+      <label class="check">
+        <input type="checkbox" id="backup-overwrite" />
+        覆盖已有的标定（默认只补缺失的）
+      </label>
+      <div class="folder-actions">
+        <input type="file" id="backup-restore-file" accept=".json,application/json" />
+        <button type="button" id="backup-restore">恢复备份</button>
+      </div>
+      <div class="hint" id="backup-hint"></div>
     </details>
 
   </div>
