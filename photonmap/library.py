@@ -1797,6 +1797,16 @@ class PhotoLibrary:
         """
         return self.rows_snapshot(coord_system)[2]
 
+    def rows_stamp(self) -> tuple[int, int]:
+        """只取版本号与数据代号，不拷贝任何行。
+
+        给「内容没变就短路」的轮询用：几千张照片时，连 ``rows_snapshot``
+        里那两份列表拷贝都要几毫秒，每两秒做一次纯属浪费。
+        两个值在同一把锁里取，保证看到的是同一时刻的状态。
+        """
+        with self._lock:
+            return self._version, self._rows_token
+
     def rows_snapshot(self, coord_system: str | None = None) -> tuple[int, int, dict]:
         """取照片数据，同时给出版本号与数据代号。
 

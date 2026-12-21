@@ -81,6 +81,27 @@ class PhotosApi:
         if isinstance(known_raw, dict):
             known = {str(k): str(v) for k, v in known_raw.items()}
 
+        # 可选短路（2026-12-21）：客户端带上上次的数据代号，内容没变就只回
+        # 一个极小的响应，连 {key: 摘要} 都不用来回传。
+        # 只在「没带 known、带了合法 if_token」时生效 —— 老协议一字未动。
+        # _rows_token 在行内容任何变化时加一，所以 token 相同必然意味着
+        # 所有行摘要相同，不需要再逐行算一遍。
+        if_token = payload.get("if_token")
+        if known is None and isinstance(if_token, int) and not isinstance(if_token, bool):
+            version, token = self.server.library.rows_stamp()
+            system_out = system or self.server.library.coord_system
+            self._send_json(
+                {
+                    "unchanged": if_token == token,
+                    "token_mismatch": if_token != token,
+                    "version": version,
+                    "token": token,
+                    "session": self.server.session,
+                    "system": system_out,
+                }
+            )
+            return
+
         version, token, delta = self.server.library.rows_delta(system, known)
         body = {
             "version": version,

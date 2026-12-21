@@ -151,3 +151,101 @@ def test_delta_requires_json_content_type(photo_dir, tmp_path):
             assert err.code == 415
         else:
             raise AssertionError("非 JSON 的请求应当被拒")
+
+
+# -- 数据代号短路（2026-12-21） ------------------------------------------
+# 老协议每轮仍要传整个 {key: 摘要}，5000 张时上下行各约 210KB。
+# 服务端已有 _rows_token（行内容任何变化才加一），借它做「没变就别传」：
+# 只在「没带 known、带了合法 if_token」时生效，老协议一字未动。
+
+
+def _shortcut(base: str, if_token, system="wgs84"):
+    payload = {"if_token": if_token, "system": system}
+    with _post_json(base, "/api/photos/delta", payload) as res:
+        return json.loads(res.read().decode("utf-8"))
+
+
+def test_token_shortcut_returns_tiny_response(photo_dir, tmp_path):
+    """内容没变时只回一句「没变」，不回摘要字典、不回照片列表。"""
+    with _running(photo_dir, tmp_path) as (server, base):
+        first = _delta(base)
+        token = first["token"]
+        data = _shortcut(base, token)
+        assert data["unchanged"] is True
+        assert data["token_mismatch"] is False
+        assert "digests" not in data
+        assert "changed" not in data
+        assert "photos" not in data
+        assert data["token"] == token
+        assert data["version"] == first["version"]
+        assert len(json.dumps(data).encode("utf-8")) < 300, "短路响应应当极小"
+
+
+def test_token_mismatch_when_rows_changed(photo_dir, tmp_path):
+    """行内容变了，短路要如实告知并给出新代号（前端据此立刻拉增量）。"""
+    write_gps_photo(photo_dir / "a.jpg", 30.1, 120.1)
+    with _running(photo_dir, tmp_path) as (server, base):
+        first = _delta(base)
+        old_token = first["token"]
+
+        write_gps_photo(photo_dir / "a.jpg", 31.5, 121.5)
+        server.library.refresh()
+
+        data = _shortcut(base, old_token)
+        assert data["token_mismatch"] is True
+        assert data["unchanged"] is False
+        assert data["token"] != old_token
+        # 告知归告知，不含数据；前端下一发用 known 只拉变化的那一行
+        assert "changed" not in data
+        assert "digests" not in data
+
+
+def test_shortcut_is_an_order_of_magnitude_smaller(photo_dir, tmp_path):
+    """这才是改动的全部意义：无变化时比摘要增量再省一个量级。"""
+    for i in range(60):
+        write_gps_photo(photo_dir / f"p{i}.jpg", 30.0 + i * 0.01, 120.0 + i * 0.01)
+    with _running(photo_dir, tmp_path) as (server, base):
+        full = _delta(base)
+        known = full["digests"]
+        digest_delta = _delta(base, known)
+        shortcut = _shortcut(base, full["token"])
+        digest_size = len(json.dumps(digest_delta, ensure_ascii=False).encode("utf-8"))
+        short_size = len(json.dumps(shortcut, ensure_ascii=False).encode("utf-8"))
+        assert short_size < digest_size / 10, (
+            f"短路 {short_size} 字节 vs 摘要增量 {digest_size} 字节，省得不够"
+        )
+
+
+def test_known_takes_precedence_over_if_token(photo_dir, tmp_path):
+    """同时带 known 与 if_token 时走老协议 —— 老客户端的行为不能被改变。"""
+    with _running(photo_dir, tmp_path) as (server, base):
+        first = _delta(base)
+        payload = {
+            "known": first["digests"],
+            "if_token": first["token"],
+            "system": "wgs84",
+        }
+        with _post_json(base, "/api/photos/delta", payload) as res:
+            data = json.loads(res.read().decode("utf-8"))
+        assert "unchanged" not in data
+        assert "changed" in data
+        assert data["digests"] == first["digests"]
+
+
+def test_invalid_if_token_falls_back_to_full(photo_dir, tmp_path):
+    """代号不是整数时当它不存在，按首次加载给全量。"""
+    with _running(photo_dir, tmp_path) as (server, base):
+        for bad in ("0", True, None, 1.5):
+            payload = {"if_token": bad, "system": "wgs84"}
+            with _post_json(base, "/api/photos/delta", payload) as res:
+                data = json.loads(res.read().decode("utf-8"))
+            assert "photos" in data, f"if_token={bad!r} 应回退全量"
+            assert "unchanged" not in data
+
+
+def test_rows_stamp_matches_snapshot_without_copying(photo_dir, tmp_path):
+    """轻量取号与 rows_snapshot 看到的是同一时刻的 (version, token)。"""
+    with _running(photo_dir, tmp_path) as (server, base):
+        library = server.library
+        version, token, _ = library.rows_snapshot()
+        assert library.rows_stamp() == (version, token)

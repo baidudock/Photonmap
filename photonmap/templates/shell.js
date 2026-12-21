@@ -70,6 +70,9 @@ let version = -1;
 /* 已经收到的行的内容摘要 {key: 摘要}：增量拉取时发给服务端，
    服务端只回「变了的」和「没了的」。null 表示还没拿到过，走全量。 */
 let knownDigests = null;
+/* 上次响应里的数据代号：内容没变时用它短路，不必再传整个摘要字典。
+   null 表示还没拿到过（首次加载走全量）。 */
+let knownToken = null;
 /* 默认打开高德（混合底图）；高德不可用时退回第一个可用引擎 */
 const PREFERRED_ENGINE = 'amap';
 let currentEngine = (function () {
@@ -4464,12 +4467,22 @@ function handleVideoThumb(key, thumb, marker) {
   postToFrame({ type: 'photonmap:thumb-ready', key: key, thumb: thumb, marker: marker });
 }
 
-async function refreshNow() {
+async function refreshNow(skipTokenCheck) {
   /* 增量拉取：把手上已有的 {key: 摘要} 发给服务端，只要差异。
-     几千张照片的全量 JSON 有好几 MB，每两秒传一遍就是几 MB 的来回。 */
-  const body = knownDigests
-    ? JSON.stringify({ known: knownDigests, system: PHOTO_SYSTEM })
-    : JSON.stringify({ system: PHOTO_SYSTEM });
+     几千张照片的全量 JSON 有好几 MB，每两秒传一遍就是几 MB 的来回。
+
+     再往前一步：内容没变时连摘要字典都不必传。服务端有个数据代号
+     （行内容任何变化才加一），带上它就能让服务端回一句「没变」。
+     5000 张时摘要字典约 210KB，上下行各一趟；短路后只剩几十字节。
+     老协议（带 known）仍然保留：代号对不上时用它只拉变化的那几行。 */
+  let body;
+  if (!skipTokenCheck && knownToken !== null && knownDigests) {
+    body = JSON.stringify({ if_token: knownToken, system: PHOTO_SYSTEM });
+  } else {
+    body = knownDigests
+      ? JSON.stringify({ known: knownDigests, system: PHOTO_SYSTEM })
+      : JSON.stringify({ system: PHOTO_SYSTEM });
+  }
 
   const res = await fetch('/api/photos/delta', {
     method: 'POST',
@@ -4479,7 +4492,15 @@ async function refreshNow() {
   });
   const data = await res.json();
 
+  if (typeof data.token === 'number') knownToken = data.token;
   if (data.digests) knownDigests = data.digests;
+
+  /* 内容变了但这次没带 known：立刻用已有摘要再拉一次增量，
+     不等下一个轮询周期（否则用户要多等两秒才看到变化）。 */
+  if (data.token_mismatch) {
+    await refreshNow(true);
+    return;
+  }
 
   /* 全量：服务端第一次没收到 known，直接给了完整列表 */
   if (data.photos) {
