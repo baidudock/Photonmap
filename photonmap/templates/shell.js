@@ -2275,6 +2275,13 @@ function renderGroups() {
       function () { applyKeysAssign(info.keys); }, info.pending === 0);
     addAction('整簇同点', '这一组待确认的照片钉在同一个点',
       function () { openLocateMany(info.keys); }, info.pending === 0);
+    /* 批量 AI 识别：只在 AI 可用、且这一组有待确认照片时出现。
+       默认（没装 AI 依赖 / 没配凭据）界面上完全没有这个按钮 ——
+       既有功能与默认界面不变。 */
+    if (AI_AVAILABLE && info.pending > 0) {
+      addAction('AI 识别整组', '把这一组待确认的照片发给 AI 猜地名（会产生 API 用量）',
+        function () { batchRecognize(info.keys, info.title); }, false);
+    }
     /* 平移按「簇内相对位置」算，只在单个时间簇上有意义 */
     if (info.kind === 'time') {
       addAction('整簇平移', '整簇平移到指定位置，组内相对位置不变',
@@ -3246,6 +3253,68 @@ document.getElementById('locate-ai').addEventListener('click', async function ()
     button.textContent = original;
   }
 });
+
+/* 批量 AI 识别（2026-12-19）。
+   * 只给「待确认」的照片猜地名 —— 已定位的不需要猜；
+   * 一次最多 30 张（与服务端 MAX_AI_BATCH 一致），多了提示分批；
+   * 识别前必须确认：每张照片都会发给外部模型，会产生 API 费用。
+   这条是 opt-in 的显式操作，不点不发 —— 与 README 的隐私承诺一致。 */
+async function batchRecognize(keys, sourceLabel) {
+  const pending = PENDING.filter(function (p) { return keys.indexOf(p.key) >= 0; });
+  if (!pending.length) {
+    PhotoMap.toast('这一组没有待确认的照片');
+    return;
+  }
+  const limit = 30;
+  if (pending.length > limit) {
+    PhotoMap.toast('一次最多识别 ' + limit + ' 张，请分批操作');
+    return;
+  }
+  const tip =
+    '把「' + (sourceLabel || '选中的') + '」这 ' + pending.length + ' 张照片发给 AI 识别地名？\n\n' +
+    '· 每张照片都会压缩后上传到外部模型，会产生 API 用量费用；\n' +
+    '· 不点这一步不会上传任何照片；\n' +
+    '· 识别结果只是候选，仍需你确认后才写进照片。';
+  if (!window.confirm(tip)) return;
+
+  const buttonText = 'AI 识别中…';
+  const holder = document.getElementById('activity-text');
+  const previous = holder ? holder.textContent : '';
+  if (holder) holder.textContent = '正在识别 ' + pending.length + ' 张照片的地名，请稍候…';
+  try {
+    const res = await fetch('/api/ai/locate-batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        keys: pending.map(function (p) { return p.key; }),
+        session: SESSION
+      })
+    });
+    if (!res.ok) {
+      const detail = await res.text();
+      throw new Error('HTTP ' + res.status + ' ' + detail.slice(0, 120));
+    }
+    const data = await res.json();
+    const failed = data.failed || 0;
+    const succeeded = data.succeeded || 0;
+    if (succeeded) {
+      /* 候选列表里多了「AI 识别地名」这类，拉一次新数据让它们出现 */
+      await refreshNow();
+    }
+    if (failed) {
+      const bad = (data.results || []).filter(function (r) { return !r.ok; });
+      const names = bad.slice(0, 3).map(function (r) { return r.name || r.key; });
+      PhotoMap.toast('识别完成：' + succeeded + ' 张成功，' + failed + ' 张失败' +
+        (names.length ? '（' + names.join('、') + (bad.length > 3 ? '…' : '') + '）' : ''));
+    } else {
+      PhotoMap.toast('已识别 ' + succeeded + ' 张照片的地名');
+    }
+  } catch (err) {
+    PhotoMap.toast('批量识别失败：' + err.message);
+  } finally {
+    if (holder) holder.textContent = previous;
+  }
+}
 
 locateSearch.addEventListener('keydown', function (event) {
   if (event.key !== 'Enter') return;
@@ -4466,6 +4535,10 @@ function probeAi(triesLeft) {
         AI_AVAILABLE = true;
         const btn = document.getElementById('locate-ai');
         if (btn) btn.hidden = false;
+        /* 分组行里的「AI 识别整组」按钮是渲染时按 AI_AVAILABLE 决定
+           要不要画的，探测完成得重画一次才会出现 —— 否则后台探测
+           虽然成功，界面上却一直看不到批量入口。 */
+        renderGroups();
       }
       if (!data.ready && !AI_AVAILABLE && triesLeft > 0) {
         setTimeout(function () { probeAi(triesLeft - 1); }, 1500);
