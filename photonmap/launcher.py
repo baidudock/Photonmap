@@ -135,10 +135,41 @@ def _load_saved_folders() -> list[Path]:
     return result
 
 
-def _save_folders(folders) -> None:
-    payload = {"folders": [str(Path(item)) for item in folders]}
+def _load_saved_excludes() -> list[Path]:
+    """上次在设置里排除的子文件夹（都还存在才用）。"""
+    try:
+        data = json.loads(_config_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    items = data.get("exclude_dirs") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    result: list[Path] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        path = Path(item)
+        if path.is_dir() and path not in result:
+            result.append(path)
+    return result
+
+
+def _save_folders(folders, exclude_dirs=None) -> None:
+    """保存照片目录与排除的子文件夹。
+
+    `exclude_dirs=None` 时保留 launcher.json 里已有的排除项，
+    这样既有的调用方（只传 folders）不会把用户设置抹掉。
+    """
     try:
         path = _config_path()
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+        payload = dict(old) if isinstance(old, dict) else {}
+        payload["folders"] = [str(Path(item)) for item in folders]
+        if exclude_dirs is not None:
+            payload["exclude_dirs"] = [str(Path(item)) for item in exclude_dirs]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     except OSError:
@@ -161,6 +192,7 @@ class LauncherServer:
         workdir: Path | None = None,
         poll_seconds: float = 2.0,
         progress=None,
+        exclude_dirs=None,
     ) -> None:
         roots = [Path(item) for item in (root if isinstance(root, (list, tuple)) else [root])]
         missing = [item for item in roots if not item.exists()]
@@ -178,6 +210,7 @@ class LauncherServer:
             port=self._port,
             poll_ms=int(self._poll_seconds * 1000),
             progress=progress,
+            exclude_dirs=[Path(item) for item in (exclude_dirs or [])],
             # 目录大时不等全部扫完：服务先起来，照片在后台陆续出现。
             # 以前要等所有缩略图生成完才建服务 —— 几千张的目录用户只能
             # 对着一个打不开的窗口干等。
@@ -288,12 +321,18 @@ def _boot(
     state: dict,
     on_done,
     workdir: Path | None = None,
+    exclude_dirs=None,
 ) -> threading.Thread:
     """后台线程里建服务；结果写进 state，最后调 on_done()（可能在工作线程里）。"""
 
     def worker() -> None:
         try:
-            server = LauncherServer(root_path, workdir=workdir, progress=progress)
+            server = LauncherServer(
+                root_path,
+                workdir=workdir,
+                progress=progress,
+                exclude_dirs=exclude_dirs,
+            )
             server.start()
         except Exception as exc:
             state["error"] = exc
@@ -451,7 +490,7 @@ def run_gui(root_path, initial_open: bool = True) -> None:
             return
         root.after(1000, monitor, launcher_server, ready_at, saved)
 
-    _boot(roots, report, state, lambda: None)
+    _boot(roots, report, state, lambda: None, exclude_dirs=_load_saved_excludes())
     root.after(200, poll)
     root.mainloop()
 

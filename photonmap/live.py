@@ -210,6 +210,12 @@ class _PhotosCache:
         self._size = 0
         self._lock = threading.Lock()
 
+    def clear(self) -> None:
+        """换库时清掉旧库的响应：新库的 _rows_token 也从 0 起，不清会命中旧数据。"""
+        with self._lock:
+            self._items.clear()
+            self._size = 0
+
     def get(self, system: str, token: int) -> bytes | None:
         with self._lock:
             item = self._items.get(system)
@@ -956,6 +962,9 @@ class LiveServer(ThreadingHTTPServer):
         self.last_activity = time.monotonic()
         self.bye_at: float | None = None
         self.library = library
+        # 用户排除的子文件夹（设置里选的，持久化在 launcher.json）。
+        # switch_roots 换目录时要继续带着它，不能一换就恢复全扫。
+        self.exclude_dirs = list(getattr(library, "exclude_dirs", []))
         self.assets_dir = Path(assets_dir)
         self.shell = shell
         self.full_cache = full_cache
@@ -1083,7 +1092,9 @@ class LiveServer(ThreadingHTTPServer):
             time.sleep(0.02)
         return False
 
-    def switch_roots(self, roots: list[Path]) -> None:
+    def switch_roots(
+        self, roots: list[Path], exclude_dirs: list[Path] | None = None
+    ) -> None:
         """换一组照片目录：重建库，端口和页面都不用变。
 
         **扫描必须放到后台**：几千张照片的目录冷扫描要一两分钟
@@ -1105,12 +1116,16 @@ class LiveServer(ThreadingHTTPServer):
             write_exif=library.write_exif,
             backup_dir=library.backup_dir,
             place_resolver=getattr(self, "_folder_place_resolver", None),
+            exclude_dirs=self.exclude_dirs if exclude_dirs is None else list(exclude_dirs),
         )
+        if exclude_dirs is not None:
+            self.exclude_dirs = list(exclude_dirs)
         watcher = getattr(self, "watcher", None)
         if watcher is not None:
             watcher.stop()
             watcher.join(timeout=5)
         self.library = new_library
+        self.photos_cache.clear()
         if watcher is not None:
             replacement = Watcher(new_library, watcher.interval)
             replacement.start()
@@ -1207,6 +1222,7 @@ def build_server(
     progress=None,
     background_scan: bool = False,
     offline_tiles: bool = False,
+    exclude_dirs: list[Path] | None = None,
 ) -> LiveServer:
     """搭好服务（不启动监听），供测试与 serve() 使用。
 
@@ -1249,6 +1265,7 @@ def build_server(
         write_exif=write_exif,
         backup_dir=base / "backups",
         place_resolver=folder_resolver,
+        exclude_dirs=exclude_dirs,
     )
     if not background_scan:
         library.refresh(progress=progress)

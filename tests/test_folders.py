@@ -239,3 +239,121 @@ def test_browse_drive_list_includes_other_drives(photo_dir, tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_exclude_subfolder_skips_scan_but_keeps_files(photo_dir, tmp_path):
+    """排除子文件夹：不扫描、不索引，但磁盘文件一个字节不动。"""
+    from photonmap.api.photos import _settings_path
+    from photonmap.launcher import _config_path
+
+    # 与 launcher 共用同一个配置文件（两份实现不能分叉）
+    assert _settings_path() == _config_path()
+
+    excluded = photo_dir / "skip-me"
+    write_gps_photo(photo_dir / "keep.jpg", 30.0, 120.0, datetime(2024, 6, 1, 9, 0, 0))
+    write_gps_photo(excluded / "skip.jpg", 31.0, 121.0, datetime(2024, 6, 1, 10, 0, 0))
+    # 排除目录的子目录也要一起跳过
+    write_gps_photo(
+        excluded / "nested" / "deep.jpg", 32.0, 122.0,
+        datetime(2024, 6, 1, 11, 0, 0),
+    )
+
+    lib = PhotoLibrary(photo_dir, tmp_path / "work" / "files", exclude_dirs=[excluded])
+    assert excluded in lib._excluded_dirs()
+    lib.refresh()
+    names = [row["name"] for row in lib.rows()["photos"]]
+    assert "keep.jpg" in names
+    assert "skip.jpg" not in names and "deep.jpg" not in names, (
+        f"被排除子目录里的照片仍被扫到：{names}"
+    )
+    assert (excluded / "skip.jpg").is_file(), "排除不该删磁盘文件"
+    assert (excluded / "nested" / "deep.jpg").is_file()
+
+
+def test_folders_api_excludes_subfolder_and_persists(photo_dir, tmp_path):
+    """设置里排除子文件夹：API 生效、后台重扫生效、重启后仍生效。"""
+    excluded = photo_dir / "skip-me"
+    write_gps_photo(photo_dir / "keep.jpg", 30.0, 120.0, datetime(2024, 6, 1, 9, 0, 0))
+    write_gps_photo(excluded / "skip.jpg", 31.0, 121.0, datetime(2024, 6, 1, 10, 0, 0))
+
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        # 默认没有排除项时，接口保持原字段（纯加法、基线零差异）
+        with urllib.request.urlopen(base + "/api/folders") as res:
+            assert json.loads(res.read().decode("utf-8")) == {
+                "ok": True, "roots": [str(photo_dir)]
+            }
+
+        # 先等初始全量扫描完成：此时排除目录里的照片确实在库里
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            with urllib.request.urlopen(base + "/api/photos") as res:
+                rows = json.loads(res.read().decode("utf-8"))
+            if "skip.jpg" in [row["name"] for row in rows["photos"]]:
+                break
+            time.sleep(0.3)
+        assert "skip.jpg" in [row["name"] for row in rows["photos"]]
+
+        with _post_json(base, "/api/folders", {
+            "session": server.session,
+            "folders": [str(photo_dir)],
+            "excludes": [str(excluded)],
+        }) as res:
+            payload = json.loads(res.read().decode("utf-8"))
+        assert payload["ok"] is True
+        assert payload["excludes"] == [str(excluded)]
+        assert server.exclude_dirs == [excluded]
+
+        # 持久化到 launcher.json（重启后 launcher 会读回来）
+        saved = json.loads(
+            (tmp_path / "localappdata" / "photonmap" / "launcher.json").read_text(encoding="utf-8")
+        )
+        assert saved["folders"] == [str(photo_dir)]
+        assert saved["exclude_dirs"] == [str(excluded)]
+
+        # 等后台重扫完成
+        deadline = time.monotonic() + 20
+        names = []
+        while time.monotonic() < deadline:
+            with urllib.request.urlopen(base + "/api/photos") as res:
+                rows = json.loads(res.read().decode("utf-8"))
+            names = [row["name"] for row in rows["photos"]]
+            if names:
+                break
+            time.sleep(0.3)
+        assert "keep.jpg" in names and "skip.jpg" not in names, f"排除未生效：{names}"
+        assert (excluded / "skip.jpg").is_file()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_folders_api_rejects_invalid_excludes(photo_dir, tmp_path):
+    """排除项必须是已选文件夹下的真实子目录，不接受 root 自身或外部目录。"""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        for bad in (
+            str(photo_dir),          # root 自身
+            str(outside),            # 外部目录
+            str(photo_dir / "nope"), # 不存在的子目录
+            "..",                    # 路径穿越
+        ):
+            with pytest.raises(urllib.error.HTTPError) as excinfo:
+                _post_json(base, "/api/folders", {
+                    "session": server.session,
+                    "folders": [str(photo_dir)],
+                    "excludes": [bad],
+                })
+            assert excinfo.value.code == 400, f"非法排除项未被拒：{bad}"
+        assert server.exclude_dirs == []
+    finally:
+        server.shutdown()
+        server.server_close()

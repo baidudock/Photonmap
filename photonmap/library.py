@@ -292,6 +292,7 @@ class PhotoLibrary:
         backup_dir: Path | None = None,
         place_resolver: Callable[[str], tuple[float, float] | None] | None = None,
         dedupe_copies: bool = True,
+        exclude_dirs: list[Path] | None = None,
     ):
         roots = [Path(item) for item in (root if isinstance(root, (list, tuple)) else [root])]
         if not roots:
@@ -326,6 +327,9 @@ class PhotoLibrary:
         # **只影响网页显示，导出不受影响**（CLI 走 collect_photos，
         # 与这个库没有关系）——折叠的是显示，不是丢数据。
         self.dedupe_copies = dedupe_copies
+        # 用户在设置里排除的子文件夹（默认空，老路径完全不变）。
+        # 扫描时整个跳过它们及其子目录，见 _excluded_dirs()。
+        self.exclude_dirs = [Path(item) for item in (exclude_dirs or [])]
 
         self._lock = threading.Lock()
         self._entries: dict[str, dict] = {}
@@ -388,6 +392,7 @@ class PhotoLibrary:
           只有当它**不等于照片根目录**时才排除——否则会把照片本身排掉
           （`assets_dir` 直接是照片目录下的 ``files`` 时，工作目录正好是照片根）。
         * **备份目录**：写 EXIF 前的原文件备份，也不能当照片。
+        * **用户排除的子文件夹**（设置里选的）：只影响扫描，不动磁盘文件。
         """
         excluded = [self.assets_dir]
         work_dir = self.work_dir
@@ -396,7 +401,19 @@ class PhotoLibrary:
             excluded.append(work_dir)
         if self.backup_dir is not None:
             excluded.append(Path(self.backup_dir))
+        excluded.extend(self.exclude_dirs)
         return excluded
+
+    def _is_excluded_path(self, key: str) -> bool:
+        """这个路径是否落在用户排除的子文件夹里（老路径默认空，恒 False）。"""
+        if not self.exclude_dirs:
+            return False
+        target = self._same_path(key)
+        for exclude in self.exclude_dirs:
+            base = self._same_path(exclude).rstrip("\\/")
+            if target == base or target.startswith(base + os.sep):
+                return True
+        return False
 
     @staticmethod
     def _same_path(path) -> str:
@@ -432,6 +449,10 @@ class PhotoLibrary:
         restored: dict[str, dict] = {}
         restored_stamps: dict[str, tuple[float, int]] = {}
         for key, raw in raw_entries.items():
+            # 排除的子文件夹：旧索引里可能还留着之前扫过的条目，
+            # 恢复时直接滤掉，否则扫描只 update 不删除会让它们一直留在列表里。
+            if self._is_excluded_path(key):
+                continue
             entry = _entry_from_json(raw)
             if entry is None:
                 continue
@@ -459,6 +480,8 @@ class PhotoLibrary:
         if isinstance(stored_stamps, dict) and stored_stamps:
             parsed: dict[str, tuple] = {}
             for key, raw in stored_stamps.items():
+                if self._is_excluded_path(key):
+                    continue
                 if isinstance(raw, list) and len(raw) >= 2:
                     parsed[key] = tuple(raw)
             if parsed:

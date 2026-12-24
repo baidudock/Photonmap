@@ -2623,13 +2623,16 @@ document.getElementById('groups-apply').addEventListener('click', async function
 /* ---------------------------------------------------------------- 照片文件夹 */
 
 let FOLDER_ROOTS = [];
+let FOLDER_EXCLUDES = [];
 let browseCurrent = '';
+let BROWSE_MODE = 'roots';
 
 async function loadFolders() {
   try {
     const res = await fetch('/api/folders', { cache: 'no-store' });
     const data = await res.json();
     FOLDER_ROOTS = data.roots || [];
+    FOLDER_EXCLUDES = data.excludes || [];
     renderFolders();
   } catch (err) {
     /* 服务暂时不可用，等下次打开设置再说 */
@@ -2665,6 +2668,12 @@ function renderFolders() {
     parent.className = 'parent';
     parent.textContent = parts.parent;
     parent.title = path;
+    const excludeBtn = document.createElement('button');
+    excludeBtn.type = 'button';
+    excludeBtn.className = 'exclude-btn';
+    excludeBtn.textContent = '排除子文件夹';
+    excludeBtn.title = '浏览并排除 ' + path + ' 下的子文件夹';
+    excludeBtn.addEventListener('click', function () { openBrowseExcludes(path); });
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.textContent = '移除';
@@ -2675,10 +2684,44 @@ function renderFolders() {
         return;
       }
       FOLDER_ROOTS.splice(index, 1);
+      /* 移除根目录时，顺手清掉它下面的排除项，免得留下无效配置 */
+      const prefix = path.replace(/[\\/]+$/, '').toLowerCase();
+      FOLDER_EXCLUDES = FOLDER_EXCLUDES.filter(function (item) {
+        const lower = String(item || '').replace(/[\\/]+$/, '').toLowerCase();
+        return !(lower === prefix || lower.indexOf(prefix + '\\') === 0
+                 || lower.indexOf(prefix + '/') === 0);
+      });
       renderFolders();
     });
     row.appendChild(name);
     if (parts.parent) row.appendChild(parent);
+    row.appendChild(excludeBtn);
+    row.appendChild(remove);
+    host.appendChild(row);
+  });
+  renderExcludes();
+}
+
+function renderExcludes() {
+  const host = document.getElementById('exclude-list');
+  if (!host) return;
+  host.innerHTML = '';
+  FOLDER_EXCLUDES.forEach(function (path, index) {
+    const row = document.createElement('div');
+    row.className = 'exclude-row';
+    const label = document.createElement('span');
+    label.className = 'path';
+    label.textContent = '不扫描：' + path;
+    label.title = path;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '取消排除';
+    remove.title = path;
+    remove.addEventListener('click', function () {
+      FOLDER_EXCLUDES.splice(index, 1);
+      renderFolders();
+    });
+    row.appendChild(label);
     row.appendChild(remove);
     host.appendChild(row);
   });
@@ -2695,7 +2738,11 @@ document.getElementById('folder-apply').addEventListener('click', async function
     const res = await fetch('/api/folders', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ folders: FOLDER_ROOTS, session: SESSION })
+      body: JSON.stringify({
+        folders: FOLDER_ROOTS,
+        excludes: FOLDER_EXCLUDES,
+        session: SESSION
+      })
     });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     location.reload();
@@ -2794,18 +2841,40 @@ async function loadBrowseDrives() {
   renderBrowseDrives();
 }
 
-/* 目录浏览：挑照片文件夹 */
+/* 目录浏览：挑照片文件夹，或挑某个已选文件夹下要排除的子文件夹 */
+let BROWSE_EXCLUDE_ROOT = '';
+
 function openBrowse() {
   const dialog = document.getElementById('browse');
   const title = dialog.querySelector('.head');
   if (title) title.textContent = '挑照片文件夹';
+  const pick = document.getElementById('browse-pick');
+  if (pick) pick.textContent = '选择当前文件夹';
+  BROWSE_MODE = 'roots';
   dialog.hidden = false;
   loadBrowseDrives();
   browseTo(FOLDER_ROOTS[FOLDER_ROOTS.length - 1] || '');
 }
 
+function openBrowseExcludes(root) {
+  const dialog = document.getElementById('browse');
+  const title = dialog.querySelector('.head');
+  if (title) title.textContent = '排除子文件夹（' + splitFolderPath(root).name + '）';
+  const pick = document.getElementById('browse-pick');
+  if (pick) pick.textContent = '排除此文件夹';
+  BROWSE_MODE = 'exclude';
+  BROWSE_EXCLUDE_ROOT = root;
+  dialog.hidden = false;
+  loadBrowseDrives();
+  browseTo(root || '');
+}
+
 document.getElementById('folder-add').addEventListener('click', function () {
   openBrowse();
+});
+
+document.getElementById('exclude-add').addEventListener('click', function () {
+  openBrowseExcludes(FOLDER_ROOTS[0] || '');
 });
 
 document.getElementById('browse-up').addEventListener('click', function () {
@@ -2835,7 +2904,27 @@ document.getElementById('browse-pick').addEventListener('click', function () {
     alert('先进入一个文件夹。');
     return;
   }
-  if (FOLDER_ROOTS.indexOf(browseCurrent) === -1) FOLDER_ROOTS.push(browseCurrent);
+  if (BROWSE_MODE === 'exclude') {
+    const target = browseCurrent.replace(/[\\/]+$/, '').toLowerCase();
+    const inside = FOLDER_ROOTS.some(function (root) {
+      const base = String(root || '').replace(/[\\/]+$/, '').toLowerCase();
+      return target !== base
+        && (target.indexOf(base + '\\') === 0 || target.indexOf(base + '/') === 0);
+    });
+    if (!inside) {
+      alert('只能排除已选照片文件夹下的子文件夹。');
+      return;
+    }
+    if (FOLDER_EXCLUDES.some(function (item) {
+      return String(item || '').replace(/[\\/]+$/, '').toLowerCase() === target;
+    })) {
+      alert('这个子文件夹已经在排除列表里了。');
+      return;
+    }
+    FOLDER_EXCLUDES.push(browseCurrent);
+  } else if (FOLDER_ROOTS.indexOf(browseCurrent) === -1) {
+    FOLDER_ROOTS.push(browseCurrent);
+  }
   document.getElementById('browse').hidden = true;
   renderFolders();
 });

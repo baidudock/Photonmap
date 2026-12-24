@@ -224,6 +224,13 @@
   #folder-list .folder-row button { flex: none; width: fit-content; padding: 2px 8px; font-size: 11px;
                                     font-family: inherit; background: #1d242b; color: #f0a0a0;
                                     border: 1px solid #7a3b3b; border-radius: 4px; cursor: pointer; }
+  #folder-list .folder-row .exclude-btn { color: #9fd0a0; border-color: #2f5a3a; }
+  #exclude-list .exclude-row { display: flex; gap: 6px; align-items: center; padding: 3px 0; }
+  #exclude-list .exclude-row .path { flex: 1; min-width: 0; font-size: 11px; color: #c3c9d0;
+                                     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #exclude-list .exclude-row button { flex: none; width: fit-content; padding: 2px 8px; font-size: 11px;
+                                      font-family: inherit; background: #1d242b; color: #f0a0a0;
+                                      border: 1px solid #7a3b3b; border-radius: 4px; cursor: pointer; }
   .folder-actions { display: flex; gap: 6px; padding: 6px 0 2px; }
   .folder-actions button { padding: 5px 10px; font-size: 12px; font-family: inherit;
                            background: #1d242b; color: #e8eaed; border: 1px solid #2f3740;
@@ -648,11 +655,14 @@
     <details class="settings-block" id="folder-block">
       <summary>照片文件夹</summary>
       <div id="folder-list"></div>
+      <div id="exclude-list"></div>
       <div class="folder-actions">
         <button type="button" id="folder-add">添加文件夹</button>
+        <button type="button" id="exclude-add">排除子文件夹</button>
         <button type="button" id="folder-apply">应用</button>
       </div>
       <div class="hint" id="folder-hint">可以添加多个文件夹一起看；应用后页面会重新加载。</div>
+      <div class="hint" id="exclude-hint">排除的子文件夹不会被扫描（磁盘文件不动）；应用后生效。</div>
     </details>
 
     <!-- 定位数据备份（2026-12-21）：人工标定的坐标散落在照片旁的

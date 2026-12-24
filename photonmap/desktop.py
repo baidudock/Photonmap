@@ -41,14 +41,24 @@ def _storage_dir() -> str:
     return str(launcher._log_dir() / "webview")
 
 
-def run(root_path, *, view=None, server_factory=None) -> int:
+def run(root_path, *, view=None, server_factory=None, exclude_dirs=None) -> int:
     """起本地服务并打开一个原生窗口；窗口关掉就停服务。"""
     if view is None:
         import webview as view
     if server_factory is None:
         server_factory = launcher.LauncherServer
 
-    server = server_factory(root_path)
+    def _make_server(target):
+        # 自定义 server_factory（测试用）可能不接受 exclude_dirs；
+        # 有排除项且对方支持时才传，保持既有调用方零影响。
+        if exclude_dirs:
+            try:
+                return server_factory(target, exclude_dirs=exclude_dirs)
+            except TypeError:
+                pass
+        return server_factory(target)
+
+    server = _make_server(root_path)
     current = {"server": server}
     server.start()
 
@@ -76,7 +86,7 @@ def run(root_path, *, view=None, server_factory=None) -> int:
             launcher._error_box(f"照片目录不存在：{path}")
             return
         try:
-            new_server = server_factory(path)
+            new_server = _make_server(path)
             new_server.start()
         except Exception as exc:
             launcher._log_exception()
@@ -169,7 +179,7 @@ def main(argv: list[str] | None = None, dialog=None) -> int:
         launcher._error_box(f"照片目录不存在：{folders[0]}")
         return 1
     try:
-        return run(valid)
+        return run(valid, exclude_dirs=launcher._load_saved_excludes())
     except Exception as exc:
         launcher._log_exception()
         launcher._write_log([f"桌面窗口启动失败，退回浏览器模式：{exc!r}\n"])

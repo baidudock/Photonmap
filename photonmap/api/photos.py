@@ -25,6 +25,36 @@ from .common import _server_dep
 log = logging.getLogger("photonmap.server")
 
 
+def _settings_path() -> Path:
+    """与 launcher._config_path() 同一路径。
+
+    这里不 import launcher：它顶层依赖 tkinter，服务端（含 CI 的无界面环境）
+    不该为了写一个 JSON 配置而拉进 GUI 依赖。
+    """
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return base / "photonmap" / "launcher.json"
+
+
+def _save_folder_settings(roots, excludes) -> None:
+    """保存照片目录与排除的子文件夹（保留 launcher.json 其它字段）。"""
+    try:
+        path = _settings_path()
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+        payload = dict(old) if isinstance(old, dict) else {}
+        payload["folders"] = [str(Path(item)) for item in roots]
+        payload["exclude_dirs"] = [str(Path(item)) for item in excludes]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
 class PhotosApi:
     """照片列表、文件夹浏览、缩略图、导入与照片删除。"""
 
@@ -131,8 +161,19 @@ class PhotosApi:
         }
 
     def _folders_payload(self) -> dict:
-        """当前正在看的照片目录列表。"""
-        return {"ok": True, "roots": [str(item) for item in self.server.library.roots]}
+        """当前正在看的照片目录列表，以及用户排除的子文件夹。
+
+        `excludes` 是纯加法字段：老前端忽略它，行为完全不变。
+        """
+        payload = {
+            "ok": True,
+            "roots": [str(item) for item in self.server.library.roots],
+        }
+        # 没有排除项时保持与既有接口逐字段一致（行为基线零差异）；
+        # 有排除项时才输出这个加法字段，前端用 data.excludes || [] 兼容。
+        if self.server.exclude_dirs:
+            payload["excludes"] = [str(item) for item in self.server.exclude_dirs]
+        return payload
 
     def _loading_payload(self) -> dict:
         """后台加载进度。
@@ -253,12 +294,42 @@ class PhotosApi:
         if not roots:
             self.send_error(400, "Bad Request")
             return
-        self.server.switch_roots(roots)
+
+        # 排除的子文件夹：可选、默认空（老前端不传，行为完全不变）。
+        # 安全约束：必须是某个 root 的**严格子目录**且真实存在 ——
+        # 不接受 root 自身（那等于没选这个文件夹），也不接受任意外部路径。
+        raw_excludes = payload.get("excludes", [])
+        if raw_excludes is None:
+            raw_excludes = []
+        if not isinstance(raw_excludes, list):
+            self.send_error(400, "Bad Request")
+            return
+        excludes: list[Path] = []
+        for item in raw_excludes:
+            if not isinstance(item, str) or not item.strip():
+                self.send_error(400, "Bad Request")
+                return
+            exclude = Path(item.strip())
+            if not exclude.is_dir() or not any(
+                exclude != root and exclude.is_relative_to(root) for root in roots
+            ):
+                self.send_error(400, "Bad Request")
+                return
+            if exclude not in excludes:
+                excludes.append(exclude)
+
+        self.server.switch_roots(roots, excludes)
+        _save_folder_settings(roots, excludes)
         print(
-            f"[{time.strftime('%H:%M:%S')}] 更换照片目录：{'、'.join(str(r) for r in roots)}",
+            f"[{time.strftime('%H:%M:%S')}] 更换照片目录：{'、'.join(str(r) for r in roots)}"
+            + (f"；排除子文件夹：{'、'.join(str(e) for e in excludes)}" if excludes else ""),
             flush=True,
         )
-        self._send_json({"ok": True, "roots": [str(item) for item in roots]})
+        self._send_json({
+            "ok": True,
+            "roots": [str(item) for item in roots],
+            "excludes": [str(item) for item in excludes],
+        })
 
     def _handle_thumb(self) -> None:
         """前端截取视频首帧后上传，缓存成缩略图与标记图。
