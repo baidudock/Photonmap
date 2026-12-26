@@ -235,8 +235,6 @@ function openTopPanel(key) {
     } else {
       panel.scrollTop = 0;
     }
-  } else if (key === 'stats') {
-    panel.open = true;
   } else if (key === 'search') {
     const box = document.getElementById('geo-search');
     if (box) box.focus();
