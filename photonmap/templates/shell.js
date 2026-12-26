@@ -150,13 +150,6 @@ function buildTabs() {
     button.addEventListener('click', function () { switchEngine(engine.id); });
     tabs.appendChild(button);
   });
-  const gear = document.createElement('button');
-  gear.type = 'button';
-  gear.className = 'gear';
-  gear.textContent = '⚙';
-  gear.title = '设置';
-  gear.addEventListener('click', toggleSettings);
-  tabs.appendChild(gear);
   refreshTabs();
 }
 
@@ -167,7 +160,7 @@ function refreshTabs() {
     const required = (engine && engine.required) ? engine.required : [];
     const hasKey = engine.available || required.every(function (name) { return credential(name); });
     button.disabled = !hasKey;
-    button.title = hasKey ? '' : (engine.label + '：缺少密钥，点右上角「设置」填写');
+    button.title = hasKey ? '' : (engine.label + '：缺少密钥，点顶部「设置」填写');
     button.classList.toggle('active', button.dataset.engine === currentEngine);
   });
 }
@@ -178,21 +171,93 @@ function switchEngine(id) {
   refreshTabs();
 }
 
-/* ---------------------------------------------------------------- 密钥设置 */
+/* ---------------------------------------------------------------- 顶部菜单
 
+   2026-12-26：把左侧栏的全局控制与低频维护项迁到顶部菜单，侧栏只留
+   每天要看、随手要点的照片流与地点。所有面板与 DOM 节点都保留原样，
+   只是入口位置变了 —— 既有事件、接口与扫描行为零改动。 */
+const topMenuButtons = Array.prototype.slice.call(
+  document.querySelectorAll('.top-menu button[data-panel]')
+);
 const settingsPanel = document.getElementById('settings');
-const settingsHint = document.getElementById('settings-hint');
+const settingsPanelTitle = document.getElementById('settings-panel-title');
+const topPanels = {
+  folders: settingsPanel,
+  trash: settingsPanel,
+  settings: settingsPanel,
+  stats: document.getElementById('stats-block'),
+  groups: document.getElementById('panel-groups'),
+  search: document.getElementById('panel-geosearch')
+};
+const TOP_TITLES = {
+  folders: '照片文件夹（添加 / 排除子文件夹）',
+  trash: '回收站',
+  settings: '设置'
+};
+let activeTopMenu = '';
 
-function toggleSettings() {
-  settingsPanel.hidden = !settingsPanel.hidden;
-  if (!settingsPanel.hidden) {
+function closeTopPanels() {
+  Object.keys(topPanels).forEach(function (key) {
+    const el = topPanels[key];
+    if (el) el.hidden = true;
+  });
+  topMenuButtons.forEach(function (button) { button.classList.remove('active'); });
+  activeTopMenu = '';
+}
+
+function openTopPanel(key) {
+  if (!topPanels[key]) return;
+  if (activeTopMenu === key) { closeTopPanels(); return; }
+  closeTopPanels();
+  activeTopMenu = key;
+  const panel = topPanels[key];
+  panel.hidden = false;
+  const button = topMenuButtons.find(function (item) { return item.dataset.panel === key; });
+  if (button) button.classList.add('active');
+  if (key === 'folders' || key === 'trash' || key === 'settings') {
     document.getElementById('key-baidu').value = credential('ak');
     document.getElementById('key-amap-js').value = credential('amap_js_key');
     document.getElementById('key-amap-js-code').value = credential('amap_js_code');
-    /* 设置面板排在待确认照片前面：打开时滚到它，别让用户看到的是那堆照片 */
-    settingsPanel.scrollIntoView({ block: 'start' });
+    if (settingsPanelTitle) settingsPanelTitle.textContent = TOP_TITLES[key] || '设置';
+    if (key === 'folders') {
+      const block = document.getElementById('folder-block');
+      if (block) {
+        block.open = true;
+        /* 「排除子文件夹」按钮就在每个根目录行右侧，展开后直接滚到这一块 */
+        panel.scrollTop = Math.max(0, block.offsetTop - 8);
+      }
+    } else if (key === 'trash') {
+      const photoList = document.getElementById('trash-list');
+      const geoList = document.getElementById('geo-trash-list');
+      if (photoList) photoList.hidden = false;
+      if (geoList) geoList.hidden = false;
+      renderTrash();
+    } else {
+      panel.scrollTop = 0;
+    }
+  } else if (key === 'stats') {
+    panel.open = true;
+  } else if (key === 'search') {
+    const box = document.getElementById('geo-search');
+    if (box) box.focus();
   }
 }
+
+topMenuButtons.forEach(function (button) {
+  button.addEventListener('click', function () { openTopPanel(button.dataset.panel); });
+});
+/* 点浮层外面就收起；浮层里的按钮、输入框照常工作 */
+document.addEventListener('click', function (event) {
+  if (!activeTopMenu) return;
+  const target = event.target;
+  if (target.closest && (target.closest('#topbar') || target.closest('.top-panel'))) return;
+  closeTopPanels();
+});
+function toggleSettings() { openTopPanel('settings'); }
+
+/* ---------------------------------------------------------------- 密钥设置 */
+
+const settingsHint = document.getElementById('settings-hint');
 
 /* 设置面板里「照片文件夹」那块自己也能折起来：
    平时用不着切文件夹，把它收起来设置面板短一大截。 */

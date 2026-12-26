@@ -93,7 +93,7 @@
   - serve 模式下地图页只负责**把选好的文件递给壳页面**（`opts.onPickFiles` → `postToParent({type:'photonmap:geo-files-picked', files})`），入库与登记仍由壳页面做（注册表在服务端）。**相对路径必须单独带上**：postMessage 的结构化克隆不保留 `File.webkitRelativePath`，只剩 name 与文件本体。
   - 静态导出的 HTML 没有服务端，按钮就地解析并临时画在地图上（`opts.persist` 为假时走这条路）。
   - 原来的「从磁盘添加」（服务端浏览对话框，只登记不复制）已经撤掉，登记入口改成导入后落到服务端的副本。
-- **左栏新增设置项一律加在设置面板末尾**：设置面板里已有条目的顺序是 回收站 → 密钥 → 开关 → 照片文件夹；以后加设置项就往后接，不要插到中间。已导入的「地点」（`#places-head` + `#places-list`）不属于设置，独立放在侧栏主区、`#stats-block` 之前，设置收起时也得看得见。主区只留「地图切换 / 搜索 / 待确认 / 地点 / 照片」这类每天都要看的东西。
+- **全局控制与低频维护项在顶部菜单，侧栏只留日常操作项**（2026-12-26）：`#topbar` 带引擎切换、侧栏收起和「照片文件夹 / 回收站 / 统计 / 批量定位 / 找地点 / ⚙ 设置」六个入口，点击拉出 `.top-panel` 浮层；「照片文件夹」会直接展开 `#folder-block`（含「排除子文件夹」）。侧栏主区只留 活动条 → 照片筛选与待确认 → 已定位照片与时间轴 → 地点列表。所有原 DOM 节点与事件保留，只是入口位置改变。维护项仍加在 `#settings` 面板末尾，顺序是 回收站 → 密钥 → 开关 → 照片文件夹 → 定位数据备份；已导入的「地点」（`#places-head` + `#places-list`）独立于设置，常驻侧栏、`#stats-block` 之前。
 - **设置面板里的「照片文件夹」本身是可折叠的**（`<details id="folder-block">`）：平时用不着切文件夹，收起来设置面板短一大截；展开状态存 localStorage。
 - **照片回收站保留 30 天，过了自动清理**：服务端 `photonmap/trash.py` 的 `TRASH_TTL_DAYS`，前端对应 `shell.js` 的 `PHOTO_TRASH_TTL_DAYS`，行尾 hint 写「N 天后自动清理」（`trashDaysLeft()`，向上取整）。**两个常量改一个就必须改另一个**，`tests/js/photo_trash_ttl.test.mjs` 会读 `trash.py` 校验。删除照片时提示语也说的是「30 天内可以恢复」，别再回到「永久保留」的措辞。
 - **侧栏宽度的约束**：`SIDE_MIN = 120`、`SIDE_MAX = 窗口宽 - 32`（给地图留一条），宽度存 localStorage（`photonmap.sideWidth`）。

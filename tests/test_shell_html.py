@@ -438,3 +438,43 @@ def test_stats_panel_is_not_affected_by_photo_filter():
         "统计没有基于全部照片计算"
     assert "renderStats(shownPhotos)" not in html, \
         "统计不应跟着筛选结果变"
+
+
+def test_top_menu_carries_global_controls_and_sidebar_keeps_core_lists():
+    """全局控制与低频维护项迁至顶部菜单；侧栏只留日常操作项。
+
+    2026-12-26 用户要求评估左边栏并把可迁移项移到顶部菜单。
+    功能一个都不能丢：所有原面板与 DOM 节点保留，只是入口位置改变；
+    侧栏保留活动条、照片筛选、待确认定位、已定位照片与时间轴、地点列表。
+    """
+    html = _shell_sources()
+    doc = TEMPLATE.read_text(encoding="utf-8")
+    topbar = doc[doc.index('<div id="topbar">'):doc.index('<div id="panel-geosearch"')]
+    side = doc[doc.index('<div id="side">'):doc.index('<div id="photo-preview"')]
+
+    # 顶栏自带标题、收起按钮与引擎切换；原侧栏里的三项已迁出
+    for marker in ('id="topbar"', 'id="side-dock"', 'id="tabs"',
+                   'data-panel="folders"', 'data-panel="trash"',
+                   'data-panel="stats"', 'data-panel="groups"',
+                   'data-panel="search"', 'data-panel="settings"'):
+        assert marker in topbar, "顶部菜单缺少 " + marker
+    assert 'id="side-dock"' not in side and 'id="tabs"' not in side, \
+        "侧栏头部仍在占用高度，没有迁到顶栏"
+    assert 'class="search-bar"' not in side, "地址搜索没有迁到顶部菜单"
+
+    # 侧栏核心操作项一个不删
+    for marker in ('id="activity"', 'id="photo-search"', 'id="pending-head"',
+                   'id="located-head"', 'id="timeline"', 'id="places-head"'):
+        assert marker in side, "侧栏少了核心操作项 " + marker
+
+    # 所有迁出的面板都还在，且由顶部菜单控制
+    for marker in ('id="settings"', 'id="panel-groups"',
+                   'id="stats-block"', 'id="panel-geosearch"'):
+        assert marker in doc, "迁出的面板丢了 " + marker
+    for key in ('folders', 'trash', 'settings', 'stats', 'groups', 'search'):
+        assert key + ": " in html, "顶部菜单没有接线 " + key
+    assert "closeTopPanels()" in html and "openTopPanel(button.dataset.panel)" in html, \
+        "顶部菜单没有开关逻辑"
+    assert "block.open = true" in html, \
+        "打开「照片文件夹」时没有自动展开排除子文件夹入口"
+    assert "top: var(--top-h)" in doc, "侧栏与地图没有给顶栏让出高度"
