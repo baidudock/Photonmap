@@ -588,6 +588,9 @@ def test_amap_js_uses_lng_lat_order_and_overlay_fit_view(photo_dir, tmp_path):
 
     写反坐标顺序会让聚类/热力图投到错误像素；传 LngLat 数组给 setFitView
     会抛 getBounds is not a function，照片与视频标记全部出不来。
+
+    视野改成抗离群范围后，范围由临时透明多边形承载（而不是收集全部
+    marker），但「setFitView 只吃覆盖物数组」这条契约不变。
     """
     server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0,
                           amap_js_key="AMAPKEY", amap_js_code="AMAPCODE")
@@ -599,8 +602,9 @@ def test_amap_js_uses_lng_lat_order_and_overlay_fit_view(photo_dir, tmp_path):
         assert "new AMap.LngLat(lon, lat)" in page
         assert "new AMap.LngLat(lat, lon)" not in page
         assert "new AMap.LngLat(minLat, minLon)" not in page
-        assert "map.getAllOverlays('marker')" in page
-        assert "map.setFitView(markers, false, [60, 60, 60, 60])" in page
+        # setFitView 的参数必须是覆盖物数组，不能直接是 LngLat 数组
+        assert "map.setFitView([rect]" in page
+        assert "map.setFitView(markers" not in page
         assert "new AMap.Bounds([minLon, minLat], [maxLon, maxLat])" in page
     finally:
         server.shutdown()
