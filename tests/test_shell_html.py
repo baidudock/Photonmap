@@ -197,6 +197,24 @@ def test_sidebar_has_a_prominent_dock_button():
     assert "sideDock.addEventListener('click'" in html, "靠边按钮没绑事件"
 
 
+def test_splitter_shows_left_arrow_for_dock_hint():
+    """分隔条中间要有向左箭头，提示可以贴边收起侧栏。
+
+    桌面原生窗口里侧栏头部的靠边按钮已迁到菜单，分隔条上的箭头
+    是唯一常驻的贴边提示；用 ::before 叠加，不新增 DOM、不改拖拽语义。
+    """
+    html = TEMPLATE.read_text(encoding="utf-8")
+    splitter_css = html.split("#splitter::before", 1)[1].split("}", 1)[0]
+    assert "content: '‹'" in splitter_css, "分隔条中间缺少向左箭头"
+    assert "left: 50%" in splitter_css and "top: 50%" in splitter_css, \
+        "箭头要位于分隔条中间"
+    assert "pointer-events: none" in splitter_css, \
+        "箭头不能挡住分隔条的拖拽与单击"
+    start = html.index('<div id="splitter"')
+    end = html.index(">", start)
+    assert "title=" in html[start:end], "分隔条要有悬停说明"
+
+
 def test_dock_button_shows_only_the_arrow():
     """靠边按钮只留一个箭头，文字说明放到 title 里。
 
