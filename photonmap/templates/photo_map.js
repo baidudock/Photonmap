@@ -1953,19 +1953,19 @@
      南极坐标的照片，把地图压到 zoom 1、中心落在南纬 45 度，
      国内的照片一张都看不见。
 
-     做法：以「坐标中位数」为中心，按距离排序，丢掉最远的 trimRatio，
-     用剩下的点定范围；迭代几轮直到不再收缩。
-     被丢掉的点仍然正常显示在地图上（只是不参与决定视野）。
+     判据是「绝对距离」而不是「百分之几」：离群坐标的问题是离得太远
+     （真实数据里的南极点离中位数 12000 公里），而正常照片之间的
+     差异只有几公里（实测 86 张夹具里最远的只差 4.9 公里）。
+     按比例剔除会把这种正常差异也当成离群点剔掉。
 
-     中位数必须真的取中位数：早先取「极值框的中心」，那个中心本身
-     就被离群点拉偏了，剔不干净（实测范围仍含南纬 34 度）。 */
+     做法：以坐标中位数为中心，剔除距离超过 outlierKm 的点，
+     迭代几轮直到不再收缩。被剔掉的点仍然正常显示在地图上
+     （只是不参与决定视野）。 */
   function robustLatLngBounds(photos, options) {
     options = options || {};
-    var trimRatio = options.trimRatio === undefined ? 0.1 : options.trimRatio;
+    /* 离群阈值（公里）：超过这个距离的点不参与定视野 */
+    var outlierKm = options.outlierKm === undefined ? 200 : options.outlierKm;
     var rounds = options.rounds === undefined ? 6 : options.rounds;
-    /* 点太少时不做剔除：几张照片里剔掉一张就是「少看一张照片」，
-       而统计上又不足以判断谁是离群点（实测 4 个正常坐标会被剔掉 2 个）。 */
-    var minSamples = options.minSamples === undefined ? 20 : options.minSamples;
     var pts = (photos || []).filter(function (p) {
       return p && validLatLng(p.lat, p.lon);
     });
@@ -1989,30 +1989,22 @@
     }
 
     var current = pts;
-    if (current.length >= minSamples) {
-      for (var i = 0; i < rounds; i++) {
-        var mLat = medianOf(current.map(function (p) { return p.lat; }));
-        var mLon = medianOf(current.map(function (p) { return p.lon; }));
-        /* 经度要按 cos(纬度) 缩放，不然高纬度的地方经度差被严重低估 */
-        var scale = Math.abs(Math.cos((mLat * Math.PI) / 180));
-        if (!isFinite(scale) || scale < 0.01) scale = 0.01;
-        var order = current.map(function (p, idx) {
-          var dLat = p.lat - mLat;
-          var dLon = (p.lon - mLon) * scale;
-          return { d: Math.sqrt(dLat * dLat + dLon * dLon), idx: idx };
-        });
-        order.sort(function (a, b) { return a.d - b.d; });
-        /* keepCount 必须落在 [1, order.length] 内：早先写成 Math.max(2, …)，
-           样本只剩 1 个时会取到 order[1]（undefined）直接抛错。 */
-        var keepCount = Math.floor(order.length * (1 - trimRatio));
-        if (keepCount < 1) keepCount = 1;
-        if (keepCount > order.length) keepCount = order.length;
-        var keep = {};
-        for (var k = 0; k < keepCount; k++) keep[order[k].idx] = true;
-        var next = current.filter(function (_, idx) { return keep[idx]; });
-        if (next.length === current.length) break;
-        current = next;
-      }
+    for (var i = 0; i < rounds; i++) {
+      var mLat = medianOf(current.map(function (p) { return p.lat; }));
+      var mLon = medianOf(current.map(function (p) { return p.lon; }));
+      /* 经度要按 cos(纬度) 缩放，不然高纬度的地方经度差被严重低估 */
+      var scale = Math.abs(Math.cos((mLat * Math.PI) / 180));
+      if (!isFinite(scale) || scale < 0.01) scale = 0.01;
+      /* 纬度 1 度约 111 公里 */
+      var keep = current.filter(function (p) {
+        var dLat = (p.lat - mLat) * 111;
+        var dLon = (p.lon - mLon) * scale * 111;
+        return Math.sqrt(dLat * dLat + dLon * dLon) <= outlierKm;
+      });
+      /* 全被剔光（中位数本身就在远处）时保留原来的，别把范围清空 */
+      if (!keep.length) break;
+      if (keep.length === current.length) break;
+      current = keep;
     }
     var out = boxOf(current);
     out.count = current.length;

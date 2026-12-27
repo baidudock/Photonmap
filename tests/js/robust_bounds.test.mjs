@@ -4,10 +4,17 @@
  * 地图拉到天涯海角。实测有 989 张南极坐标的照片，把地图压到 zoom 1、
  * 中心落在南纬 45 度，国内的照片一张都看不见。
  *
- * 这里钉住三件事：
+ * 判据是「绝对距离」而不是「百分之几」：
+ *   - 真实数据里的离群点离中位数 12000 公里（南极）；
+ *   - 正常照片之间的差异只有几公里（实测 86 张夹具里最远的只差 4.9 公里）。
+ * 按比例剔除会把后者也当成离群点剔掉（实测 86 张被剔 42 张，
+ * 范围塌成一个点，地图变成 zoom 18）。
+ *
+ * 这里钉住四件事：
  *   1. 离群点被剔出范围，但照片本身一个都不少（只是不参与定视野）；
  *   2. 范围落在密集区，不是落在「极值框的中心」；
- *   3. 全都是正常坐标时，范围就是全量（不误伤）。
+ *   3. 正常范围内的小差异不被误剔（哪怕样本很少）；
+ *   4. 坐标非法的照片不参与计算。
  */
 
 import test from 'node:test';
@@ -76,9 +83,26 @@ test('范围中心落在密集区，而不是极值框的中心', () => {
 
   /* 极值框（含离群点）的中心会跑到南半球去 —— 这正是要修的 bug */
   const allLats = photos.map((p) => p.lat);
-  const allLons = photos.map((p) => p.lon);
   const naiveMidLat = (Math.min(...allLats) + Math.max(...allLats)) / 2;
   assert.ok(naiveMidLat < 0, '极值框的中心应当在南半球（用来证明 bug 真实存在）');
+});
+
+test('几公里内的正常差异不被误剔（哪怕样本很少）', () => {
+  const PhotoMap = loadPhotoMap();
+  /* 复刻 e2e 夹具的形态：86 张只落在 3 个坐标上，最远的差 4.9 公里。
+     按比例剔除的话会被剔掉 42 张、范围塌成一个点（地图变 zoom 18）。 */
+  const photos = [];
+  for (let i = 0; i < 82; i++) photos.push({ lat: 30.2476479, lon: 120.1716121 });
+  photos.push({ lat: 30.2642848, lon: 120.1882377 });
+  photos.push({ lat: 30.2642848, lon: 120.1882377 });
+  photos.push({ lat: 30.2809242, lon: 120.2048663 });
+  photos.push({ lat: 30.2809242, lon: 120.2048663 });
+
+  const bounds = PhotoMap.robustLatLngBounds(photos);
+  assert.equal(bounds.trimmed, 0, '几公里内的差异不算离群');
+  assert.equal(bounds.count, 86);
+  assert.ok(bounds.maxLat >= 30.28, '范围要覆盖到最远的那几张');
+  assert.ok(bounds.maxLon >= 120.20);
 });
 
 test('全正常坐标时范围覆盖全部，不误伤', () => {
@@ -96,16 +120,6 @@ test('全正常坐标时范围覆盖全部，不误伤', () => {
   assert.ok(bounds.maxLat >= 31.30);
   assert.ok(bounds.minLon <= 121.40);
   assert.ok(bounds.maxLon >= 121.55);
-});
-
-test('样本太少时不剔除（免得误伤正常照片）', () => {
-  const PhotoMap = loadPhotoMap();
-  /* 20 张以下不做离群剔除：几张照片里剔一张就是「少看一张照片」 */
-  const few = [];
-  for (let i = 0; i < 10; i++) few.push({ lat: 30.2 + i * 0.01, lon: 120.1 + i * 0.01 });
-  const bounds = PhotoMap.robustLatLngBounds(few);
-  assert.equal(bounds.trimmed, 0);
-  assert.equal(bounds.count, 10);
 });
 
 test('坐标非法的照片不参与计算', () => {
