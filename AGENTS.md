@@ -122,6 +122,22 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   时间插值 > 时间邻近 > 同一张图 > 人工标定 > 连拍序号 > AI 识别地名 > 同目录 > 目录地名。
   时间插值优先于「同一张图」——后者可能是巧合。
 
+## 地图视野与控件布局（2026-12-28 用户报障后定）
+
+- **视野必须抗离群**：`PhotoMap.robustLatLngBounds()`（`photo_map.js`），四个引擎的 `fitAll` 统一用它。
+  判据是**绝对距离**：离坐标中位数超过 200 公里的点不参与定视野。
+  - 为什么不能按比例剔：e2e 夹具 86 张只落在 3 个坐标上（最远差 4.9 公里），
+    按 10% 剔会剔掉 42 张、范围塌成一个点 → 地图变 zoom 18、热力图投影命中率掉到 95.3%。
+  - 中位数必须取**真中位数**：取「极值框的中心」时那个中心本身被离群点拉偏，剔不干净。
+  - 真实数据里有 989 张南极坐标的照片，离中位数 12000 公里 —— 与正常照片（差几公里）是量级差。
+  - 被剔的点**仍然正常显示在地图上**，只是不参与决定视野。
+- **百度的原生控件要挪开左上角**：v3.0 的 `NavigationControl` 硬编码锚在左上（DOM class 带 `anchorTL`），
+  正好压在工具列 `.pm-map-tools`（导出/导入/热力/照片/视频）上面。
+  **v3.0 不认 anchor 参数**（`anchor` / `addControl` 的 `position` / 直接改 `nav.anchor` 三种都实测无效），
+  只能用 CSS 挪（`baidu_maps.html` 里的 `.BMap_stdMpCtrl.anchorTL` → 右下角）。
+  比例尺与底图切换认 anchor，明确指定 `ANCHOR_BOTTOM_LEFT` / `ANCHOR_TOP_RIGHT`。
+- 验收判据：控件盒与工具列**矩形不相交**；落点用 `pointToOverlayPixel` 反算，偏差应为 0 像素。
+
 ## Setup commands
 
 - Install deps: `.venv/Scripts/python.exe -m pip install -e ".[dev]"`（Linux/macOS 用 `.venv/bin/python`）
