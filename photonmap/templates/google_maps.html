@@ -345,9 +345,16 @@ function fitAll() {
     map.setCenter({lat: PHOTOS[0].lat, lng: PHOTOS[0].lon});
     map.setZoom(15);
   } else {
-    const box = new google.maps.LatLngBounds();
-    PHOTOS.forEach(function (p) { box.extend({lat: p.lat, lng: p.lon}); });
-    map.fitBounds(box);
+    /* 视野范围要抗离群：一张坏坐标就能把地图拉到天涯海角，
+       实测 989 张南极照片把地图压到 zoom 1、中心落在南纬 37 度，
+       国内的照片全在屏幕外。被剔掉的点仍然正常显示，只是不参与定视野。 */
+    const b = PhotoMap.robustLatLngBounds(PHOTOS);
+    if (b) {
+      const box = new google.maps.LatLngBounds();
+      box.extend({lat: b.minLat, lng: b.minLon});
+      box.extend({lat: b.maxLat, lng: b.maxLon});
+      map.fitBounds(box);
+    }
   }
   applyTilt();
 }

@@ -1947,6 +1947,80 @@
     return Object.keys(seen).length;
   }
 
+  /* ---------------------------------------------------------------- 视野范围（抗离群）
+     为什么需要它：fitAll 原来直接用全部照片的极值定视野。
+     一张坏 EXIF 坐标就能把整张地图拉到天涯海角 —— 实测有 989 张
+     南极坐标的照片，把地图压到 zoom 1、中心落在南纬 45 度，
+     国内的照片一张都看不见。
+
+     做法：以「坐标中位数」为中心，按距离排序，丢掉最远的 trimRatio，
+     用剩下的点定范围；迭代几轮直到不再收缩。
+     被丢掉的点仍然正常显示在地图上（只是不参与决定视野）。
+
+     中位数必须真的取中位数：早先取「极值框的中心」，那个中心本身
+     就被离群点拉偏了，剔不干净（实测范围仍含南纬 34 度）。 */
+  function robustLatLngBounds(photos, options) {
+    options = options || {};
+    var trimRatio = options.trimRatio === undefined ? 0.1 : options.trimRatio;
+    var rounds = options.rounds === undefined ? 6 : options.rounds;
+    /* 点太少时不做剔除：几张照片里剔掉一张就是「少看一张照片」，
+       而统计上又不足以判断谁是离群点（实测 4 个正常坐标会被剔掉 2 个）。 */
+    var minSamples = options.minSamples === undefined ? 20 : options.minSamples;
+    var pts = (photos || []).filter(function (p) {
+      return p && validLatLng(p.lat, p.lon);
+    });
+    if (!pts.length) return null;
+
+    function medianOf(values) {
+      var sorted = values.slice().sort(function (a, b) { return a - b; });
+      var mid = sorted.length >> 1;
+      return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    }
+
+    function boxOf(list) {
+      var minLat = Infinity, minLon = Infinity, maxLat = -Infinity, maxLon = -Infinity;
+      list.forEach(function (p) {
+        if (p.lat < minLat) minLat = p.lat;
+        if (p.lat > maxLat) maxLat = p.lat;
+        if (p.lon < minLon) minLon = p.lon;
+        if (p.lon > maxLon) maxLon = p.lon;
+      });
+      return { minLat: minLat, minLon: minLon, maxLat: maxLat, maxLon: maxLon };
+    }
+
+    var current = pts;
+    if (current.length >= minSamples) {
+      for (var i = 0; i < rounds; i++) {
+        var mLat = medianOf(current.map(function (p) { return p.lat; }));
+        var mLon = medianOf(current.map(function (p) { return p.lon; }));
+        /* 经度要按 cos(纬度) 缩放，不然高纬度的地方经度差被严重低估 */
+        var scale = Math.abs(Math.cos((mLat * Math.PI) / 180));
+        if (!isFinite(scale) || scale < 0.01) scale = 0.01;
+        var order = current.map(function (p, idx) {
+          var dLat = p.lat - mLat;
+          var dLon = (p.lon - mLon) * scale;
+          return { d: Math.sqrt(dLat * dLat + dLon * dLon), idx: idx };
+        });
+        order.sort(function (a, b) { return a.d - b.d; });
+        /* keepCount 必须落在 [1, order.length] 内：早先写成 Math.max(2, …)，
+           样本只剩 1 个时会取到 order[1]（undefined）直接抛错。 */
+        var keepCount = Math.floor(order.length * (1 - trimRatio));
+        if (keepCount < 1) keepCount = 1;
+        if (keepCount > order.length) keepCount = order.length;
+        var keep = {};
+        for (var k = 0; k < keepCount; k++) keep[order[k].idx] = true;
+        var next = current.filter(function (_, idx) { return keep[idx]; });
+        if (next.length === current.length) break;
+        current = next;
+      }
+    }
+    var out = boxOf(current);
+    out.count = current.length;
+    out.total = pts.length;
+    out.trimmed = pts.length - current.length;
+    return out;
+  }
+
   /* ---------------------------------------------------------------- 坐标换算
      与 photonmap/coords.py 是同一套算法、常量也逐字对齐。
      服务端一律给 WGS-84，要画到国内底图上时在这里换算一次。
@@ -2284,6 +2358,7 @@
     renderList: renderList,
     highlight: highlight,
     coordCount: coordCount,
+    robustLatLngBounds: robustLatLngBounds,
     coord: {
       LABELS: { wgs84: 'WGS-84', gcj02: 'GCJ-02', bd09: 'BD-09' },
       convert: convertCoord,

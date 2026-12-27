@@ -37,6 +37,16 @@
     border-radius: 50%; animation: pm-spin 0.8s linear infinite; margin-right: 10px;
   }
   @keyframes pm-spin { to { transform: rotate(360deg); } }
+
+  /* 百度 v3.0 的原生控件默认全锚在左上角：导航/平移/缩放条正好压在
+     左上角的工具列（.pm-map-tools：导出、导入、热力、照片、视频）上面，
+     导出、导入按钮点不到。v3.0 的 NavigationControl 不认 anchor 参数
+     （实测 anchor / position 都不生效），只能用 CSS 把控件挪走。
+     挪到右下角：那里空着，不挡任何按钮。 */
+  #map .BMap_stdMpCtrl.anchorTL {
+    left: auto !important; right: 10px !important;
+    top: auto !important; bottom: 30px !important;
+  }
 </style>
 </head>
 <body>
@@ -147,8 +157,10 @@ window._pmOnBaiduReady = function () {
 
   const map = new BMap.Map("map");
   map.enableScrollWheelZoom(true);
+  /* 导航/平移/缩放条挪到右下角（见上面的 CSS 说明：v3.0 不认 anchor 参数）。
+     比例尺与底图切换这两个控件认 anchor，直接指定到左下 / 右上。 */
   map.addControl(new BMap.NavigationControl());
-  map.addControl(new BMap.ScaleControl());
+  map.addControl(new BMap.ScaleControl({ anchor: BMap.ANCHOR_BOTTOM_LEFT }));
 
   /* 底图类型：普通 / 卫星 / 混合。
      MapTypeControl 需要先 setCurrentCity 才会出现。 */
@@ -156,7 +168,8 @@ window._pmOnBaiduReady = function () {
     map.setCurrentCity("北京");
     map.addControl(new BMap.MapTypeControl({
       type: BMAP_MAPTYPE_CONTROL_DROPDOWN,
-      mapTypeIds: [BMAP_NORMAL_MAP, BMAP_SATELLITE_MAP, BMAP_HYBRID_MAP]
+      mapTypeIds: [BMAP_NORMAL_MAP, BMAP_SATELLITE_MAP, BMAP_HYBRID_MAP],
+      anchor: BMap.ANCHOR_TOP_RIGHT
     }));
   } catch (err) {
     /* 控件不可用时不影响其它功能 */
@@ -630,7 +643,16 @@ function fitAll() {
   if (PhotoMap.coordCount(PHOTOS) === 1) {
     map.centerAndZoom(new BMap.Point(PHOTOS[0].lon, PHOTOS[0].lat), 15);
   } else {
-    map.setViewport(PHOTOS.map(p => new BMap.Point(p.lon, p.lat)), { margins: [40, 40, 40, 40] });
+    /* 视野范围要抗离群：一张坏坐标就能把地图拉到天涯海角，
+       实测 989 张南极照片把地图压到 zoom 4、中心落在南纬 37 度，
+       国内的照片全在屏幕外。被剔掉的点仍然正常显示，只是不参与定视野。 */
+    const b = PhotoMap.robustLatLngBounds(PHOTOS);
+    if (b) {
+      map.setViewport(
+        [new BMap.Point(b.minLon, b.minLat), new BMap.Point(b.maxLon, b.maxLat)],
+        { margins: [40, 40, 40, 40] }
+      );
+    }
   }
 }
 

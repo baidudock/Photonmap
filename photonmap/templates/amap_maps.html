@@ -511,10 +511,28 @@ window._pmOnAMapReady = function () {
     if (PhotoMap.coordCount(PHOTOS) === 1) {
       map.setZoomAndCenter(15, [PHOTOS[0].lon, PHOTOS[0].lat]);
     } else {
-      /* 此时 clusterView.setPhotos 已经把标记加进地图；setFitView 只吃覆盖物数组。 */
-      const markers = map.getAllOverlays ? map.getAllOverlays('marker') : [];
-      if (markers.length) map.setFitView(markers, false, [60, 60, 60, 60]);
-      else map.setFitView(null, false, [60, 60, 60, 60]);
+      /* 视野范围要抗离群：一张坏坐标就能把地图拉到天涯海角，
+         实测 989 张南极照片把地图压到 zoom 1、中心落在南纬 37 度，
+         国内的照片全在屏幕外。被剔掉的点仍然正常显示，只是不参与定视野。 */
+      const b = PhotoMap.robustLatLngBounds(PHOTOS);
+      if (b) {
+        /* setFitView 只吃覆盖物数组（传 LngLat 数组会抛 getBounds is not a function），
+           用临时透明矩形承载范围，自适应后立刻移除。坐标顺序是 [lng, lat]。 */
+        const bounds = new AMap.Bounds([b.minLon, b.minLat], [b.maxLon, b.maxLat]);
+        const sw = bounds.getSouthWest();
+        const ne = bounds.getNorthEast();
+        const rect = new AMap.Polygon({
+          path: [
+            [sw.lng, sw.lat], [sw.lng, ne.lat],
+            [ne.lng, ne.lat], [ne.lng, sw.lat]
+          ],
+          strokeOpacity: 0,
+          fillOpacity: 0
+        });
+        map.add(rect);
+        map.setFitView([rect], false, [60, 60, 60, 60]);
+        map.remove(rect);
+      }
     }
   }
 

@@ -496,7 +496,15 @@ function fitAll() {
   if (PhotoMap.coordCount(PHOTOS) === 1) {
     map.setView(L.latLng(PHOTOS[0].lat, PHOTOS[0].lon), 15);
   } else {
-    map.fitBounds(L.latLngBounds(PHOTOS.map(p => [p.lat, p.lon])).pad(0.25));
+    /* 视野范围要抗离群：一张坏坐标就能把地图拉到天涯海角，
+       实测 989 张南极照片把地图压到 zoom 1、中心落在南纬 37 度，
+       国内的照片全在屏幕外。被剔掉的点仍然正常显示，只是不参与定视野。 */
+    const b = PhotoMap.robustLatLngBounds(PHOTOS);
+    if (b) {
+      map.fitBounds(
+        L.latLngBounds([[b.minLat, b.minLon], [b.maxLat, b.maxLon]]).pad(0.25)
+      );
+    }
   }
 }
 
