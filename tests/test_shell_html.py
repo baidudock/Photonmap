@@ -440,41 +440,41 @@ def test_stats_panel_is_not_affected_by_photo_filter():
         "统计不应跟着筛选结果变"
 
 
-def test_top_menu_carries_global_controls_and_sidebar_keeps_core_lists():
-    """全局控制与低频维护项迁至顶部菜单；侧栏只留日常操作项。
+def test_native_menu_mode_hides_migrated_sidebar_but_keeps_core_lists():
+    """桌面原生菜单模式下侧栏只留核心项；浏览器模式仍显示全部入口。
 
-    2026-12-26 用户要求评估左边栏并把可迁移项移到顶部菜单。
-    功能一个都不能丢：所有原面板与 DOM 节点保留，只是入口位置改变；
-    侧栏保留活动条、照片筛选、待确认定位、已定位照片与时间轴、地点列表。
+    浏览器回退模式没有左上角原生菜单，不能把侧栏入口一起藏掉。
     """
-    html = _shell_sources()
-    doc = TEMPLATE.read_text(encoding="utf-8")
-    topbar = doc[doc.index('<div id="topbar">'):doc.index('<div id="panel-geosearch"')]
-    side = doc[doc.index('<div id="side">'):doc.index('<div id="photo-preview"')]
+    html = TEMPLATE.read_text(encoding="utf-8")
+    assert "body.native-menu-mode" in html
+    assert "body.native-menu-mode [data-native-migrated]" in html
+    def tag_of(needle):
+        pos = html.index(needle)
+        return html[html.rfind("<", 0, pos):html.index(">", pos) + 1]
 
-    # 顶栏自带标题、收起按钮与引擎切换；原侧栏里的三项已迁出
-    for marker in ('id="topbar"', 'id="side-dock"', 'id="tabs"',
-                   'data-panel="folders"', 'data-panel="trash"',
-                   'data-panel="stats"', 'data-panel="groups"',
-                   'data-panel="search"', 'data-panel="settings"'):
-        assert marker in topbar, "顶部菜单缺少 " + marker
-    assert 'id="side-dock"' not in side and 'id="tabs"' not in side, \
-        "侧栏头部仍在占用高度，没有迁到顶栏"
-    assert 'class="search-bar"' not in side, "地址搜索没有迁到顶部菜单"
+    for migrated in (
+        'id="side-dock"', 'id="geo-search-bar"', 'id="geo-results"',
+        'id="groups-head"', 'id="groups-list"', 'id="stats-block"',
+    ):
+        assert "data-native-migrated" in tag_of(migrated), f"{migrated} 未标记原生菜单迁移"
+    for core in (
+        'id="tabs"', 'id="activity"', 'id="count"', 'id="photo-search"',
+        'id="places-head"', 'id="pending-head"', 'id="located-head"',
+        'id="list"',
+    ):
+        assert "data-native-migrated" not in tag_of(core), f"{core} 是核心项，不能被隐藏"
 
-    # 侧栏核心操作项一个不删
-    for marker in ('id="activity"', 'id="photo-search"', 'id="pending-head"',
-                   'id="located-head"', 'id="timeline"', 'id="places-head"'):
-        assert marker in side, "侧栏少了核心操作项 " + marker
 
-    # 所有迁出的面板都还在，且由顶部菜单控制
-    for marker in ('id="settings"', 'id="panel-groups"',
-                   'id="stats-block"', 'id="panel-geosearch"'):
-        assert marker in doc, "迁出的面板丢了 " + marker
-    for key in ('folders', 'trash', 'settings', 'stats', 'groups', 'search'):
-        assert key + ": " in html, "顶部菜单没有接线 " + key
-    assert "closeTopPanels()" in html and "openTopPanel(button.dataset.panel)" in html, \
-        "顶部菜单没有开关逻辑"
-    assert "block.open = true" in html, \
-        "打开「照片文件夹」时没有自动展开排除子文件夹入口"
-    assert "top: var(--top-h)" in doc, "侧栏与地图没有给顶栏让出高度"
+def test_native_menu_action_bridge_covers_migrated_controls():
+    """原生菜单回调要能打开对应面板，且不改动既有扫描/保存逻辑。"""
+    sources = _shell_sources()
+    assert "window.photonmapMenu = nativeMenuAction;" in sources
+    assert "if (window.pywebview) document.body.classList.add('native-menu-mode');" in sources
+    for action in (
+        "'folders'", "'excludes'", "'backup'", "'keys'", "'write-exif'",
+        "'settings-close'", "'trash'", "'geo-trash'", "'pending'", "'groups'",
+        "'tour'", "'dock'", "'stats'", "'search'",
+    ):
+        assert "case " + action in sources, f"缺少原生菜单动作 {action}"
+    assert "action.indexOf('engine:') === 0" in sources
+    assert "document.getElementById('exclude-add').click();" in sources

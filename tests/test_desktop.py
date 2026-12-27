@@ -19,6 +19,7 @@ class _Event(list):
 class _Events:
     def __init__(self):
         self.closed = _Event()
+        self.loaded = _Event()
 
 
 class _Window:
@@ -26,10 +27,14 @@ class _Window:
         self.url = url
         self.events = _Events()
         self.loaded = []
+        self.evaluated = []
         self.destroyed = False
 
     def load_url(self, url):
         self.loaded.append(url)
+
+    def evaluate_js(self, script):
+        self.evaluated.append(script)
 
     def destroy(self):
         self.destroyed = True
@@ -141,6 +146,37 @@ def test_menu_change_dir_swaps_server(photo_dir, tmp_path, monkeypatch):
     assert servers[0].stops >= 1
     # 关窗后停的是当前服务，不是已经替掉的旧服务
     assert servers[1].stops == 1
+
+
+def test_native_menu_groups_and_bridges_to_page(photo_dir):
+    """原生菜单按用途分组，原有「文件」项不丢，低频项通过桥接调页面。"""
+    view = _View()
+    desktop.run(photo_dir, view=view, server_factory=lambda root: _Server(root))
+
+    menus = {m.title: m for m in view.kwargs["menu"]}
+    assert set(menus) == {"文件", "照片", "视图", "工具", "设置"}
+    file_titles = {item.title for item in menus["文件"].items if hasattr(item, "function")}
+    assert {"更换照片目录…", "在浏览器中打开", "退出"} <= file_titles
+
+    def action_of(menu, title):
+        return next(item.function for item in menu.items
+                    if hasattr(item, "function") and item.title == title)
+
+    action_of(menus["文件"], "排除子文件夹…")()
+    assert 'window.photonmapMenu("excludes")' in view.window.evaluated[-1]
+
+    engines = next(item for item in menus["视图"].items if isinstance(item, _Menu))
+    assert engines.title == "地图引擎"
+    action_of(engines, "原始坐标")()
+    assert 'window.photonmapMenu("engine:leaflet")' in view.window.evaluated[-1]
+
+    action_of(menus["工具"], "回收站")()
+    assert 'window.photonmapMenu("trash")' in view.window.evaluated[-1]
+
+    # 页面加载完进入原生菜单模式；浏览器模式没有这段注入
+    for handler in view.window.events.loaded:
+        handler()
+    assert "native-menu-mode" in view.window.evaluated[-1]
 
 
 def test_browser_flag_routes_to_old_launcher(monkeypatch):

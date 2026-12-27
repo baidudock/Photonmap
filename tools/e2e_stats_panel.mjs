@@ -58,15 +58,6 @@ await send('Runtime.enable', {}, session);
 await send('Page.navigate', { url: BASE + '/' }, session);
 await new Promise((r) => setTimeout(r, 4500));
 
-/* 2026-12-26：统计面板从左侧栏迁到顶部菜单，先点「统计」再验证面板表现。 */
-await evaluate(`(() => {
-  const btn = document.querySelector('.top-menu button[data-panel="stats"]');
-  if (!btn) throw new Error('顶部菜单缺少「统计」入口');
-  btn.click();
-  return true;
-})()`);
-await new Promise((r) => setTimeout(r, 300));
-
 async function evaluate(expression) {
   const out = await send('Runtime.evaluate', {
     expression, returnByValue: true, awaitPromise: true

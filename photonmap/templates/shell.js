@@ -150,6 +150,13 @@ function buildTabs() {
     button.addEventListener('click', function () { switchEngine(engine.id); });
     tabs.appendChild(button);
   });
+  const gear = document.createElement('button');
+  gear.type = 'button';
+  gear.className = 'gear';
+  gear.textContent = '⚙';
+  gear.title = '设置';
+  gear.addEventListener('click', toggleSettings);
+  tabs.appendChild(gear);
   refreshTabs();
 }
 
@@ -160,7 +167,7 @@ function refreshTabs() {
     const required = (engine && engine.required) ? engine.required : [];
     const hasKey = engine.available || required.every(function (name) { return credential(name); });
     button.disabled = !hasKey;
-    button.title = hasKey ? '' : (engine.label + '：缺少密钥，点顶部「设置」填写');
+    button.title = hasKey ? '' : (engine.label + '：缺少密钥，点右上角「设置」填写');
     button.classList.toggle('active', button.dataset.engine === currentEngine);
   });
 }
@@ -171,91 +178,21 @@ function switchEngine(id) {
   refreshTabs();
 }
 
-/* ---------------------------------------------------------------- 顶部菜单
+/* ---------------------------------------------------------------- 密钥设置 */
 
-   2026-12-26：把左侧栏的全局控制与低频维护项迁到顶部菜单，侧栏只留
-   每天要看、随手要点的照片流与地点。所有面板与 DOM 节点都保留原样，
-   只是入口位置变了 —— 既有事件、接口与扫描行为零改动。 */
-const topMenuButtons = Array.prototype.slice.call(
-  document.querySelectorAll('.top-menu button[data-panel]')
-);
 const settingsPanel = document.getElementById('settings');
-const settingsPanelTitle = document.getElementById('settings-panel-title');
-const topPanels = {
-  folders: settingsPanel,
-  trash: settingsPanel,
-  settings: settingsPanel,
-  stats: document.getElementById('stats-block'),
-  groups: document.getElementById('panel-groups'),
-  search: document.getElementById('panel-geosearch')
-};
-const TOP_TITLES = {
-  folders: '照片文件夹（添加 / 排除子文件夹）',
-  trash: '回收站',
-  settings: '设置'
-};
-let activeTopMenu = '';
+const settingsHint = document.getElementById('settings-hint');
 
-function closeTopPanels() {
-  Object.keys(topPanels).forEach(function (key) {
-    const el = topPanels[key];
-    if (el) el.hidden = true;
-  });
-  topMenuButtons.forEach(function (button) { button.classList.remove('active'); });
-  activeTopMenu = '';
-}
-
-function openTopPanel(key) {
-  if (!topPanels[key]) return;
-  if (activeTopMenu === key) { closeTopPanels(); return; }
-  closeTopPanels();
-  activeTopMenu = key;
-  const panel = topPanels[key];
-  panel.hidden = false;
-  const button = topMenuButtons.find(function (item) { return item.dataset.panel === key; });
-  if (button) button.classList.add('active');
-  if (key === 'folders' || key === 'trash' || key === 'settings') {
+function toggleSettings() {
+  settingsPanel.hidden = !settingsPanel.hidden;
+  if (!settingsPanel.hidden) {
     document.getElementById('key-baidu').value = credential('ak');
     document.getElementById('key-amap-js').value = credential('amap_js_key');
     document.getElementById('key-amap-js-code').value = credential('amap_js_code');
-    if (settingsPanelTitle) settingsPanelTitle.textContent = TOP_TITLES[key] || '设置';
-    if (key === 'folders') {
-      const block = document.getElementById('folder-block');
-      if (block) {
-        block.open = true;
-        /* 「排除子文件夹」按钮就在每个根目录行右侧，展开后直接滚到这一块 */
-        panel.scrollTop = Math.max(0, block.offsetTop - 8);
-      }
-    } else if (key === 'trash') {
-      const photoList = document.getElementById('trash-list');
-      const geoList = document.getElementById('geo-trash-list');
-      if (photoList) photoList.hidden = false;
-      if (geoList) geoList.hidden = false;
-      renderTrash();
-    } else {
-      panel.scrollTop = 0;
-    }
-  } else if (key === 'search') {
-    const box = document.getElementById('geo-search');
-    if (box) box.focus();
+    /* 设置面板排在待确认照片前面：打开时滚到它，别让用户看到的是那堆照片 */
+    settingsPanel.scrollIntoView({ block: 'start' });
   }
 }
-
-topMenuButtons.forEach(function (button) {
-  button.addEventListener('click', function () { openTopPanel(button.dataset.panel); });
-});
-/* 点浮层外面就收起；浮层里的按钮、输入框照常工作 */
-document.addEventListener('click', function (event) {
-  if (!activeTopMenu) return;
-  const target = event.target;
-  if (target.closest && (target.closest('#topbar') || target.closest('.top-panel'))) return;
-  closeTopPanels();
-});
-function toggleSettings() { openTopPanel('settings'); }
-
-/* ---------------------------------------------------------------- 密钥设置 */
-
-const settingsHint = document.getElementById('settings-hint');
 
 /* 设置面板里「照片文件夹」那块自己也能折起来：
    平时用不着切文件夹，把它收起来设置面板短一大截。 */
@@ -4826,10 +4763,99 @@ window.addEventListener('pagehide', function () {
   } catch (e) {}
 });
 
+/* ---------------------------------------------------------------- 桌面原生菜单桥接
+
+   桌面窗口用 pywebview 的左上角菜单（见 desktop.py）承载低频入口，
+   菜单回调通过 window.evaluate_js 调这里；浏览器模式没有原生菜单，
+   侧栏入口全部照常显示，这段逻辑也不会被触发。 */
+function nativeMenuAction(action) {
+  if (!action) return;
+  const reveal = function (ids) {
+    ids.forEach(function (id) {
+      const el = document.getElementById(id);
+      if (el) el.setAttribute('data-native-shown', '1');
+    });
+  };
+  const openSettingsAt = function (id) {
+    if (settingsPanel.hidden) toggleSettings();
+    const el = document.getElementById(id);
+    if (el && el.tagName === 'DETAILS') el.open = true;
+    if (el) el.scrollIntoView({ block: 'start' });
+  };
+
+  if (action.indexOf('engine:') === 0) {
+    const engine = action.slice(7);
+    const button = document.querySelector('#tabs button[data-engine="' + engine + '"]');
+    if (button && !button.disabled) button.click();
+    return;
+  }
+  switch (action) {
+    case 'folders':
+      openSettingsAt('folder-block');
+      break;
+    case 'excludes':
+      openSettingsAt('folder-block');
+      document.getElementById('exclude-add').click();
+      break;
+    case 'backup':
+      openSettingsAt('backup-block');
+      break;
+    case 'keys':
+      openSettingsAt('key-baidu');
+      break;
+    case 'write-exif':
+      openSettingsAt('write-exif');
+      break;
+    case 'settings-close':
+      if (!settingsPanel.hidden) toggleSettings();
+      break;
+    case 'trash':
+      openSettingsAt('trash-head');
+      if (document.getElementById('trash-list').hidden) {
+        document.getElementById('trash-head').click();
+      }
+      break;
+    case 'geo-trash':
+      openSettingsAt('geo-trash-head');
+      if (geoTrashList.hidden) geoTrashHead.click();
+      break;
+    case 'pending':
+      document.getElementById('pending-head').scrollIntoView({ block: 'start' });
+      break;
+    case 'groups':
+      reveal(['groups-head', 'groups-list']);
+      document.getElementById('groups-head').scrollIntoView({ block: 'start' });
+      break;
+    case 'tour':
+      document.getElementById('tour-start').click();
+      break;
+    case 'dock':
+      sideDock.click();
+      break;
+    case 'stats': {
+      reveal(['stats-block']);
+      const stats = document.getElementById('stats-block');
+      stats.open = true;
+      stats.scrollIntoView({ block: 'start' });
+      break;
+    }
+    case 'search':
+      reveal(['geo-search-bar', 'geo-results']);
+      document.getElementById('geo-search').focus();
+      break;
+  }
+}
+window.photonmapMenu = nativeMenuAction;
+
+/* pywebview 注入了 window.pywebview 就是桌面原生窗口模式；
+   desktop.py 在页面 loaded 后还会补加一次，防止注入晚于本脚本。 */
+if (window.pywebview) document.body.classList.add('native-menu-mode');
+
 /* 暴露给端到端测试与调试用的接口。
    IIFE 把内部状态挡住了，测试要看到 PHOTOS / knownDigests 这些就得从这里拿。
    只读用的为主，_pmInternals 里是引用而不是拷贝。 */
 window.__photonmap = {
+  nativeMenuAction: nativeMenuAction,
   get photos() { return PHOTOS; },
   get pending() { return PENDING; },
   get knownDigests() { return knownDigests; },

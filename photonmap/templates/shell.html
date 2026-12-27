@@ -9,37 +9,16 @@
 <style>
   html, body { height: 100%; margin: 0; font-family: system-ui, "Microsoft YaHei", sans-serif;
                background: #101418; color: #e8eaed; }
-  :root { --side-w: 300px; --split-w: 8px; --top-h: 44px; }
+  :root { --side-w: 300px; --split-w: 8px; }
 
-  /* 顶部菜单（2026-12-26）：全局控制与低频维护项从左侧栏迁到这里。
-     侧栏只留每天要看、随手要点的照片流与地点；所有功能与 DOM 节点都保留，
-     只是换入口，不动接口与扫描行为。 */
-  #topbar { position: fixed; top: 0; left: 0; right: 0; height: var(--top-h); z-index: 2000;
-            display: flex; align-items: center; gap: 8px; padding: 0 12px;
-            background: #151a20; border-bottom: 1px solid #262b31; box-sizing: border-box; }
-  #topbar .brand { font-size: 14px; font-weight: 600; color: #e8eaed; white-space: nowrap; }
-  #topbar .tabs { padding: 0; gap: 4px; margin-left: 8px; }
-  #topbar .tabs button { padding: 5px 10px; font-size: 12px; white-space: nowrap; }
-  #topbar .tabs button.gear { flex: 0 0 30px; padding: 5px 0; }
-  .top-menu { margin-left: auto; display: flex; align-items: center; gap: 6px; }
-  .top-menu button { padding: 5px 10px; font-size: 12px; font-family: inherit; white-space: nowrap;
-                     background: #1d242b; color: #c3c9d0; border: 1px solid #2f3740;
-                     border-radius: 4px; cursor: pointer; }
-  .top-menu button:hover, .top-menu button.active { background: #1d4e86;
-                                                    border-color: #6ea8fe; color: #fff; }
-  /* 顶部菜单拉出的浮层：仍在原来的 DOM 位置（个别测试与逻辑依赖节点顺序），
-     靠 fixed 定位挂在顶栏下方，不占侧栏高度。 */
-  .top-panel { position: fixed; top: calc(var(--top-h) + 6px); right: 12px; z-index: 2100;
-               width: min(430px, 92vw); max-height: calc(100vh - var(--top-h) - 18px);
-               overflow-y: auto; box-sizing: border-box; padding: 8px 14px 14px;
-               background: #151a20; border: 1px solid #2f3740; border-radius: 8px;
-               box-shadow: 0 10px 32px rgba(0, 0, 0, .5); }
-  .top-panel[hidden] { display: none; }
-  .top-panel .panel-title { font-size: 12px; font-weight: 600; color: #e8eaed;
-                            padding: 4px 0 8px; border-bottom: 1px solid #262b31; margin-bottom: 4px; }
+  /* 桌面原生窗口（pywebview）有左上角「文件 / 照片 / 视图 / 工具 / 设置」菜单，
+     低频入口从侧栏迁到那里；侧栏只留照片流等核心操作。
+     浏览器回退模式没有原生菜单，不给 body 加 native-menu-mode，全部入口照常显示。
+     菜单打开某个面板时给对应节点加 data-native-shown，恢复显示，之后照常交互。 */
+  body.native-menu-mode [data-native-migrated]:not([data-native-shown]) { display: none !important; }
 
-  #side { position: absolute; left: 0; top: var(--top-h); bottom: 0; width: var(--side-w);
-          overflow-y: auto; background: #101418; border-right: 1px solid #262b31; }
+  #side { position: absolute; left: 0; top: 0; bottom: 0; width: var(--side-w); overflow-y: auto;
+          background: #101418; border-right: 1px solid #262b31; }
 
   /* 侧栏头部：标题 + 靠边按钮 */
   .side-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 6px; }
@@ -80,13 +59,13 @@
                               border: 1px solid #2f3740; border-radius: 4px; cursor: pointer; }
   .timeline #timeline-reset:hover { background: #262e37; }
   /* iframe 是替换元素：宽度要自己算，给了 width:auto 就会退回 300px 的固有尺寸 */
-  #mapframe { position: absolute; top: var(--top-h); left: calc(var(--side-w) + var(--split-w));
-              width: calc(100% - var(--side-w) - var(--split-w));
-              height: calc(100% - var(--top-h)); border: 0; background: #1a1f24; }
+  #mapframe { position: absolute; top: 0; left: calc(var(--side-w) + var(--split-w));
+              width: calc(100% - var(--side-w) - var(--split-w)); height: 100%;
+              border: 0; background: #1a1f24; }
 
   /* 拖动分隔条：调整侧栏宽度。往左沿拖会自动吸边收起。 */
-  #splitter { position: absolute; top: var(--top-h); bottom: 0; left: var(--side-w);
-              width: var(--split-w); cursor: col-resize; z-index: 20; background: transparent; }
+  #splitter { position: absolute; top: 0; bottom: 0; left: var(--side-w); width: var(--split-w);
+              cursor: col-resize; z-index: 20; background: transparent; }
   #splitter::after { content: ''; position: absolute; left: 50%; top: 50%;
                      width: 2px; height: 36px; margin-left: -1px; margin-top: -18px;
                      border-radius: 1px; background: #3a444f; }
@@ -111,9 +90,8 @@
   body.side-dragging #mapframe { pointer-events: none; }
   body.side-dragging { user-select: none; cursor: col-resize; }
 
-  /* 密钥设置（顶部菜单拉出的浮层，见 .top-panel） */
-  #settings { padding: 4px 14px 14px; }
-  #settings[hidden] { display: none; }
+  /* 密钥设置 */
+  #settings { padding: 0 12px 12px; }
   #settings label { display: block; font-size: 11px; color: #9aa0a6; margin: 8px 0 4px; }
   #settings input { width: 100%; box-sizing: border-box; padding: 5px 8px; font-size: 12px;
                     font-family: inherit; background: #1d242b; color: #e8eaed;
@@ -173,8 +151,6 @@
                        border-radius: 4px; cursor: pointer; }
   .search-bar button:hover { background: #262e37; }
   #geo-results { padding: 0 12px 10px; }
-  .top-panel .search-bar { padding: 0 0 8px; }
-  .top-panel #geo-results { padding: 0 0 4px; }
   #geo-results .hint { font-size: 11px; color: #9aa0a6; padding: 4px 4px 6px; line-height: 1.5; }
 
   /* 后台活动状态条：只有有活正在跑时才出现。
@@ -335,13 +311,8 @@
   #photo-preview .nav.prev { left: -46px; }
   #photo-preview .nav.next { right: -46px; }
 
-  /* 海拔与轨迹统计（顶部菜单拉出的浮层） */
+  /* 海拔与轨迹统计 */
   .stats-block { border-top: 1px solid #262b31; }
-  #stats-block.top-panel { border-top: 0; padding: 8px 14px 14px; }
-  #stats-block[hidden] { display: none; }
-  #stats-block > summary { padding: 4px 0 8px; border-bottom: 1px solid #262b31; }
-  #stats-block[open] > summary::before { content: '▾ '; }
-  .stats-body { padding: 8px 0 0; }
   .stats-block > summary { font-size: 12px; color: #9aa0a6; padding: 10px 16px 6px;
                            cursor: pointer; user-select: none; list-style: none; }
   .stats-block > summary::-webkit-details-marker { display: none; }
@@ -633,29 +604,19 @@
   "keys": {{ keys|tojson }}
 }
 </script>
-<div id="topbar">
-  <span class="brand">照片地图</span>
-  <button type="button" id="side-dock" title="靠边收起侧栏（再点左边缘的把手拉回来）"
-          aria-label="靠边收起侧栏">⇤</button>
-  <div class="tabs" id="tabs"></div>
-  <div class="top-menu">
-    <button type="button" data-panel="folders" title="添加照片文件夹、排除子文件夹">照片文件夹</button>
-    <button type="button" data-panel="trash" title="查看或恢复被删除的照片与地点">回收站</button>
-    <button type="button" data-panel="stats" title="查看轨迹与海拔统计">统计</button>
-    <button type="button" data-panel="groups" title="按时间分组批量定位">批量定位</button>
-    <button type="button" data-panel="search" title="搜索地址或地名">找地点</button>
-    <button type="button" data-panel="settings" title="地图密钥、写 EXIF、定位数据备份">⚙ 设置</button>
+<div id="side">
+  <div class="side-head">
+    <h1>照片地图</h1>
+    <button type="button" id="side-dock" data-native-migrated
+            title="靠边收起侧栏（再点左边缘的把手拉回来）"
+            aria-label="靠边收起侧栏">⇤</button>
   </div>
-</div>
-<div id="panel-geosearch" class="top-panel" hidden>
-  <div class="panel-title">找地点</div>
-  <div class="search-bar">
+  <div class="tabs" id="tabs"></div>
+  <div class="search-bar" id="geo-search-bar" data-native-migrated>
     <input id="geo-search" type="text" placeholder="搜索地址或地名" />
     <button type="button" id="geo-search-go">搜索</button>
   </div>
-  <div id="geo-results"></div>
-</div>
-<div id="side">
+  <div id="geo-results" data-native-migrated></div>
   <!-- 后台活动状态条：只有「有活正在后台跑」时才出现。
        删除照片是立即返回、后台搬运的，没有这个提示用户会以为删失败了；
        启动加载照片时它显示「已加载 N/M」，让人知道可以先看地图、不用干等。 -->
@@ -663,13 +624,13 @@
     <span class="spinner" aria-hidden="true"></span>
     <span id="activity-text">处理中…</span>
   </div>
-  <!-- 设置与维护面板由顶部菜单拉出（照片文件夹 / 回收站 / 设置三个入口共用），
-       默认收起。面板里只放维护项，顺序是「从上到下」：回收站 → 密钥 → 开关 → 照片文件夹 → 定位数据备份。
-       往这个面板加新设置项时，一律加在末尾，不要插到中间。
+  <!-- 设置面板放在「待确认定位 / 按时间分组」这些还没定位置的照片之前。
+       面板里只放设置项，顺序是「从上到下」的使用顺序：回收站 → 密钥 → 开关 → 照片文件夹。
+       已导入的「地点」不放在设置里：设置面板默认收起，地点得常驻在侧栏，
+       单独放在下面「统计」之上。往左栏加设置项时，一律加在面板末尾，不要插到中间。
        导入入口不在这里：地图左上角工具列里有一个「导入」按钮（排在「导出」下面），
        选文件、选文件夹都从那里进。 -->
-  <div id="settings" class="top-panel" hidden>
-    <div class="panel-title" id="settings-panel-title">设置</div>
+  <div id="settings" hidden>
     <div class="section" id="trash-head" title="点开看被删除的照片（保留 30 天，之后自动清理）">回收站 <span id="trash-count">0</span>
       <button type="button" id="trash-purge-all" class="danger" hidden>清空</button>
     </div>
@@ -731,18 +692,14 @@
     </details>
 
   </div>
-  <!-- 按时间分组批量定位：由顶部「批量定位」菜单拉出，不占侧栏高度 -->
-  <div id="panel-groups" class="top-panel" hidden>
-  <div class="panel-title">按时间分组批量定位</div>
-  <div class="section" id="groups-head" hidden><span id="groups-title">按时间分组</span> <span id="groups-count">0</span>
+  <div class="section" id="groups-head" data-native-migrated hidden><span id="groups-title">按时间分组</span> <span id="groups-count">0</span>
     <button type="button" id="groups-merge" hidden>按地点合并</button>
     <button type="button" id="groups-pick-all" hidden>全选</button>
     <button type="button" id="groups-merge-picked" hidden>合并所选</button>
     <button type="button" id="groups-same" hidden>所选同点</button>
     <button type="button" id="groups-apply" hidden>应用所选</button>
   </div>
-  <div id="groups-list"></div>
-  </div>
+  <div id="groups-list" data-native-migrated></div>
   <div class="section" id="count">正在载入…</div>
   <div class="photo-search">
     <input id="photo-search" type="search" placeholder="按文件名筛选照片" autocomplete="off" />
@@ -752,9 +709,8 @@
        只列文件，不再放导入按钮 —— 导入入口统一在地图左上角工具列。 -->
   <div class="section" id="places-head" hidden>地点 <span id="places-count">0</span></div>
   <div id="places-list"></div>
-  <!-- 轨迹与海拔统计：由顶部「统计」菜单拉出 -->
-  <details class="stats-block top-panel" id="stats-block" hidden>
-    <summary>轨迹与海拔统计</summary>
+  <details class="stats-block" id="stats-block" data-native-migrated>
+    <summary>统计</summary>
     <div class="stats-body">
       <div class="stats-group" id="stats-track">
         <div class="stats-title">轨迹</div>
@@ -824,7 +780,7 @@
     <div class="head">移到回收站</div>
     <div class="body">
       <p class="note">把这 <b id="trash-confirm-count">0</b> 张照片移到回收站？
-        原图会从照片目录移走，可以在顶部菜单「回收站」里还原。</p>
+        原图会从照片目录移走，可以在右上角 ⚙ → 回收站里还原。</p>
       <div id="trash-confirm-list" class="pm-file-list"></div>
     </div>
     <div class="foot">

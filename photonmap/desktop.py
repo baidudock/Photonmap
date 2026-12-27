@@ -12,12 +12,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 import webbrowser
 from pathlib import Path
 
 from . import launcher
+from .api.common import ENGINES
 
 log = logging.getLogger("photonmap.desktop")
 
@@ -39,6 +41,59 @@ def _storage_dir() -> str:
     存在页面里，关掉窗口再打开不该重填。
     """
     return str(launcher._log_dir() / "webview")
+
+
+def build_menu(view, on_action, change_dir, open_browser, quit_app):
+    """左上角原生菜单栏：低频入口从侧栏迁到这里，侧栏只留核心照片流。
+
+    按用途分成「文件 / 照片 / 视图 / 工具 / 设置」五个顶级菜单；
+    每项通过 on_action(action) 调页面里的 window.photonmapMenu(action)。
+    浏览器回退模式没有原生菜单，页面侧栏会保持完整入口（见 shell.html 的
+    native-menu-mode）。
+    """
+    def act(title, action):
+        return view.menu.MenuAction(title, lambda: on_action(action))
+
+    def sep():
+        return view.menu.MenuSeparator()
+
+    engine_items = [
+        act(info["label"], "engine:" + key)
+        for key, info in ENGINES.items()
+    ]
+    return [
+        view.menu.Menu("文件", [
+            view.menu.MenuAction("更换照片目录…", change_dir),
+            act("管理照片文件夹…", "folders"),
+            act("排除子文件夹…", "excludes"),
+            sep(),
+            act("定位数据备份…", "backup"),
+            sep(),
+            act("收起设置面板", "settings-close"),
+            view.menu.MenuAction("在浏览器中打开", open_browser),
+            view.menu.MenuAction("退出", quit_app),
+        ]),
+        view.menu.Menu("照片", [
+            act("待确认定位", "pending"),
+            act("按时间分组批量定位", "groups"),
+            act("播放轨迹", "tour"),
+        ]),
+        view.menu.Menu("视图", [
+            view.menu.Menu("地图引擎", engine_items),
+            sep(),
+            act("靠边收起侧栏", "dock"),
+            act("统计", "stats"),
+            act("找地点", "search"),
+        ]),
+        view.menu.Menu("工具", [
+            act("回收站", "trash"),
+            act("地点回收站", "geo-trash"),
+        ]),
+        view.menu.Menu("设置", [
+            act("地图密钥…", "keys"),
+            act("定位写入 EXIF…", "write-exif"),
+        ]),
+    ]
 
 
 def run(root_path, *, view=None, server_factory=None, exclude_dirs=None) -> int:
@@ -109,21 +164,35 @@ def run(root_path, *, view=None, server_factory=None, exclude_dirs=None) -> int:
     def quit_app() -> None:
         window.destroy()
 
+    def on_action(action: str) -> None:
+        """原生菜单项 → 页面桥接函数（shell.js 的 window.photonmapMenu）。"""
+        try:
+            window.evaluate_js(
+                "window.photonmapMenu && window.photonmapMenu(%s)"
+                % json.dumps(action)
+            )
+        except Exception:
+            launcher._log_exception()
+
+    def on_loaded() -> None:
+        """进原生菜单模式：侧栏隐藏已迁移的入口，浏览器模式不受影响。"""
+        try:
+            window.evaluate_js(
+                "document.body && document.body.classList.add('native-menu-mode')"
+            )
+        except Exception:
+            launcher._log_exception()
+
     # pywebview 的菜单要 Menu / MenuAction 对象，不能塞裸元组
-    menu_items = [
-        view.menu.MenuAction("更换照片目录…", change_dir),
-        view.menu.MenuAction("在浏览器中打开", open_browser),
-        view.menu.MenuSeparator(),
-        view.menu.MenuAction("退出", quit_app),
-    ]
     window = view.create_window(
         "PhotonMap 照片地图",
         url=server.url,
         width=1280,
         height=820,
         min_size=(900, 600),
-        menu=[view.menu.Menu("文件", menu_items)],
+        menu=build_menu(view, on_action, change_dir, open_browser, quit_app),
     )
+    window.events.loaded += on_loaded
 
     def on_ready() -> None:
         """页面已经能看了，再让照片一批批加载。"""
