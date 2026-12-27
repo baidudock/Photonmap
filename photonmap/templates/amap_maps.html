@@ -178,8 +178,10 @@ window._pmOnAMapReady = function () {
   const adapter = {
     container: document.getElementById('map'),
     getZoom: function () { return map.getZoom(); },
+    /* 高德 LngLat 的构造参数是 (lng, lat)，与本项目内部的 (lat, lon) 相反。
+       这里写反会让聚类、热力图、待确认标记全都投到错误像素上。 */
     toPixel: function (lat, lon) {
-      const pixel = map.lngLatToContainer(new AMap.LngLat(lat, lon));
+      const pixel = map.lngLatToContainer(new AMap.LngLat(lon, lat));
       return { x: pixel.x, y: pixel.y };
     },
     fromPixel: function (x, y) {
@@ -282,11 +284,23 @@ window._pmOnAMapReady = function () {
       const index = geoHandles.indexOf(handle);
       if (index >= 0) geoHandles.splice(index, 1);
     },
+    /* setFitView 只接受覆盖物数组，传 LngLat 数组会抛 getBounds is not a function；
+       用临时透明矩形承载范围，自适应后立刻移除。坐标顺序同样是 [lng, lat]。 */
     fitBounds: function (minLat, minLon, maxLat, maxLon) {
-      map.setFitView([
-        new AMap.LngLat(minLat, minLon),
-        new AMap.LngLat(maxLat, maxLon)
-      ], false, [60, 60, 60, 60]);
+      const bounds = new AMap.Bounds([minLon, minLat], [maxLon, maxLat]);
+      const sw = bounds.getSouthWest();
+      const ne = bounds.getNorthEast();
+      const rect = new AMap.Polygon({
+        path: [
+          [sw.lng, sw.lat], [sw.lng, ne.lat],
+          [ne.lng, ne.lat], [ne.lng, sw.lat]
+        ],
+        strokeOpacity: 0,
+        fillOpacity: 0
+      });
+      map.add(rect);
+      map.setFitView([rect], true, [60, 60, 60, 60]);
+      map.remove(rect);
     },
     setGeoVisible: function (visible) {
       geoHandles.forEach(function (handle) {
@@ -497,8 +511,10 @@ window._pmOnAMapReady = function () {
     if (PhotoMap.coordCount(PHOTOS) === 1) {
       map.setZoomAndCenter(15, [PHOTOS[0].lon, PHOTOS[0].lat]);
     } else {
-      const overlays = PHOTOS.map(function (p) { return new AMap.LngLat(p.lat, p.lon); });
-      map.setFitView(overlays, false, [60, 60, 60, 60]);
+      /* 此时 clusterView.setPhotos 已经把标记加进地图；setFitView 只吃覆盖物数组。 */
+      const markers = map.getAllOverlays ? map.getAllOverlays('marker') : [];
+      if (markers.length) map.setFitView(markers, false, [60, 60, 60, 60]);
+      else map.setFitView(null, false, [60, 60, 60, 60]);
     }
   }
 

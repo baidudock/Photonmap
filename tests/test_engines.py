@@ -563,6 +563,50 @@ def test_offline_tiles_replace_external_cdn(photo_dir, tmp_path):
         server.server_close()
 
 
+def test_baidu_waits_for_init_baidu_not_outer_script_onload(photo_dir, tmp_path):
+    """百度 v3.0 的外层 api 脚本只建空壳，getscript 异步注入后才会有 BMap.Map。
+
+    若把外层 script.onload 当就绪，主逻辑会在 BMap.Map 尚未定义时执行，
+    抛 BMap.Map is not a constructor，地图层整块消失。
+    """
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0,
+                          baidu_ak="BAIDUAK")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        page = _map_page(base, "/map/baidu")
+        assert "window.initBaidu = function () { finish(); };" in page
+        assert "script.onload = function () { finish(); };" not in page
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_amap_js_uses_lng_lat_order_and_overlay_fit_view(photo_dir, tmp_path):
+    """高德官方引擎的 LngLat 是 (lng, lat)，setFitView 只吃覆盖物数组。
+
+    写反坐标顺序会让聚类/热力图投到错误像素；传 LngLat 数组给 setFitView
+    会抛 getBounds is not a function，照片与视频标记全部出不来。
+    """
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0,
+                          amap_js_key="AMAPKEY", amap_js_code="AMAPCODE")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        page = _map_page(base, "/map/amap-js")
+        assert "new AMap.LngLat(lon, lat)" in page
+        assert "new AMap.LngLat(lat, lon)" not in page
+        assert "new AMap.LngLat(minLat, minLon)" not in page
+        assert "map.getAllOverlays('marker')" in page
+        assert "map.setFitView(markers, false, [60, 60, 60, 60])" in page
+        assert "new AMap.Bounds([minLon, minLat], [maxLon, maxLat])" in page
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_offline_tiles_default_off_keeps_external_cdn(photo_dir, tmp_path):
     """不开关时行为照旧：高德引擎还是用它自己的外网瓦片。"""
     server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)

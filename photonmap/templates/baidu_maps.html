@@ -101,7 +101,9 @@
     }
   }
 
-  script.onload = function () { finish(); };
+  /* 百度 v3.0 的外层 api 脚本只建一个空的 BMap 壳，再异步注入 getscript；
+     外层 script.onload 会早于 getscript 完成，那时 BMap.Map 还不存在，
+     所以只能以 initBaidu 回调为就绪信号，不能把 onload 当就绪。 */
   script.onerror = function () { finish(new Error('脚本下载失败')); };
   timer = setTimeout(function () { finish(new Error('加载超时 ' + LOAD_TIMEOUT_MS + 'ms')); }, LOAD_TIMEOUT_MS);
 
