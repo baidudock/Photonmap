@@ -202,14 +202,20 @@ def test_splitter_shows_left_arrow_for_dock_hint():
 
     桌面原生窗口里侧栏头部的靠边按钮已迁到菜单，分隔条上的箭头
     是唯一常驻的贴边提示；用 ::before 叠加，不新增 DOM、不改拖拽语义。
+    外观要镜像贴边后的右向把手（#side-restore 的 ›），并用 pointer 光标
+    避免悬停时被分隔条的 ↔ 拉伸光标盖住。
     """
     html = TEMPLATE.read_text(encoding="utf-8")
     splitter_css = html.split("#splitter::before", 1)[1].split("}", 1)[0]
     assert "content: '‹'" in splitter_css, "分隔条中间缺少向左箭头"
     assert "left: 50%" in splitter_css and "top: 50%" in splitter_css, \
         "箭头要位于分隔条中间"
-    assert "pointer-events: none" in splitter_css, \
-        "箭头不能挡住分隔条的拖拽与单击"
+    assert "cursor: pointer" in splitter_css, \
+        "箭头要用 pointer 光标，别和左右拉伸的 ↔ 光标重合"
+    restore_css = html.split("#side-restore {", 1)[1].split("}", 1)[0]
+    for prop in ("color: #c3c9d0", "background: #1d242b", "border: 1px solid #2f3740"):
+        assert prop in splitter_css and prop in restore_css, \
+            f"贴边箭头要与右向把手外观一致：{prop}"
     start = html.index('<div id="splitter"')
     end = html.index(">", start)
     assert "title=" in html[start:end], "分隔条要有悬停说明"

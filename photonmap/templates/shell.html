@@ -67,17 +67,20 @@
   #splitter { position: absolute; top: 0; bottom: 0; left: var(--side-w); width: var(--split-w);
               cursor: col-resize; z-index: 20; background: transparent; }
   #splitter::after { content: ''; position: absolute; left: 50%; top: 50%;
-                     width: 2px; height: 36px; margin-left: -1px; margin-top: -18px;
+                     width: 2px; height: 52px; margin-left: -1px; margin-top: -26px;
                      border-radius: 1px; background: #3a444f; }
-  /* 竖线中间的向左箭头：提示单击或往左拖即可贴边收起侧栏。
-     桌面原生窗口里靠边按钮已迁到菜单，这个箭头就是常驻的贴边提示；
-     箭头叠在竖线上，不新增 DOM，也不改拖拽/单击/双击的既有语义。 */
-  #splitter::before { content: '‹'; position: absolute; left: 50%; top: 50%;
-                      width: 16px; height: 20px; margin-left: -8px; margin-top: -10px;
+  /* 竖线中间的向左箭头：镜像贴边后的右向把手（#side-restore 的 ›），
+     沿用同样的底色、描边、灰字与悬停蓝底白字，让两者一眼看出是一组贴边操作。
+     箭头自身设 pointer 光标，悬停时不再叠上分隔条的 col-resize（↔）光标，
+     避免「贴边」与「左右拉伸」两个提示重合；事件仍落在 #splitter 上，
+     拖拽/单击/双击的既有语义不变。 */
+  #splitter::before { content: '‹'; position: absolute; left: 50%; top: 50%; z-index: 1;
+                      width: 22px; height: 40px; margin-left: -11px; margin-top: -20px;
                       display: flex; align-items: center; justify-content: center;
-                      font-size: 17px; line-height: 1; font-family: inherit;
-                      color: #9aa0a6; background: #161b20; border: 1px solid #3a444f;
-                      border-radius: 4px; pointer-events: none; }
+                      padding-right: 2px; box-sizing: border-box;
+                      font-size: 16px; font-weight: 700; line-height: 1; font-family: inherit;
+                      color: #c3c9d0; background: #1d242b; border: 1px solid #2f3740;
+                      border-radius: 6px; cursor: pointer; }
   #splitter:hover, #splitter.dragging { background: rgba(110, 168, 254, .35); }
   #splitter:hover::after, #splitter.dragging::after { background: #6ea8fe; }
   #splitter:hover::before, #splitter.dragging::before {

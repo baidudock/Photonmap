@@ -517,8 +517,9 @@ PhotonMap：把带 GPS 的照片/视频导出成地图文件（KML/KMZ、GeoJSON
   一级块收起时连文件夹节点都不建，几千张照片更不会一次全建出来。
 - **侧栏头部右上角的「靠边」按钮只留箭头**（`#side-dock`，`⇤`），不写「靠边」二字 ——
   头部宽度就那么点，四个字挤在标题旁边很难看；完整说明放在 `title` 里。
-  分隔条（`#splitter`）竖线中间另有常驻向左箭头（`::before`，`‹`，`pointer-events: none`）
-  提示贴边；桌面原生窗口里靠边按钮已迁到菜单，这个箭头是唯一常驻提示，别删。
+  分隔条（`#splitter`）竖线中间另有常驻向左箭头（`::before`，`‹`，与 `#side-restore` 的 `›` 镜像同款，
+  自身 `cursor: pointer` 避免与拉伸的 ↔ 光标重合）提示贴边；桌面原生窗口里靠边按钮已迁到菜单，
+  这个箭头是唯一常驻提示，别删。
 - **改了 `templates/` 或任何源码后，要让用户用新 exe 必须重跑 `.\build_exe.ps1`**，
   否则 `dist/PhotonMap/_internal/` 里还是旧代码（打包产物是 onedir 目录）。
   `tools/check_templates.py` 会把源码模板与这个副本逐字节比对，不一致就退出码 1
