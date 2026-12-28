@@ -238,23 +238,30 @@ try {
       index += 1;
       await waitFor(cdp + '/json/version', 30000, 'Chrome CDP');
 
-      const code = await new Promise((resolve) => {
-        const p = spawn(process.execPath, [join(TOOLS, script), base, cdp], {
-          cwd: ROOT,
-          stdio: 'inherit',
+      /* 偶发 Chrome 渲染器挂起会让脚本里某个 CDP evaluate 永远不返回
+         （脚本只设了 process.exitCode、ws 还开着时进程也不会退出）。
+         给个 150 秒兜底杀掉脚本进程，并**仅对超时**重试一次：
+         断言失败不重试（不掩盖真 bug），超时重开干净页面能跨过 Chromium 偶发卡死。 */
+      let code = 1;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        let timedOut = false;
+        code = await new Promise((resolve) => {
+          const p = spawn(process.execPath, [join(TOOLS, script), base, cdp], {
+            cwd: ROOT,
+            stdio: 'inherit',
+          });
+          const timer = setTimeout(() => {
+            timedOut = true;
+            console.error('  runner: ' + script + ' 超过 150 秒未结束，终止该脚本进程');
+            try { p.kill('SIGKILL'); } catch { /* 已退出 */ }
+          }, 150000);
+          const finish = (c) => { clearTimeout(timer); resolve(c); };
+          p.on('exit', (c) => finish(c ?? 1));
+          p.on('error', () => finish(1));
         });
-        /* 偶发 Chrome 渲染器挂起会让脚本里某个 CDP evaluate 永远不返回
-           （脚本只设了 process.exitCode、ws 还开着时进程也不会退出）。
-           给个 150 秒兜底杀掉脚本进程，外层 finally 会收 Chrome 并继续下一项，
-           避免一条脚本把整个门禁挂死十几分钟。 */
-        const timer = setTimeout(() => {
-          console.error('  runner: ' + script + ' 超过 150 秒未结束，终止该脚本并继续');
-          try { p.kill('SIGKILL'); } catch { /* 已退出 */ }
-        }, 150000);
-        const finish = (c) => { clearTimeout(timer); resolve(c); };
-        p.on('exit', (c) => finish(c ?? 1));
-        p.on('error', () => finish(1));
-      });
+        if (!timedOut || attempt === 2) break;
+        console.error('  runner: ' + script + ' 因超时重试一次（新页面）');
+      }
       if (code !== 0) failed.push({ script, code });
     } catch (err) {
       console.error('  runner 错误：' + err.message);

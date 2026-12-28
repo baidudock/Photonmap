@@ -84,16 +84,16 @@
   var LOAD_TIMEOUT_MS = 15000;
   var script = document.createElement('script');
   var timer = null;
-  var done = false;
+  var ready = false;
 
   function finish(err) {
-    if (done) return;
-    done = true;
-    clearTimeout(timer);
-    var loading = document.getElementById('pm-loading');
-    if (loading) loading.classList.add('hidden');
-
     if (err) {
+      /* 超时/报错只提示、**绝不锁死**：慢网络下 getscript 可能 15 秒后才下载完并
+         回调 initBaidu。以前这里把 done 置 true，SDK 晚到后页面上 BMap.Map 明明
+         已存在，地图却永远不初始化（0 标记、0 角标，只剩一条超时警告）。
+         所以出错不设 ready，之后真正就绪时撤掉警告并正常初始化。 */
+      var loadingErr = document.getElementById('pm-loading');
+      if (loadingErr) loadingErr.classList.add('hidden');
       var msg = err.message || String(err);
       var warn = document.getElementById('warn');
       if (!warn) {
@@ -105,7 +105,14 @@
       warn.textContent = '百度地图加载失败：' + msg + '（请检查网络或 AK 配置）';
       return;
     }
-    // 成功：触发主逻辑就绪回调
+    if (ready) return;
+    ready = true;
+    clearTimeout(timer);
+    var loading = document.getElementById('pm-loading');
+    if (loading) loading.classList.add('hidden');
+    var oldWarn = document.getElementById('warn');
+    if (oldWarn && oldWarn.parentNode) oldWarn.parentNode.removeChild(oldWarn);
+    // 成功：触发主逻辑就绪回调（只触发一次）
     if (typeof window._pmOnBaiduReady === 'function') {
       window._pmOnBaiduReady();
     }
