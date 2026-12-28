@@ -243,8 +243,17 @@ try {
           cwd: ROOT,
           stdio: 'inherit',
         });
-        p.on('exit', (c) => resolve(c ?? 1));
-        p.on('error', () => resolve(1));
+        /* 偶发 Chrome 渲染器挂起会让脚本里某个 CDP evaluate 永远不返回
+           （脚本只设了 process.exitCode、ws 还开着时进程也不会退出）。
+           给个 150 秒兜底杀掉脚本进程，外层 finally 会收 Chrome 并继续下一项，
+           避免一条脚本把整个门禁挂死十几分钟。 */
+        const timer = setTimeout(() => {
+          console.error('  runner: ' + script + ' 超过 150 秒未结束，终止该脚本并继续');
+          try { p.kill('SIGKILL'); } catch { /* 已退出 */ }
+        }, 150000);
+        const finish = (c) => { clearTimeout(timer); resolve(c); };
+        p.on('exit', (c) => finish(c ?? 1));
+        p.on('error', () => finish(1));
       });
       if (code !== 0) failed.push({ script, code });
     } catch (err) {
