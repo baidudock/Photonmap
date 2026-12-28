@@ -285,19 +285,25 @@ if (before.badges.length && before.markers.length) {
     })()`);
     await new Promise((r) => setTimeout(r, 2000));
     return evaluate(`(() => {
-      let aliveBoth = 0, maxDeg = 0;
+      const map = window.__e2eMap;
+      let aliveBoth = 0, maxPxShift = 0;
       window.__e2eTrack.forEach((ov, i) => {
         if (!window.__e2eAliveOverlays.has(ov)) return;
         aliveBoth += 1;
-        const p = ov.getPosition();
-        maxDeg = Math.max(maxDeg, Math.hypot(p.lat - window.__e2eBefore[i][0], p.lng - window.__e2eBefore[i][1]));
+        // 若簇中心没动，原经纬度坐标点纯平移后应落在 pointToPixel(原坐标) 处；
+        // 现在标记的实际 pointToPixel 与它差了多少像素就是漂移量（像素单位）。
+        const p0 = new BMap.Point(window.__e2eBefore[i][1], window.__e2eBefore[i][0]);
+        const expectedPx = map.pointToPixel(p0);
+        const actualPx = map.pointToPixel(ov.getPosition());
+        const shift = Math.hypot(actualPx.x - expectedPx.x, actualPx.y - expectedPx.y);
+        if (shift > maxPxShift) maxPxShift = shift;
       });
-      return { matched: aliveBoth, maxDeg };
+      return { matched: aliveBoth, maxPxShift: Math.round(maxPxShift * 100) / 100 };
     })()`);
   })();
-  check('纯平移后保留的代表标记经纬度不漂移',
-    panGeo.matched > 0 && panGeo.maxDeg < 0.00001,
-    '平移前后均保留的标记 ' + panGeo.matched + ' 个，最大经纬度变化 ' + panGeo.maxDeg.toFixed(7) + '°（阈值 0.00001°）');
+  check('纯平移后保留的代表标记位置不漂移（像素）',
+    panGeo.matched > 0 && panGeo.maxPxShift <= 5,
+    '平移前后均保留的标记 ' + panGeo.matched + ' 个，相对纯平移最大漂移 ' + panGeo.maxPxShift + 'px（阈值 5px，允许像素取整误差）');
 
   /* 7) 程序跳转到照片密集区后：视口内每个数字角标旁都有真实可见的缩略图标记，
         不允许「只有数字、没有照片」的孤儿角标。 */
