@@ -2981,10 +2981,35 @@ function loadBaiduApi(ak) {
   return new Promise(function (resolve, reject) {
     if (window.BMap && window.BMap.Map) { resolve(); return; }
     const script = document.createElement('script');
+    let settled = false;
+    function cleanup() {
+      clearTimeout(timer);
+      script.onerror = null;
+      if (window.__photonmapBaiduReady === onReady) {
+        try { delete window.__photonmapBaiduReady; } catch (e) { window.__photonmapBaiduReady = undefined; }
+      }
+    }
+    function onReady() {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    }
+    const timer = setTimeout(function () {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('百度地图加载超时'));
+    }, 12000);
     script.src = 'https://api.map.baidu.com/api?v=3.0&ak=' + encodeURIComponent(ak) +
                  '&callback=__photonmapBaiduReady&t=' + Date.now();
-    script.onerror = function () { reject(new Error('百度地图加载失败')); };
-    window.__photonmapBaiduReady = function () { resolve(); };
+    script.onerror = function () {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('百度地图加载失败'));
+    };
+    window.__photonmapBaiduReady = onReady;
     document.head.appendChild(script);
   });
 }

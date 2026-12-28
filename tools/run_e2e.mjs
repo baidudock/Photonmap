@@ -212,36 +212,43 @@ try {
     console.log('\n=== ' + script + ' ===');
 
     let browser;
-    try {
+    let cdp = '';
+    async function launchBrowser() {
       /* 调试端口让 Chrome 自己分配（`=0`），再从 profile 里的
          `DevToolsActivePort` 读出来。以前是按 `--cdp-base` 逐个递增的固定端口：
          上一轮没死透的浏览器还占着 9340，新浏览器绑不上，而 `waitFor` 会连上
          那个**旧实例** —— 脚本在一个身份不明的浏览器里跑，中途 ws 断开就报
          exit=13（「unsettled top-level await」），看着像是用例自己挂了。
          2026-12-08 全量跑批 6 个脚本同时这么挂，就是这么来的。 */
+      const pdir = mkdtempSync(join(tmpdir(), 'pm_e2e_'));
+      workdirs.push(pdir);
       const chromeArgs = [
         '--headless=new',
         '--disable-gpu',
         '--no-first-run',
         '--no-default-browser-check',
         '--remote-debugging-port=0',
-        '--user-data-dir=' + profile,
+        '--user-data-dir=' + pdir,
         'about:blank',
       ];
       // CI/容器里以受限用户跑 Chrome 时常要关沙箱；Windows 本地不需要
       if (process.platform !== 'win32') chromeArgs.unshift('--no-sandbox');
       browser = spawn(chrome, chromeArgs, { stdio: 'ignore' });
-      const cdpPort = await readDevToolsPort(join(profile, 'DevToolsActivePort'), 30000, browser);
+      const cdpPort = await readDevToolsPort(join(pdir, 'DevToolsActivePort'), 30000, browser);
       // 注意 CDP 地址不带尾斜杠：脚本内部是 `CDP + '/json/version'`，
       // 带尾斜杠会拼成 `//json/version`，fetch 拿到空响应 → JSON.parse 报错。
-      const cdp = `http://127.0.0.1:${cdpPort}`;
-      index += 1;
+      cdp = `http://127.0.0.1:${cdpPort}`;
       await waitFor(cdp + '/json/version', 30000, 'Chrome CDP');
+    }
+    try {
+      index += 1;
+      await launchBrowser();
 
       /* 偶发 Chrome 渲染器挂起会让脚本里某个 CDP evaluate 永远不返回
          （脚本只设了 process.exitCode、ws 还开着时进程也不会退出）。
          给个 150 秒兜底杀掉脚本进程，并**仅对超时**重试一次：
-         断言失败不重试（不掩盖真 bug），超时重开干净页面能跨过 Chromium 偶发卡死。 */
+         断言失败不重试（不掩盖真 bug），超时必须换掉整台浏览器——若上一次
+         卡在模态弹窗/渲染器死锁，同一浏览器的新标签页照样跑不动。 */
       let code = 1;
       for (let attempt = 1; attempt <= 2; attempt++) {
         let timedOut = false;
@@ -260,7 +267,10 @@ try {
           p.on('error', () => finish(1));
         });
         if (!timedOut || attempt === 2) break;
-        console.error('  runner: ' + script + ' 因超时重试一次（新页面）');
+        console.error('  runner: ' + script + ' 因超时重试一次（重启全新 Chrome）');
+        stop(browser);
+        await sleep(300);
+        await launchBrowser();
       }
       if (code !== 0) failed.push({ script, code });
     } catch (err) {

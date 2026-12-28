@@ -155,6 +155,24 @@ try {
     .then(r => r.text()).then(t => t.indexOf(${JSON.stringify(saved.ak)}) >= 0)`);
   check('服务端默认引擎参数已更新（不带 query 的 /map/baidu 也带 AK）', engineHasAk);
 } finally {
+  /* 本脚本与后续 e2e 共用同一个 serve_fixed 服务进程。测试填入的是假 AK，
+     若不清理，服务端 engine_options / shell 会一直带着假 AK，导致后面的脚本
+     （如 e2e_locate_search）拿假 AK 去拉真实百度 SDK、触发 AK 验证弹窗卡死页面。
+     所以结束前把服务端凭据恢复为空（本机 launcher.json 在隔离临时目录，无碍）。 */
+  try {
+    const sessionToken = await evaluate('typeof SESSION !== "undefined" ? SESSION : ""');
+    const res = await fetch(BASE.replace(/\/$/, '') + '/api/credentials', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        session: sessionToken,
+        credentials: { ak: '', amap_js_key: '', amap_js_code: '' },
+      }),
+    });
+    if (!res.ok) console.log('  警告：清理服务端测试凭据返回 HTTP ' + res.status);
+  } catch (err) {
+    console.log('  警告：清理服务端测试凭据失败：' + err.message);
+  }
   await send('Target.closeTarget', { targetId: created.targetId });
   ws.close();
 }
