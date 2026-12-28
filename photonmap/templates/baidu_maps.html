@@ -214,41 +214,34 @@ window._pmOnBaiduReady = function () {
       if (typeof zoom === 'number') map.centerAndZoom(new BMap.Point(lon, lat), zoom);
       else map.panTo(new BMap.Point(lon, lat));
     },
-    /* 百度 v3.0 没有 pointToContainerPixel，而且 pointToOverlayPixel
-       在平移/缩放后**返回一个陈旧不变的值**（实测始终是同一个像素，
-       而标记的 DOM 位置是正确跟随的）—— 用它算出来的聚类角标就会
-       停在原地不动（实测拖动 208px 后角标位移为 0）。
+    /* 百度 v3.0 有两套像素 API，**绝不能混用**：
+       - pointToOverlayPixel / overlayPixelToPoint：相对「平移图层」的局部像素。
+         图层自身随地图平移（CSS transform），所以固定经纬度的 overlay 像素
+         在平移后不变 —— 上次把它误判成「返回陈旧值」了。实际上平移后
+         同一屏幕像素 (x,y) 用 overlayPixelToPoint 反算的经纬度与
+         pixelToPoint 反算的能差出几百公里（实测 panBy(-900,-600) 后相差 475km）。
+       - pointToPixel / pixelToPoint：相对地图容器视口的像素（屏幕坐标）。
+         与真实标记 DOM 中心逐像素吻合（实测误差 0px），拖动中 moving 事件
+         里每帧同步更新，往返换算零误差。
 
-       唯一能用的方向是「像素 → 坐标」（map.pixelToPoint 会更新）：
-       先用容器中心像素反算出中心经纬度，再按「每像素对应多少经纬度」
-       把经纬度差换算成像素偏移。平移、缩放都验证过，误差恒定。 */
+       这里 toPixel / fromPixel 必须成对使用同一套「容器视口像素」坐标系，
+       否则聚类质心 (cx, cy) 用 fromPixel 反算成经纬度时会整体偏离真实位置，
+       代表标记和角标就会一起跑到别的地方去。 */
     toPixel: function (lat, lon) {
-      const rect = adapter.container.getBoundingClientRect();
-      if (!rect || !rect.width || !rect.height) return null;
-      const cx = rect.width / 2;
-      const cy = rect.height / 2;
-      let centerPt, b, c;
       try {
-        centerPt = map.pixelToPoint({ x: cx, y: cy });
-        b = map.pixelToPoint({ x: cx + 100, y: cy });
-        c = map.pixelToPoint({ x: cx, y: cy + 100 });
+        const px = map.pointToPixel(new BMap.Point(lon, lat));
+        return px ? { x: px.x, y: px.y } : null;
       } catch (err) {
         return null;
       }
-      if (!centerPt || !b || !c) return null;
-      const perLon = Math.abs(b.lng - centerPt.lng) / 100;
-      const perLat = Math.abs(c.lat - centerPt.lat) / 100;
-      if (!perLon || !perLat) return null;
-      return {
-        x: cx + (lon - centerPt.lng) / perLon,
-        y: cy - (lat - centerPt.lat) / perLat
-      };
     },
     fromPixel: function (x, y) {
-      /* 当前版本的百度 API 没有导出 BMap.OverlayPixel，
-         但 overlayPixelToPoint 只读取入参的 x/y，普通对象即可。 */
-      const pt = map.overlayPixelToPoint({x: x, y: y});
-      return pt ? { lat: pt.lat, lon: pt.lng } : null;
+      try {
+        const pt = map.pixelToPoint({ x: x, y: y });
+        return pt ? { lat: pt.lat, lon: pt.lng } : null;
+      } catch (err) {
+        return null;
+      }
     },
     createMarker: function (lat, lon, photo, onClick, zIndexOffset, onContextMenu) {
       const markerSrc = photo.marker || (photo.kind === 'video' ? PhotoMap.VIDEO_PLACEHOLDER : '');
@@ -343,6 +336,13 @@ window._pmOnBaiduReady = function () {
         map.removeEventListener("moving", cb);
         map.removeEventListener("moveend", cb);
       };
+    },
+    /* 平移 / 惯性 / 程序跳转（panTo、centerAndZoom、setViewport）结束后触发。
+       ClusterView 用它重算簇并补齐新进入视口的懒加载代表标记 —— 否则
+       平移到新区域后只画了数字角标，代表照片/视频标记根本还没建出来。 */
+    onMoveEnd: function (cb) {
+      map.addEventListener("moveend", cb);
+      return function () { map.removeEventListener("moveend", cb); };
     },
     /* ---------------- 导入的地理内容 ---------------- */
     createGeoPoint: function (lat, lon, style, onClick) {

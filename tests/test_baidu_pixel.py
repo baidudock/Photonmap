@@ -1,20 +1,18 @@
 """百度地图的像素换算与移动事件绑定。
 
-两个回归点（都是 2026-12-28 用户报障后定位的）：
+百度 v3.0 有两套像素坐标系（2026-12-28 实测确认）：
+- `pointToOverlayPixel` / `overlayPixelToPoint`：**平移图层局部坐标**。
+  图层随地图平移，固定经纬度的 overlay 像素不变；平移后同一屏幕像素用
+  `overlayPixelToPoint` 与 `pixelToPoint` 反算的经纬度可相差数百公里。
+- `pointToPixel` / `pixelToPoint`：**地图容器视口坐标（屏幕像素）**。
+  与标记 DOM 中心逐像素一致（误差 0px），`moving` 中每帧更新。
 
-1) **聚类角标不跟着地图走**（用户报「移动界面的时候，显示照片和视频的
-   数字不会随着移动」）。
-   百度 v3.0 的 `pointToOverlayPixel()` 在平移/缩放后**返回一个陈旧不变的
-   值** —— 实测平移 208px 后标记的 DOM 位置正确跟随了（650,29 → 41,530），
-   而 `pointToOverlayPixel` 始终返回同一个像素 (640,41)。
-   用它算角标位置，角标就停在原地不动（实测位移为 0）。
-
-   修法：改用 `map.pixelToPoint()`（这个会更新），用容器中心像素反算出
-   中心经纬度，再按「每像素对应多少经纬度」把经纬度差换算成像素偏移。
-   另绑 `moveend`：百度的 `moving` 事件只在拖动过程中触发，松手后不再
-   触发，只绑它的话角标会停在拖动过程中的最后一个位置。
-
-2) **`onMove` 必须同时绑 `moving` 与 `moveend`**。
+契约：
+1. `toPixel` 用 `map.pointToPixel`，`fromPixel` 用 `map.pixelToPoint` —— 成对使用同一套
+   容器视口坐标系；不得用 `overlayPixelToPoint`/`pointToOverlayPixel` 混算，也不得用
+   中心点经纬度线性外推（perLon/perLat）。
+2. `onMove` 同绑 `moving` 与 `moveend` 跟手更新角标；另提供 `onMoveEnd`（`moveend`）
+   让 ClusterView 在平移结束后补齐新进入视口的懒加载标记。
 """
 import urllib.request
 from pathlib import Path
@@ -34,8 +32,8 @@ def _baidu_page(base: str) -> str:
         return res.read().decode("utf-8")
 
 
-def test_baidu_to_pixel_does_not_use_stale_overlay_pixel(photo_dir, tmp_path):
-    """百度的 toPixel 不能用 pointToOverlayPixel —— 它平移后不更新。"""
+def test_baidu_to_pixel_uses_container_point_pair(photo_dir, tmp_path):
+    """toPixel/fromPixel 必须成对用容器视口像素（pointToPixel / pixelToPoint）。"""
     server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0,
                           baidu_ak="测试AK")
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -44,13 +42,20 @@ def test_baidu_to_pixel_does_not_use_stale_overlay_pixel(photo_dir, tmp_path):
         base = f"http://127.0.0.1:{server.server_address[1]}"
         page = _baidu_page(base)
 
-        # 旧的（坏的）实现不许再出现
-        assert "map.pointToOverlayPixel(" not in page, \
-            "pointToOverlayPixel 平移后不更新，会让角标停在原地"
+        # 平移图层坐标系不能混进容器屏幕像素换算（否则平移后簇中心偏出数百像素~公里）
+        assert "map.pointToOverlayPixel(" not in page
+        assert "map.overlayPixelToPoint(" not in page
+        # 不做线性外推（离屏幕中心越远误差越大）
+        assert "perLon" not in page and "perLat" not in page
 
-        # 新实现：用 pixelToPoint 反算
-        assert "map.pixelToPoint" in page, "应当用 pixelToPoint 反算像素"
-        assert "perLon" in page and "perLat" in page, "应当按每像素的经纬度跨度换算"
+        # 精确的一对正逆换算
+        assert "map.pointToPixel(new BMap.Point(lon, lat))" in page
+        assert "map.pixelToPoint({ x: x, y: y })" in page
+
+        # 平移/程序跳转结束后补建懒加载标记
+        assert "onMoveEnd: function (cb)" in page
+        assert 'map.addEventListener("moveend", cb)' in page
+        assert 'map.removeEventListener("moveend", cb)' in page
     finally:
         server.shutdown()
         server.server_close()

@@ -83,6 +83,38 @@ const session = attached.sessionId;
 
 await send('Page.enable', {}, session);
 await send('Runtime.enable', {}, session);
+/* 捕获地图实例与当前仍挂在地图上的 overlay，用于校验平移前后簇中心经纬度不漂移 */
+await send('Page.addScriptToEvaluateOnNewDocument', {
+  source: `
+    window.__e2eMap = null;
+    window.__e2eAliveOverlays = new Set();
+    Object.defineProperty(window, '_pmOnBaiduReady', {
+      configurable: true,
+      set(fn) {
+        const self = this;
+        const wrapped = function () {
+          try {
+            const OrigMap = window.BMap.Map;
+            const WrappedMap = function (...args) {
+              const m = new OrigMap(...args);
+              window.__e2eMap = m;
+              const origAdd = m.addOverlay.bind(m);
+              const origRem = m.removeOverlay.bind(m);
+              m.addOverlay = function (ov) { window.__e2eAliveOverlays.add(ov); return origAdd(ov); };
+              m.removeOverlay = function (ov) { window.__e2eAliveOverlays.delete(ov); return origRem(ov); };
+              return m;
+            };
+            WrappedMap.prototype = OrigMap.prototype;
+            window.BMap.Map = WrappedMap;
+          } catch (e) {}
+          return fn.apply(this, arguments);
+        };
+        Object.defineProperty(self, '_pmOnBaiduReady', { value: wrapped, writable: true, configurable: true });
+      },
+      get() { return undefined; }
+    });
+  `
+}, session);
 await send('Page.navigate', {
   url: BASE.replace(/\/$/, '') + '/map/baidu?ak=' + encodeURIComponent(AK)
 }, session);
@@ -237,6 +269,74 @@ if (before.badges.length && before.markers.length) {
     photoCount > 0 && selfConsistent.allInt && selfConsistent.maxBadge <= photoCount,
     '角标 ' + (selfConsistent.texts || []).join(',') +
     '；服务端照片数 ' + photoCount);
+
+  /* 6) 纯平移后：同一簇（按角标数字辨认）代表标记的经纬度不漂移。
+     以前 fromPixel 用了 overlayPixelToPoint（平移层坐标），平移后重算簇中心
+     会把 centerLat/centerLon 挪到几百公里外，导致标记跑到别处。 */
+  const panGeo = await (async () => {
+    await evaluate(`(() => {
+      window.__e2eTrack = Array.from(window.__e2eAliveOverlays || []);
+      window.__e2eBefore = window.__e2eTrack.map(ov => {
+        const p = ov.getPosition();
+        return [p.lat, p.lng];
+      });
+      window.__e2eMap.panBy(300, 200);
+      return true;
+    })()`);
+    await new Promise((r) => setTimeout(r, 2000));
+    return evaluate(`(() => {
+      let aliveBoth = 0, maxDeg = 0;
+      window.__e2eTrack.forEach((ov, i) => {
+        if (!window.__e2eAliveOverlays.has(ov)) return;
+        aliveBoth += 1;
+        const p = ov.getPosition();
+        maxDeg = Math.max(maxDeg, Math.hypot(p.lat - window.__e2eBefore[i][0], p.lng - window.__e2eBefore[i][1]));
+      });
+      return { matched: aliveBoth, maxDeg };
+    })()`);
+  })();
+  check('纯平移后保留的代表标记经纬度不漂移',
+    panGeo.matched > 0 && panGeo.maxDeg < 0.00001,
+    '平移前后均保留的标记 ' + panGeo.matched + ' 个，最大经纬度变化 ' + panGeo.maxDeg.toFixed(7) + '°（阈值 0.00001°）');
+
+  /* 7) 程序跳转到照片密集区后：视口内每个数字角标旁都有真实可见的缩略图标记，
+        不允许「只有数字、没有照片」的孤儿角标。 */
+  const jumpCheck = await (async () => {
+    const data = await fetch(BASE.replace(/\/$/, '') + '/api/photos?system=bd09').then((r) => r.json());
+    const pts = (data.photos || []).filter(p => isFinite(p.lat) && isFinite(p.lon));
+    const lons = pts.map(p => p.lon).sort((a, b) => a - b);
+    const lats = pts.map(p => p.lat).sort((a, b) => a - b);
+    const midLon = lons[Math.floor(lons.length / 2)] || 120.15;
+    const midLat = lats[Math.floor(lats.length / 2)] || 30.25;
+
+    // 连续两次跳转（模拟用户在左栏/定位里连续点击不同地点）
+    for (const offset of [0, 0.02]) {
+      await evaluate(`(() => {
+        if (window.__e2eMap) window.__e2eMap.centerAndZoom(new BMap.Point(${midLon + offset}, ${midLat + offset}), 12);
+        return true;
+      })()`);
+      await new Promise((r) => setTimeout(r, 2200));
+    }
+    return evaluate(`(() => {
+      const r = document.getElementById('map').getBoundingClientRect();
+      const markers = Array.from(document.querySelectorAll('.BMap_Marker'))
+        .map(el => el.getBoundingClientRect())
+        .filter(b => b.width >= 20)
+        .map(b => ({ x: b.left + b.width/2, y: b.top + b.height/2 }));
+      const badges = Array.from(document.querySelectorAll('.pm-badge'))
+        .filter(el => getComputedStyle(el).display !== 'none' && el.textContent.trim() !== '?')
+        .map(el => { const b = el.getBoundingClientRect(); return { text: el.textContent.trim(), x: b.left + b.width/2, y: b.top + b.height/2 }; })
+        .filter(b => b.x >= r.left && b.x <= r.right && b.y >= r.top && b.y <= r.bottom);
+      const orphans = badges.filter(b => {
+        return !markers.some(m => Math.abs(b.x - m.x - 20) <= 8 && Math.abs(b.y - m.y - 20) <= 8);
+      }).map(b => b.text);
+      return { inViewBadges: badges.length, orphans, markerImgs: markers.length };
+    })()`);
+  })();
+  check('程序跳转到新区域后没有「只有数字没有缩略图」的孤儿角标',
+    jumpCheck.inViewBadges > 0 && jumpCheck.orphans.length === 0,
+    '视口内角标 ' + jumpCheck.inViewBadges + ' 个，可见缩略图 ' + jumpCheck.markerImgs +
+    ' 个，孤儿角标 ' + JSON.stringify(jumpCheck.orphans));
 }
 
 await send('Target.closeTarget', { targetId: created.targetId });

@@ -284,6 +284,12 @@
     /* 平移时只更新角标位置：标记本身不用动（它们跟着地图走），
        视口外的标记要等下一次 update() 才回收 —— 平移中频繁重建标记反而卡。 */
     this.unbindMove = this.adapter.onMove(function () { self.syncBadges(); }) || null;
+    /* 平移 / 程序跳转结束时要重算一次视口内的懒加载标记（新进入视口的簇补建代表标记、
+       离开视口的回收），否则 syncBadges 会给还没建标记的簇画出孤立的数字角标。
+       没提供 onMoveEnd 的适配器保持原行为不变。 */
+    this.unbindMoveEnd = this.adapter.onMoveEnd
+      ? (this.adapter.onMoveEnd(function () { self.update(); }) || null)
+      : null;
     this.onResize = function () {
       setTimeout(function () { self.update(); }, 150);
     };
@@ -305,6 +311,7 @@
     this.layer = null;
     if (this.unbindZoom) { this.unbindZoom(); this.unbindZoom = null; }
     if (this.unbindMove) { this.unbindMove(); this.unbindMove = null; }
+    if (this.unbindMoveEnd) { this.unbindMoveEnd(); this.unbindMoveEnd = null; }
     if (this.onResize) { window.removeEventListener('resize', this.onResize); this.onResize = null; }
   };
 
@@ -450,6 +457,8 @@
 
     this.clusters.forEach(function (c) {
       if (c.size < 2 || c.spidered) return;
+      /* 懒加载下代表标记还没建出来（或已被回收）时绝不单画数字角标 */
+      if (self.lazy && !self.markers[c.rep]) return;
       var pt = self.adapter.toPixel(c.centerLat, c.centerLon);
       if (!pt) return;
       /* 视口外的簇不显示角标 */
