@@ -50,6 +50,8 @@ EXPECTED_POST = {
     "/api/ai/locate-batch",
     # 定位数据备份恢复（2026-12-21）
     "/api/location-backup/restore",
+    # 地图密钥持久化到 launcher.json（2026-12-28）
+    "/api/credentials",
 }
 
 

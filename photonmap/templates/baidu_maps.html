@@ -207,9 +207,35 @@ window._pmOnBaiduReady = function () {
       if (typeof zoom === 'number') map.centerAndZoom(new BMap.Point(lon, lat), zoom);
       else map.panTo(new BMap.Point(lon, lat));
     },
+    /* 百度 v3.0 没有 pointToContainerPixel，而且 pointToOverlayPixel
+       在平移/缩放后**返回一个陈旧不变的值**（实测始终是同一个像素，
+       而标记的 DOM 位置是正确跟随的）—— 用它算出来的聚类角标就会
+       停在原地不动（实测拖动 208px 后角标位移为 0）。
+
+       唯一能用的方向是「像素 → 坐标」（map.pixelToPoint 会更新）：
+       先用容器中心像素反算出中心经纬度，再按「每像素对应多少经纬度」
+       把经纬度差换算成像素偏移。平移、缩放都验证过，误差恒定。 */
     toPixel: function (lat, lon) {
-      const px = map.pointToOverlayPixel(new BMap.Point(lon, lat));
-      return px ? { x: px.x, y: px.y } : null;
+      const rect = adapter.container.getBoundingClientRect();
+      if (!rect || !rect.width || !rect.height) return null;
+      const cx = rect.width / 2;
+      const cy = rect.height / 2;
+      let centerPt, b, c;
+      try {
+        centerPt = map.pixelToPoint({ x: cx, y: cy });
+        b = map.pixelToPoint({ x: cx + 100, y: cy });
+        c = map.pixelToPoint({ x: cx, y: cy + 100 });
+      } catch (err) {
+        return null;
+      }
+      if (!centerPt || !b || !c) return null;
+      const perLon = Math.abs(b.lng - centerPt.lng) / 100;
+      const perLat = Math.abs(c.lat - centerPt.lat) / 100;
+      if (!perLon || !perLat) return null;
+      return {
+        x: cx + (lon - centerPt.lng) / perLon,
+        y: cy - (lat - centerPt.lat) / perLat
+      };
     },
     fromPixel: function (x, y) {
       /* 当前版本的百度 API 没有导出 BMap.OverlayPixel，
@@ -298,8 +324,18 @@ window._pmOnBaiduReady = function () {
       return function () { map.removeEventListener("zoomend", cb); };
     },
     onMove: function (cb) {
+      /* 百度有 movestart / moving / moveend 三个事件：
+         moving 只在拖动过程中触发，**松手后就不再触发**。
+         只绑 moving 的话，聚类角标会停在拖动过程中的最后一个位置，
+         地图继续走它不走（实测拖动 208px 后角标位移为 0）。
+         moveend 才是「移动结束」，补上它才能保证松手后角标归位。
+         两个都绑：moving 负责拖动时跟手，moveend 负责收尾。 */
       map.addEventListener("moving", cb);
-      return function () { map.removeEventListener("moving", cb); };
+      map.addEventListener("moveend", cb);
+      return function () {
+        map.removeEventListener("moving", cb);
+        map.removeEventListener("moveend", cb);
+      };
     },
     /* ---------------- 导入的地理内容 ---------------- */
     createGeoPoint: function (lat, lon, style, onClick) {

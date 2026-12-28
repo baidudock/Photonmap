@@ -139,9 +139,19 @@ try {
     const m = /URL=(\S+)/.exec(serverBuf);
     if (m) serverUrl.value = m[1];
   };
+  /* 测试服务写设置（launcher.json 等）时也必须用隔离的 LOCALAPPDATA，
+     绝不能碰开发机用户真实的 %LOCALAPPDATA%\\photonmap\\launcher.json
+     （否则 e2e 保存一次密钥/目录就会把真实配置改掉）。 */
+  const serverLocalAppData = mkdtempSync(join(tmpdir(), 'pm_e2e_lapp_'));
+  workdirs.push(serverLocalAppData);
   server = spawn(PY, [join(TOOLS, 'serve_fixed.py'), String(port)], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      LOCALAPPDATA: serverLocalAppData,
+      XDG_CACHE_HOME: serverLocalAppData,
+    },
   });
   server.stdout.on('data', (d) => {
     process.stdout.write('[serve] ' + d);

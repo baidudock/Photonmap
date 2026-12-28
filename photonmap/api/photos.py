@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 from .. import coords
+from ..credentials import CREDENTIAL_KEYS, save_credentials
 from ..fsutil import replace_with_retry
 from ..importer import import_photo, resolve_subfolder
 from ..library import asset_key
@@ -330,6 +331,59 @@ class PhotosApi:
             "roots": [str(item) for item in roots],
             "excludes": [str(item) for item in excludes],
         })
+
+    def _handle_credentials(self) -> None:
+        """保存地图引擎密钥到 launcher.json，并更新当前服务的默认密钥。
+
+        以前「保存并应用」只写 localStorage：清缓存或换 WebView2 profile 就丢。
+        这里把密钥写进服务端配置文件（重启/覆盖升级后仍在），同时更新内存中的
+        engine_options 与 shell（重新加载页面也不必重启服务就带上新密钥）。
+        """
+        payload = self._read_json(max_bytes=64 * 1024)
+        if payload is None:
+            return
+        if payload.get("session") != self.server.session:
+            self.send_error(409, "Stale Session")
+            return
+        raw = payload.get("credentials")
+        if not isinstance(raw, dict):
+            self._send_error_json(400, "缺少 credentials 对象")
+            return
+        updates = {}
+        for name in CREDENTIAL_KEYS:
+            if name not in raw:
+                continue
+            value = raw[name]
+            if not isinstance(value, str) or len(value) > 512:
+                self._send_error_json(400, f"凭据 {name} 格式不对")
+                return
+            updates[name] = value
+        if not updates:
+            self._send_error_json(400, "没有要保存的凭据")
+            return
+        try:
+            saved = save_credentials(updates)
+        except (OSError, ValueError):
+            log.exception("保存地图凭据失败")
+            self._send_error_json(500, "写入本机配置文件失败")
+            return
+
+        engine_options = dict(self.server.engine_options)
+        for name in updates:
+            engine_options[name] = saved.get(name, "")
+        self.server.engine_options = engine_options
+        from ..live import _ai_available, _engine_list, _shell_keys, render_shell
+
+        self.server.shell = render_shell(
+            _engine_list(engine_options),
+            self.server.tiles,
+            self.server.poll_ms,
+            self.server.session,
+            _shell_keys(engine_options),
+            ai_available=_ai_available(),
+        )
+        # 响应里只回已保存的键名，不回密钥原文
+        self._send_json({"ok": True, "keys": sorted(saved.keys())})
 
     def _handle_thumb(self) -> None:
         """前端截取视频首帧后上传，缓存成缩略图与标记图。

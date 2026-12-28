@@ -217,20 +217,44 @@ if (writeExifBox) {
   });
 }
 
-document.getElementById('settings-save').addEventListener('click', function () {
-  storeKey('ak', document.getElementById('key-baidu').value.trim());
-  storeKey('amap_js_key', document.getElementById('key-amap-js').value.trim());
-  storeKey('amap_js_code', document.getElementById('key-amap-js-code').value.trim());
+async function saveMapCredentials() {
+  const values = {
+    ak: document.getElementById('key-baidu').value.trim(),
+    amap_js_key: document.getElementById('key-amap-js').value.trim(),
+    amap_js_code: document.getElementById('key-amap-js-code').value.trim(),
+  };
+  storeKey('ak', values.ak);
+  storeKey('amap_js_key', values.amap_js_key);
+  storeKey('amap_js_code', values.amap_js_code);
+  /* 同步到内存里的服务端初始密钥：即使本机浏览器禁用了 localStorage，本次会话也不丢 */
+  SERVER_KEYS.baidu = values.ak;
+  SERVER_KEYS.amap_js_key = values.amap_js_key;
+  SERVER_KEYS.amap_js_code = values.amap_js_code;
   refreshTabs();
   /* 当前引擎的凭据齐了就重新加载地图页 */
   const spec = ENGINES.find(function (e) { return e.id === currentEngine; });
   const required = (spec && spec.required) ? spec.required : [];
-  if (spec.available || required.every(function (name) { return credential(name); })) {
+  if (spec && (spec.available || required.every(function (name) { return credential(name); }))) {
     frame.src = engineSrc(currentEngine);
   }
-  settingsHint.textContent = '已保存到本机浏览器。';
-  setTimeout(function () { settingsHint.textContent = ''; }, 3000);
-});
+  /* 同时落到服务端 launcher.json：清浏览器缓存、WebView2 换 profile、
+     覆盖安装新版本都不会把这三个密钥弄丢（2026-12-28 用户要求） */
+  try {
+    const res = await fetch('/api/credentials', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session: SESSION, credentials: values }),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    settingsHint.textContent = '已保存到本机，重启后也会保留。';
+  } catch (err) {
+    settingsHint.textContent = '已应用到当前页面，但写入配置文件失败（' + err.message + '），重启后可能要重填。';
+  }
+  setTimeout(function () { settingsHint.textContent = ''; }, 5000);
+}
+
+document.getElementById('settings-save').addEventListener('click', saveMapCredentials);
 
 /* ------------------------------------------------- 定位数据备份 / 恢复 */
 

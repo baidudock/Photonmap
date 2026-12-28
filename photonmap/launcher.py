@@ -20,6 +20,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from .credentials import load_saved_credentials, save_credentials as _save_credentials_file
 from .tiles import tiles_with_max_zoom
 from .server import Watcher, build_server
 
@@ -176,6 +177,20 @@ def _save_folders(folders, exclude_dirs=None) -> None:
         pass
 
 
+# 地图引擎凭据持久化在 credentials.py（纯标准库，服务端 API 也共用这一份），
+# 落到 %LOCALAPPDATA%\photonmap\launcher.json，不再只依赖 localStorage。
+def _load_saved_credentials() -> dict:
+    return load_saved_credentials()
+
+
+def _save_credentials(credentials: dict) -> None:
+    """保存地图引擎凭据；启动器写配置失败不阻断启动。"""
+    try:
+        _save_credentials_file(credentials)
+    except (OSError, ValueError):
+        pass
+
+
 def _log_exception() -> None:
     """把当前异常（traceback）追加到日志。"""
     _write_log(traceback.format_exc().splitlines(keepends=True))
@@ -193,6 +208,7 @@ class LauncherServer:
         poll_seconds: float = 2.0,
         progress=None,
         exclude_dirs=None,
+        credentials=None,
     ) -> None:
         roots = [Path(item) for item in (root if isinstance(root, (list, tuple)) else [root])]
         missing = [item for item in roots if not item.exists()]
@@ -202,6 +218,12 @@ class LauncherServer:
         self._poll_seconds = max(0.5, poll_seconds)
         self._port = find_free_port(host, 8765) if port is None else port
         self._progress = progress
+        # 地图引擎凭据：调用方给的优先，其次是上次保存的。
+        # 以前这里一个都不传 —— 桌面模式永远拿不到密钥，只能靠浏览器
+        # localStorage，浏览器清一次缓存就全没了（2026-12-28 用户丢了三个密钥）。
+        creds = dict(_load_saved_credentials())
+        if credentials:
+            creds.update({k: v for k, v in credentials.items() if v})
         self.server = build_server(
             roots,
             tiles=tiles_with_max_zoom(18),
@@ -211,6 +233,10 @@ class LauncherServer:
             poll_ms=int(self._poll_seconds * 1000),
             progress=progress,
             exclude_dirs=[Path(item) for item in (exclude_dirs or [])],
+            baidu_ak=creds.get("ak"),
+            api_key=creds.get("api_key"),
+            amap_js_key=creds.get("amap_js_key"),
+            amap_js_code=creds.get("amap_js_code"),
             # 目录大时不等全部扫完：服务先起来，照片在后台陆续出现。
             # 以前要等所有缩略图生成完才建服务 —— 几千张的目录用户只能
             # 对着一个打不开的窗口干等。

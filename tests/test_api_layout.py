@@ -22,7 +22,7 @@ DOMAINS = {
     "photos": (
         "photos.py",
         "PhotosApi",
-        ("/api/photos", "/api/folders", "/api/groups", "/api/thumb"),
+        ("/api/photos", "/api/folders", "/api/groups", "/api/thumb", "/api/credentials"),
     ),
     "locate": (
         "locate.py",

@@ -570,6 +570,8 @@ class LiveHandler(
                 self._handle_ai_locate_batch()
             elif path == "/api/location-backup/restore":
                 self._backup_restore()
+            elif path == "/api/credentials":
+                self._handle_credentials()
             elif path == "/api/bye":
                 self._handle_bye()
             elif path == "/api/folders":
@@ -1278,13 +1280,10 @@ def build_server(
     }
     engines = _engine_list(engine_options)
     session = uuid4().hex
-    keys = {
-        "google": engine_options.get("api_key") or "",
-        "baidu": engine_options.get("ak") or "",
-        "amap_js_key": engine_options.get("amap_js_key") or "",
-        "amap_js_code": engine_options.get("amap_js_code") or "",
-    }
-    shell = render_shell(engines, tiles, poll_ms, session, keys, ai_available=_ai_available())
+    shell = render_shell(
+        engines, tiles, poll_ms, session, _shell_keys(engine_options),
+        ai_available=_ai_available(),
+    )
 
     server = LiveServer(
         (host, port),
@@ -1382,6 +1381,16 @@ def _option_names(spec: dict) -> list[str]:
     if not option:
         return []
     return [option] if isinstance(option, str) else list(option)
+
+
+def _shell_keys(engine_options: dict) -> dict:
+    """render_shell 用的初始密钥（与 CONFIG.keys 的键名约定一致）。"""
+    return {
+        "google": engine_options.get("api_key") or "",
+        "baidu": engine_options.get("ak") or "",
+        "amap_js_key": engine_options.get("amap_js_key") or "",
+        "amap_js_code": engine_options.get("amap_js_code") or "",
+    }
 
 
 def _engine_list(engine_options: dict) -> list[dict]:
