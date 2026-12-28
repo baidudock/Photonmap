@@ -173,6 +173,13 @@ function refreshTabs() {
 }
 
 function switchEngine(id) {
+  /* 点的是当前已经在看的引擎 Tab：不重设 frame.src。
+     以前每次点击都会重设 src，把已经加载好的地图 iframe 整个销毁重开
+     （重新拉几 MB 照片 HTML + 百度 SDK + 瓦片 + 图标），白白多等好几秒。 */
+  if (id === currentEngine && frame.src) {
+    refreshTabs();
+    return;
+  }
   currentEngine = id;
   frame.src = engineSrc(id);
   refreshTabs();

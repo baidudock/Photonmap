@@ -12,8 +12,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import os
 import sys
 import webbrowser
 from pathlib import Path
@@ -22,6 +24,99 @@ from . import launcher
 from .api.common import ENGINES
 
 log = logging.getLogger("photonmap.desktop")
+
+# 百度地图域名在桌面 WebView2 里直连的代理绕过规则。
+# 背景（2026-12-28 实测）：本机开着 Veee 系统代理（localhost:15236）时，
+# 直连百度瓦片平均 0.10s、全部瓦片 0.21s 加载完；走 Veee 代理时瓦片 TLS 握手
+# 卡 12~20 秒超时，一批瓦片要 20s 才拉完。而 WebView2 默认跟随系统代理。
+# 只给百度系域名配绕过，Google 地图等仍走系统代理，不动全局代理设置。
+_BAIDU_PROXY_BYPASS = (
+    "<local>",
+    "localhost",
+    "127.0.0.1",
+    "127.0.0.0/8",
+    "baidu.com",
+    "*.baidu.com",
+    "bdimg.com",
+    "*.bdimg.com",
+    "bdstatic.com",
+    "*.bdstatic.com",
+)
+
+
+def webview_proxy_bypass_args(
+    proxy_enabled: bool, proxy_server: str, proxy_override: str = ""
+) -> str:
+    """纯函数：根据 Windows 系统代理配置生成 WebView2 附加启动参数。
+
+    未开启系统代理（或没填代理地址）时返回空串，保持默认直连行为。
+    注意 Chromium 的 ``--proxy-bypass-list`` 单独给时不一定生效（官方说明要求
+    与 ``--proxy-server`` 一起用），所以把系统代理地址显式带上，并把 Windows
+    ``ProxyOverride`` 里的规则一并保留（分号转逗号），再补上本机与百度域名。
+    """
+    server = "".join((proxy_server or "").split())
+    if not proxy_enabled or not server:
+        return ""
+
+    rules: list[str] = list(_BAIDU_PROXY_BYPASS)
+    for raw in (proxy_override or "").replace(";", ",").split(","):
+        item = "".join(raw.split())
+        if item and item not in rules:
+            rules.append(item)
+    return (
+        f"--proxy-server={server} "
+        f"--proxy-bypass-list={','.join(rules)}"
+    )
+
+
+def _system_proxy_config() -> tuple[bool, str, str]:
+    """读 Windows IE/系统代理设置；非 Windows 或读失败时返回未启用。"""
+    if sys.platform != "win32":
+        return False, "", ""
+    try:
+        import winreg
+
+        key = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        )
+        try:
+            enabled = bool(winreg.QueryValueEx(key, "ProxyEnable")[0])
+            server = str(winreg.QueryValueEx(key, "ProxyServer")[0] or "")
+        except OSError:
+            enabled, server = False, ""
+        try:
+            override = str(winreg.QueryValueEx(key, "ProxyOverride")[0] or "")
+        except OSError:
+            override = ""
+        winreg.CloseKey(key)
+        return enabled, server, override
+    except Exception:
+        log.debug("读取系统代理配置失败", exc_info=True)
+        return False, "", ""
+
+
+@contextlib.contextmanager
+def _webview_proxy_env():
+    """在 WebView2 创建期间设置代理绕过参数，结束后恢复原环境变量。
+
+    pywebview 会显式设 AdditionalBrowserArguments，会覆盖 Chromium 的普通
+    --proxy-* 参数吗？实测（2026-12-28 WebView2 146）环境变量
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 仍会被 WebView2 加载器一并采纳，
+    且只影响本进程的 WebView2 子进程，不影响系统全局设置。
+    """
+    extra = webview_proxy_bypass_args(*_system_proxy_config())
+    env_name = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+    old = os.environ.get(env_name)
+    if extra:
+        os.environ[env_name] = (old.strip() + " " + extra).strip() if old else extra
+    try:
+        yield
+    finally:
+        if old is None:
+            os.environ.pop(env_name, None)
+        else:
+            os.environ[env_name] = old
 
 
 def available() -> bool:
@@ -209,11 +304,12 @@ def run(root_path, *, view=None, server_factory=None, exclude_dirs=None) -> int:
     window.events.closed += on_closed
     try:
         # start 会阻塞到窗口关闭；func 在 GUI 起来之后回调。
-        view.start(
-            func=on_ready,
-            private_mode=False,
-            storage_path=_storage_dir(),
-        )
+        with _webview_proxy_env():
+            view.start(
+                func=on_ready,
+                private_mode=False,
+                storage_path=_storage_dir(),
+            )
     finally:
         # 万一窗口没发 closed 事件（GUI 崩了），服务也不能留在后台。
         stop_server()

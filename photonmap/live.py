@@ -305,14 +305,15 @@ def render_engine_page(
     else:
         page_tiles = spec.get("tiles") or tiles
     system = default_tile_system(page_tiles, spec["coord_system"])
-    data = library.rows(system)
+    version, token, data = library.rows_snapshot(system)
     template = make_env().get_template(spec["template"])
     engine_options = dict(options)
     engine_options["live"] = True
     html = template.render(
         photos=data["photos"],
         pending=data["pending"],
-        version=library.version,
+        version=version,
+        token=token,
         options=engine_options,
         coord_label=COORD_LABELS.get(system, system),
         coord_system=system,

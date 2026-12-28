@@ -731,14 +731,33 @@ if (list) {
 fitAll();
 {% else %}
 let version = {{ version|tojson }};
+/* 首屏 HTML 里的 PHOTOS 与 token 取自同一次原子快照（见 render_engine_page），
+   所以轮询可以直接拿 if_token 做轻量短路：数据没变时服务端只回约百字节的
+   unchanged，不再每 2 秒下载+解压+JSON.parse 2.5MB 全量列表去抢占渲染主线程。 */
+let knownToken = {{ token|default(none)|tojson }};
 
 async function poll() {
   try {
-    const res = await fetch('/api/photos?system=' + COORD_SYSTEM, { cache: 'no-store' });
+    const res = await fetch('/api/photos/delta', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ if_token: knownToken, system: COORD_SYSTEM }),
+    });
     const data = await res.json();
-    if (data.version !== version) {
-      version = data.version;
-      applyPhotos(data.photos || [], data.pending || []);
+    if (data.unchanged) {
+      /* 内容没变，主界面与角标什么都不用做 */
+    } else if (data.photos || data.token_mismatch || data.version !== version) {
+      /* token 对不上（行内容变了）或服务端按全量回：拉一次最新完整列表重画 */
+      const fullRes = await fetch('/api/photos?system=' + COORD_SYSTEM, { cache: 'no-store' });
+      const full = await fullRes.json();
+      version = full.version;
+      if (typeof full.token === 'number') knownToken = full.token;
+      else if (typeof data.token === 'number') knownToken = data.token;
+      applyPhotos(full.photos || [], full.pending || []);
+    } else if (typeof data.token === 'number') {
+      knownToken = data.token;
+      if (data.version !== version) version = data.version;
     }
   } catch (err) {
     /* 服务暂时不可用，等下一轮 */
@@ -747,7 +766,8 @@ async function poll() {
 }
 
 applyPhotos(PHOTOS, PENDING);
-poll();
+/* 首屏数据刚渲染完，不立刻重复拉一遍：下一轮从 POLL_MS 后再开始 */
+setTimeout(poll, POLL_MS);
 {% endif %}
 
 /* ---------------------------------------------------------------- 拖动标记改位置 */

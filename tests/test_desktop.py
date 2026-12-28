@@ -192,3 +192,70 @@ def test_main_falls_back_when_webview_missing(monkeypatch):
     monkeypatch.setattr(launcher, "main", lambda argv, dialog: seen.append(argv) or 7)
     assert desktop.main(["PhotonMap.exe"]) == 7
     assert seen == [["PhotonMap.exe"]]
+
+
+def test_webview_proxy_bypass_args_pure():
+    # 未开启系统代理或地址为空：不注入任何参数，保持默认直连
+    assert desktop.webview_proxy_bypass_args(False, "localhost:15236") == ""
+    assert desktop.webview_proxy_bypass_args(True, "  ") == ""
+
+    args = desktop.webview_proxy_bypass_args(
+        True, " localhost:15236 ", "<local>;localhost;127.*;10.*"
+    )
+    assert "--proxy-server=localhost:15236" in args
+    bypass_part = next(p for p in args.split() if p.startswith("--proxy-bypass-list="))
+    bypass_value = bypass_part.split("=", 1)[1]
+    # 本机直连必须显式存在（Chromium 不认 Windows 的 127.* 通配写法）
+    assert "localhost" in bypass_value.split(",")
+    assert "127.0.0.1" in bypass_value.split(",")
+    # 原有排除规则保留（分号已转逗号），不破坏用户原有直连名单
+    assert "<local>" in bypass_value.split(",")
+    assert "10.*" in bypass_value.split(",")
+    # 百度地图相关域名直连，值内部无空格（避免命令行被拆断）
+    assert " " not in bypass_value
+    for domain in ("baidu.com", "*.baidu.com", "bdimg.com", "*.bdimg.com"):
+        assert domain in bypass_value.split(",")
+    # 不把非百度域名（例如 Google）塞进绕过列表
+    assert "google.com" not in bypass_value
+
+
+def test_webview_proxy_env_sets_and_restores(monkeypatch):
+    monkeypatch.setattr(
+        desktop, "_system_proxy_config", lambda: (True, "localhost:15236", "<local>")
+    )
+    monkeypatch.delenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", raising=False)
+    with desktop._webview_proxy_env():
+        val = desktop.os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
+        assert "--proxy-server=localhost:15236" in val
+        assert "*.bdimg.com" in val
+    assert "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" not in desktop.os.environ
+
+    # 异常退出也恢复；已有用户自定义参数时合并而不是覆盖
+    monkeypatch.setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--foo=1")
+    try:
+        with desktop._webview_proxy_env():
+            assert desktop.os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"].startswith("--foo=1 ")
+            raise RuntimeError("boom")
+    except RuntimeError:
+        pass
+    assert desktop.os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] == "--foo=1"
+
+
+def test_desktop_run_applies_proxy_bypass_during_webview_start(photo_dir, monkeypatch):
+    monkeypatch.setattr(
+        desktop, "_system_proxy_config", lambda: (True, "localhost:15236", "<local>")
+    )
+    monkeypatch.delenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", raising=False)
+    seen = []
+    view = _View()
+
+    def start(**kwargs):
+        seen.append(desktop.os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", ""))
+        if kwargs.get("func"):
+            kwargs["func"]()
+
+    view.start = start
+    assert desktop.run(photo_dir, view=view, server_factory=lambda root: _Server(root)) == 0
+    assert len(seen) == 1 and "*.baidu.com" in seen[0]
+    # start 返回后进程环境变量已恢复，不污染后续其它窗口
+    assert "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" not in desktop.os.environ
