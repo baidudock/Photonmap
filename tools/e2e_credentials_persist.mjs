@@ -158,9 +158,14 @@ try {
   /* 本脚本与后续 e2e 共用同一个 serve_fixed 服务进程。测试填入的是假 AK，
      若不清理，服务端 engine_options / shell 会一直带着假 AK，导致后面的脚本
      （如 e2e_locate_search）拿假 AK 去拉真实百度 SDK、触发 AK 验证弹窗卡死页面。
-     所以结束前把服务端凭据恢复为空（本机 launcher.json 在隔离临时目录，无碍）。 */
+     注意 SESSION 在 shell.js 闭包里，全局 evaluate 拿不到；会话号在 #pm-config
+     的 JSON 里。清理后必须核验服务端真的清掉了，否则本测试直接判红。 */
+  let cleaned = false;
+  let cleanDetail = '';
   try {
-    const sessionToken = await evaluate('typeof SESSION !== "undefined" ? SESSION : ""');
+    const sessionToken = await evaluate(
+      `JSON.parse(document.getElementById('pm-config').textContent).session`
+    );
     const res = await fetch(BASE.replace(/\/$/, '') + '/api/credentials', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -169,10 +174,15 @@ try {
         credentials: { ak: '', amap_js_key: '', amap_js_code: '' },
       }),
     });
-    if (!res.ok) console.log('  警告：清理服务端测试凭据返回 HTTP ' + res.status);
+    const engineStillHasFake = await fetch(BASE.replace(/\/$/, '') + '/map/baidu', { cache: 'no-store' })
+      .then((r) => r.text())
+      .then((t) => t.indexOf('e2e-baidu-ak-001') >= 0);
+    cleaned = res.ok && !engineStillHasFake;
+    if (!cleaned) cleanDetail = 'HTTP ' + res.status + ' engineStillHasFake=' + engineStillHasFake;
   } catch (err) {
-    console.log('  警告：清理服务端测试凭据失败：' + err.message);
+    cleanDetail = String(err && err.message || err);
   }
+  check('清理后共享服务端已无测试假密钥（不污染后续用例）', cleaned, cleanDetail);
   await send('Target.closeTarget', { targetId: created.targetId });
   ws.close();
 }

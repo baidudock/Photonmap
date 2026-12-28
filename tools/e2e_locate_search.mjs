@@ -23,6 +23,8 @@ const pending = new Map();
 
 const version = await fetch(CDP + '/json/version').then((r) => r.json());
 const ws = await connect(version.webSocketDebuggerUrl);
+const seenDialogs = [];
+
 ws.addEventListener('message', (ev) => {
   const msg = JSON.parse(ev.data);
   if (msg.id && pending.has(msg.id)) {
@@ -30,6 +32,20 @@ ws.addEventListener('message', (ev) => {
     pending.delete(msg.id);
     if (msg.error) p.reject(new Error(JSON.stringify(msg.error)));
     else p.resolve(msg.result);
+  }
+  /* 外部 SDK（例如拿到无效百度 AK）可能弹 window.alert 模态框。
+     headless Chrome 里一旦弹窗不点掉，渲染主线程会停在 Wait, UserRequest，
+     后续所有 Runtime.evaluate 永久超时，连累整批跑 300 秒超时。
+     这里立即点掉并记录下来，保证测试页永远不会被弹窗锁死。 */
+  if (msg.method === 'Page.javascriptDialogOpening') {
+    seenDialogs.push(String((msg.params && msg.params.message) || ''));
+    const sid = msg.sessionId || session;
+    ws.send(JSON.stringify({
+      id: ++seq,
+      method: 'Page.handleJavaScriptDialog',
+      params: { accept: true },
+      sessionId: sid,
+    }));
   }
 });
 
@@ -97,13 +113,23 @@ await send('Page.navigate', { url: BASE + '/' }, session);
 await new Promise((r) => setTimeout(r, 4000));
 
 async function evaluate(expression) {
-  const out = await send('Runtime.evaluate', {
-    expression, returnByValue: true, awaitPromise: true
-  }, session);
-  if (out.exceptionDetails) {
-    throw new Error(JSON.stringify(out.exceptionDetails).slice(0, 400));
+  let timer = null;
+  try {
+    const out = await Promise.race([
+      send('Runtime.evaluate', {
+        expression, returnByValue: true, awaitPromise: true
+      }, session),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('evaluate 超时 30s：' + expression.slice(0, 80))), 30000);
+      }),
+    ]);
+    if (out.exceptionDetails) {
+      throw new Error(JSON.stringify(out.exceptionDetails).slice(0, 400));
+    }
+    return out.result.value;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  return out.result.value;
 }
 
 /* 1) 浮层结构在页面上 */
