@@ -11,12 +11,60 @@
  * 收尾清空服务端注册表，不留假数据给其它 e2e 用例。
  */
 
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+
 const BASE = process.argv[2];
 if (!BASE) {
   console.error('用法: node e2e_geo_pick_panel.mjs http://127.0.0.1:PORT [cdp地址]');
   process.exit(2);
 }
 const CDP = process.argv[3] || 'http://127.0.0.1:9333';
+
+/* 开工自检：确认连上的是「当前代码」的服务。
+ *
+ * 为什么必须有：端口被上一轮遗留的孤儿实例占着时，本脚本会**静默地测着
+ * 旧代码** —— 报出来的失败与代码毫无关系。2026-12-29 就这么白排查了
+ * 半天（仓库里 tools/serve_fixed.py 的注释记着 2026-08 同类事故）。
+ * 这里比对服务提供的模板与本地副本，对不上就直接报错退出，不要假装跑过了。
+ *
+ * 判定用「哈希集合」而不是单一基准：源码运行、dist 打包版、工作目录里的
+ * 副本三者行尾可能不同（LF/CRLF），但都必须源自同一份当前源码。 */
+async function checkServiceIsCurrent() {
+  const candidates = [
+    'dist/PhotonMap/_internal/photonmap/templates/geo_import.js',
+    'photonmap/templates/geo_import.js'
+  ];
+  const local = new Set();
+  for (const rel of candidates) {
+    try {
+      const buf = await fs.readFile(rel);
+      local.add(crypto.createHash('sha256').update(buf).digest('hex'));
+    } catch { /* 候选不存在就跳过 */ }
+  }
+  if (!local.size) return;   // 没有本地副本可比（比如在别的机器上跑）→ 不拦
+  let served;
+  try {
+    const res = await fetch(BASE + '/files/geo_import.js');
+    if (!res.ok) return;     // 不是 serve 模式（静态导出页）→ 不拦
+    served = crypto.createHash('sha256')
+      .update(Buffer.from(await res.arrayBuffer())).digest('hex');
+  } catch {
+    return;                  // 服务还没起来 → 交给后面的步骤报错
+  }
+  if (!local.has(served)) {
+    console.error(
+      '连到的服务提供的模板与当前源码不一致 —— 端口 ' +
+      new URL(BASE).port + ' 上跑的是别的（多半是上一轮遗留的）实例。\n' +
+      '  服务提供: ' + served.slice(0, 16) + '…\n' +
+      '  本地副本: ' + [...local].map((h) => h.slice(0, 16) + '…').join(', ') + '\n' +
+      '  先查: netstat -ano | findstr ' + new URL(BASE).port +
+      '  确认 OwningProcess 是你刚起的那个，再重跑。');
+    process.exit(3);
+  }
+}
+
+await checkServiceIsCurrent();
 
 function connect(wsUrl) {
   return new Promise((resolve, reject) => {
