@@ -137,6 +137,32 @@ async function pickFolder() {
   })()`);
 }
 
+/* 在地图页模拟「选文件夹但浏览器没给相对路径」：
+   WebView2 的原生对话框、部分 Edge 版本选完文件夹只把文件堆回来，
+   webkitRelativePath 是空的 —— 这时也必须弹清单。 */
+async function pickFolderWithoutRel() {
+  return await evaluate(`(() => {
+    const frame = document.getElementById('mapframe');
+    const win = frame.contentWindow;
+    const doc = frame.contentDocument;
+    const input = doc.querySelector('input[type=file]');
+    if (!input) return { ok: false, why: '没有文件输入框' };
+    const files = ${JSON.stringify(FILES)};
+    const dt = new win.DataTransfer();
+    for (const f of files) {
+      const body = f.text !== undefined ? f.text
+        : ('<kml><Placemark><name>' + f.name + '</name><Point><coordinates>' +
+           f.lon + ',' + f.lat + '</coordinates></Point></Placemark></kml>');
+      const file = new win.File([body], f.name, { type: 'application/octet-stream' });
+      /* 故意不设 webkitRelativePath */
+      dt.items.add(file);
+    }
+    input.files = dt.files;
+    input.dispatchEvent(new win.Event('change', { bubbles: true }));
+    return { ok: true, count: input.files.length };
+  })()`);
+}
+
 /* 读清单面板当前状态 */
 async function panelState() {
   return await evaluate(`(() => {
@@ -271,6 +297,29 @@ try {
   check('整夹都选了 → 保留文件夹层级',
     reg3.length === 3 && reg3.every((e) => e.folder === '旅行'),
     JSON.stringify(reg3));
+
+  /* 5) 浏览器不给相对路径时（WebView2 的原生对话框、部分 Edge 版本
+        选文件夹后不填 webkitRelativePath）也必须弹清单 ——
+        旧判据只看相对路径，会整包静默导入，用户既看不到清单也没法挑着传。 */
+  await clearRegistry();
+  await pickFolderWithoutRel();
+  await sleep(600);
+  const noRelState = await panelState();
+  check('没有相对路径时也弹清单（不能静默整包导入）',
+    noRelState.ok && noRelState.hidden === false, JSON.stringify(noRelState));
+  check('清单列出了全部文件',
+    noRelState.ok && noRelState.rows.length === FILES.length,
+    JSON.stringify(noRelState.rows && noRelState.rows.length));
+  const regBefore = await registry();
+  check('确认之前没有导入任何文件', regBefore.length === 0, JSON.stringify(regBefore));
+
+  await clickPanelButton('pm-geo-pick-ok');
+  await sleep(2500);
+  const reg4 = await registry();
+  check('确认后按文件名导入',
+    reg4.length === 2 &&
+    reg4.map((e) => e.rel).sort().join(',') === '青岛.kml,西湖.kml',
+    JSON.stringify(reg4.map((e) => e.rel)));
 } finally {
   if (sessionToken) {
     const left = await clearRegistry();

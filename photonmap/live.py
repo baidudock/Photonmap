@@ -1288,6 +1288,10 @@ def build_server(
         "ak": baidu_ak or "",
         "amap_js_key": amap_js_key or "",
         "amap_js_code": amap_js_code or "",
+        # 版本号：前端要能告诉用户「你现在跑的是哪一版」。
+        # 2026-12-29 用户报「导入文件夹还是看不到具体文件」，
+        # 排查下来是他在用旧页面 —— 有版本号就能一眼确认，不用再猜。
+        "app_version": _app_version(),
     }
     engines = _engine_list(engine_options)
     session = uuid4().hex
@@ -1392,6 +1396,20 @@ def _option_names(spec: dict) -> list[str]:
     if not option:
         return []
     return [option] if isinstance(option, str) else list(option)
+
+
+def _app_version() -> str:
+    """当前运行的版本号。
+
+    放在 try 里：打包成 exe 后 `photonmap.__init__` 一定能读到，
+    但万一读取失败也不该让整个服务起不来 —— 返回空串即可。
+    """
+    try:
+        from . import __version__
+
+        return str(__version__)
+    except Exception:  # pragma: no cover - 兜底，不该触发
+        return ""
 
 
 def _shell_keys(engine_options: dict) -> dict:

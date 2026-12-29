@@ -624,3 +624,28 @@ def test_offline_tiles_default_off_keeps_external_cdn(photo_dir, tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_engine_pages_expose_app_version(photo_dir, tmp_path):
+    """地图页要带上版本号。
+
+    2026-12-29 用户报「导入文件夹还是看不到具体文件」，排查才发现
+    他跑的是旧页面。有了版本号（前端显示在导入面板标题旁），
+    一眼就能确认自己跑的是哪一版，不用再靠猜。
+    """
+    from photonmap import __version__
+
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        for engine in ("leaflet", "amap", "baidu", "google"):
+            with urllib.request.urlopen(base + f"/map/{engine}") as res:
+                page = res.read().decode("utf-8")
+            assert "const APP_VERSION = " in page, f"{engine} 页缺少 APP_VERSION"
+            assert __version__ in page, f"{engine} 页没带上版本号 {__version__}"
+            assert "appVersion: APP_VERSION" in page, f"{engine} 页没把版本传给 mount()"
+    finally:
+        server.shutdown()
+        server.server_close()

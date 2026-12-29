@@ -150,6 +150,7 @@ window._pmOnAMapReady = function () {
   let PHOTOS = {{ photos|tojson }};
   const PENDING = {{ (pending or [])|tojson }};
   const COORD_LABEL = {{ coord_label|tojson }};
+  const APP_VERSION = {{ (options.app_version or "")|tojson }};
   const COORD_SYSTEM = {{ coord_system|tojson }};
   const POLL_MS = {{ poll_ms|tojson }};
 
@@ -320,6 +321,8 @@ window._pmOnAMapReady = function () {
     convert: PhotoMap.coord.convert,
     system: COORD_SYSTEM,
     live: LIVE,
+    /* 版本号：导入面板标题上显示，让用户一眼看出自己跑的是哪一版 */
+    appVersion: APP_VERSION,
     /* serve 模式 PHOTOS 会被整体替换，导出时现取，不能用挂载时的引用 */
     getPhotos: function () { return PHOTOS; },
     /* 有服务端：导入统一入库到服务端注册表（重启后仍在），

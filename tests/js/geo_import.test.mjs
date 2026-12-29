@@ -2000,3 +2000,92 @@ test('mount: 直接选单个文件不走清单面板（老路径不变）', () =
     else globalThis.document = savedDocument;
   }
 });
+
+/* 2026-12-29 用户反馈：「导入文件夹还是看不到具体文件」。
+ * 根因：目录模式判据只看 webkitRelativePath，
+ * 而有些环境（WebView2 的原生对话框、部分 Edge 版本）选文件夹后
+ * **不填**相对路径，只把文件堆回来 → 判成「直接选了多个文件」→
+ * 整包静默导入 → 用户既看不到清单也没法挑着传。
+ * 修复：一次选多个文件一律走清单面板（单文件仍走老路径）。 */
+
+test('mount: 选了多个文件（浏览器没给相对路径）也要弹清单，不能静默整包导入', () => {
+  const El = fakeDom();
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: (tag) => new El(tag) };
+  try {
+    const container = new El('div');
+    const picked = [];
+    Geo.mount(container, fakeAdapter(), {
+      convert: (l, o) => ({ lat: l, lon: o }),
+      system: 'wgs84',
+      persist: true,
+      onPickFiles: (files) => picked.push(...files)
+    });
+    const input = findFileInput(container);
+    /* 没有 webkitRelativePath —— 模拟 WebView2 选文件夹后的返回 */
+    input.files = [fakeFile('甲.kml', ''), fakeFile('乙.kml', '')];
+    input.listeners.change[0]();
+
+    assert.ok(findByClass(container, 'pm-geo-pick'), '应当弹清单面板');
+    const rows = findAllByClass(container, 'pm-geo-pick-row');
+    assert.equal(rows.length, 2, '两个文件都要列出来');
+    assert.equal(picked.length, 0, '确认之前不导入');
+
+    findByClass(container, 'pm-geo-pick-ok').click();
+    assert.equal(picked.length, 2, '确认后两个都导入');
+    assert.equal(picked[0].rel, '甲.kml', '没有相对路径就用文件名');
+  } finally {
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+test('mount: 单个文件仍走老路径（直接导入，不弹面板）', () => {
+  const El = fakeDom();
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: (tag) => new El(tag) };
+  try {
+    const container = new El('div');
+    const picked = [];
+    Geo.mount(container, fakeAdapter(), {
+      convert: (l, o) => ({ lat: l, lon: o }),
+      system: 'wgs84',
+      persist: true,
+      onPickFiles: (files) => picked.push(...files)
+    });
+    const input = findFileInput(container);
+    input.files = [fakeFile('西湖.kml', '')];
+    input.listeners.change[0]();
+    assert.equal(findByClass(container, 'pm-geo-pick'), null, '单文件不该弹面板');
+    assert.equal(picked.length, 1, '单文件直接导入');
+    assert.equal(picked[0].rel, '');
+  } finally {
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+test('mount: 导入面板标题上带版本号，用户能确认自己跑的是哪一版', () => {
+  const El = fakeDom();
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: (tag) => new El(tag) };
+  try {
+    const container = new El('div');
+    Geo.mount(container, fakeAdapter(), {
+      convert: (l, o) => ({ lat: l, lon: o }),
+      system: 'wgs84',
+      persist: true,
+      appVersion: '0.2.24',
+      onPickFiles: () => {}
+    });
+    const input = findFileInput(container);
+    input.files = [fakeFolderFile('旅行/a.kml', ''), fakeFolderFile('旅行/b.kml', '')];
+    input.listeners.change[0]();
+    const ver = findByClass(container, 'pm-geo-pick-ver');
+    assert.ok(ver, '面板标题上要有版本标记');
+    assert.equal(ver.textContent, 'v0.2.24');
+  } finally {
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});

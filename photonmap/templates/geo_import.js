@@ -1744,9 +1744,16 @@
       return /\.(kml|kmz|gpx|geojson|json)$/i.test(String(name || ''));
     }
 
-    /* 目录模式判据：相对路径里有 '/'。选文件夹时每个文件都是
-       「文件夹/子目录/文件」；直接点中某个文件时相对路径是空的。 */
+    /* 是不是「选了文件夹」的批量导入？判据要宽：
+       - 任一文件带相对路径（相对路径里有 '/'）→ 一定是目录模式；
+       - 或者一次选了多个文件 → 也是批量导入。
+       为什么不能只看相对路径：有些环境（WebView2 的原生对话框、部分
+       Edge 版本）选文件夹后**不填** webkitRelativePath，只把文件堆回来。
+       那时旧判据会当成「直接选了几个文件」，整包静默导入 ——
+       用户恰恰因此看不到清单、也没法挑着传（2026-12-29 用户反馈）。
+       单文件仍走老路径（直接导入，不弹面板），既有行为不变。 */
     function isFolderPick(files) {
+      if (files.length > 1) return true;
       for (var i = 0; i < files.length; i++) {
         var rel = String((files[i] && files[i].webkitRelativePath) || '');
         if (rel.indexOf('/') >= 0) return true;
@@ -1767,6 +1774,14 @@
       head.className = 'pm-geo-pick-head';
       var title = document.createElement('strong');
       title.textContent = '选择要导入的文件';
+      /* 版本号标在标题旁边：用户报「还是看不到文件」时，
+         一眼就能确认自己跑的是不是新代码（2026-12-29 的排查就卡在这）。 */
+      if (opts.appVersion) {
+        var ver = document.createElement('span');
+        ver.className = 'pm-geo-pick-ver';
+        ver.textContent = 'v' + opts.appVersion;
+        title.appendChild(ver);
+      }
       head.appendChild(title);
       var close = document.createElement('button');
       close.type = 'button';

@@ -597,6 +597,9 @@ body.pm-hide-video-markers .pm-video-layer { display: none !important; }
                      font-size: 12px; font-family: system-ui, "Microsoft YaHei", sans-serif; }
 .pm-geo-pick-head { display: flex; align-items: center; justify-content: space-between;
                     padding: 10px 12px; border-bottom: 1px solid #2a323b; }
+.pm-geo-pick-ver { margin-left: 8px; font-size: 10px; font-weight: normal;
+                   color: #8ab4f8; border: 1px solid #2f3740; border-radius: 3px;
+                   padding: 1px 4px; }
 .pm-geo-pick-close { border: none; background: none; color: #9aa0a6; cursor: pointer;
                      font-size: 16px; line-height: 1; }
 .pm-geo-pick-hint { padding: 8px 12px; color: #9aa0a6; font-size: 11px; line-height: 1.7; }
