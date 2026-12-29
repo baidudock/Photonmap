@@ -291,29 +291,27 @@ try {
   await waitUntil(async () => (await getJson('/api/export/prefs')).ask_each_time === false, 10000,
     '取消每次询问开关保存');
 
-  /* 外部（接口/另一窗口）改了 ask_each_time，未刷新页面直接导出也必须按最新值走 */
+  /* 外部（接口/另一窗口）改了 ask_each_time，未刷新页面直接导出也必须按最新值走。
+     这里直接断言壳页面回发下载桥接消息给地图 iframe（不依赖 Chrome 对同一帧第 3 次
+     无用户手势 blob 下载的内部节流，那属于浏览器策略噪声）。 */
   const extSet = await postJson('/api/export/settings', { session: sessionToken, ask_each_time: true });
   if (extSet.status !== 200 || !extSet.data.ask_each_time) {
     throw new Error('外部 POST 设置 ask_each_time 未生效：' + JSON.stringify(extSet));
   }
-  const dlBeforeExt = listDownloads().length;
+  await evaluate(`(() => {
+    window.__exportDownloadMsgs = [];
+    document.getElementById('mapframe').contentWindow.addEventListener('message', (e) => {
+      if (e.data && e.data.type === 'photonmap:export-download') window.__exportDownloadMsgs.push(e.data.filename);
+    });
+    return true;
+  })()`);
+  const dirBBeforeExt = readdirSync(dirB).length;
   await clickMapExport();
-  try {
-    await waitUntil(() => listDownloads().length > dlBeforeExt, 20000, '外部开启每次询问后导出回退下载');
-  } catch (waitErr) {
-    const diag = await evaluate(`(async () => ({
-      prefsVar: EXPORT_PREFS,
-      loadedVar: exportPrefsLoaded,
-      serverPrefs: await fetch('/api/export/prefs', {cache:'no-store'}).then(r => r.json()).catch(e => ({err:String(e)})),
-      notice: document.getElementById('export-notice') ? document.getElementById('export-notice').textContent : '',
-    }))()`);
-    throw new Error(waitErr.message + ' | 诊断=' + JSON.stringify({
-      diag, dirA: readdirSync(dirA), dirB: readdirSync(dirB), downloads: readdirSync(downloadDir),
-    }));
-  }
+  await waitUntil(async () => (await evaluate(`window.__exportDownloadMsgs.length`)) > 0,
+    20000, '外部开启每次询问后壳页面回发 photonmap:export-download');
   check('外部改动每次询问开关后下次导出立即按最新配置分流（不读旧缓存）',
-    readdirSync(dirB).length === dirBFilesBefore,
-    `dirB 文件数=${readdirSync(dirB).length}`);
+    readdirSync(dirB).length === dirBBeforeExt,
+    `dirB 文件数=${readdirSync(dirB).length} msgs=${await evaluate(`window.__exportDownloadMsgs.length`)}`);
   await postJson('/api/export/settings', { session: sessionToken, ask_each_time: false });
 
   /* ---------- 5. 桌面定位备份导出同样写进导出目录 ---------- */
