@@ -9,6 +9,7 @@ import fs from 'node:fs';
 const BASE = process.argv[2];
 const CDP = process.argv[3];
 const DIR = process.argv[4];
+const SHOT = process.argv[5];   // 可选：把清单面板截一张图存到这里
 if (!BASE || !CDP || !DIR) {
   console.error('用法: node probe_real_dirpick.mjs http://127.0.0.1:PORT http://127.0.0.1:CDP <目录路径>');
   process.exit(2);
@@ -118,6 +119,14 @@ const probe = await S('Runtime.evaluate', {
 });
 console.log('探针结果:');
 console.log(probe.result.value);
+
+/* 截图：清单面板是浮在地图上的 iframe 内元素，截图能把「到底看不看得见」
+   变成一眼可判的证据，不用再靠读数值猜。 */
+if (SHOT) {
+  const shot = await S('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(SHOT, Buffer.from(shot.data, 'base64'));
+  console.log('已截图:', SHOT);
+}
 
 ws.close();
 process.exit(0);
