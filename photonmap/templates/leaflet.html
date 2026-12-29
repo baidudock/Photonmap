@@ -679,7 +679,12 @@ window.addEventListener('message', function (event) {
   /* 壳页面要求恢复已注册的地理文件（重启后或切引擎后） */
   if (data.type === 'photonmap:load-geofiles') {
     geo.clear();
-    geo.loadEntries(data.entries || []);
+    geo.loadEntries(data.entries || []).then(function () {
+      /* 用户主动导入后把视野移到刚导入的文件；启动恢复时不抢照片视野 */
+      if (data.fit && data.entries && data.entries.length) {
+        geo.fitOwner(data.entries[data.entries.length - 1].path || '');
+      }
+    });
     /* 回一个确认：壳页面收到才算这条消息真的送到了。
        以前壳页面「发出去就算数」，给还没就绪的 iframe 发消息会静默丢掉，
        指纹却已经记上 —— 后面内容没变就再也不发，地点列表永远空着。 */

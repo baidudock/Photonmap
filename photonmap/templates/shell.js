@@ -629,6 +629,7 @@ function geoFingerprint(entries, folders) {
  * 指纹没变不代表新 iframe 手上有数据。 */
 async function loadGeoFiles(options) {
   const force = !!(options && options.force);
+  const fit = !!(options && options.fit);
   try {
     const res = await fetch('/api/geofiles', { cache: 'no-store' });
     const data = await res.json();
@@ -644,7 +645,8 @@ async function loadGeoFiles(options) {
          还没就绪）不能连累下面的回收站刷新 —— 两件事互不依赖。
          以前共用一个 try，结果 iframe 一抖回收站就不更新了。 */
       try {
-        postToFrame({ type: 'photonmap:load-geofiles', entries: entries });
+        postToFrame({ type: 'photonmap:load-geofiles', entries: entries,
+                      fit: fit });
         /* 记下「在等确认」，指纹等 ack 回来再写进 GEO_FINGERPRINT */
         GEO_PENDING_FINGERPRINT = fingerprint;
         GEO_ACK_ROUNDS += 1;
@@ -1461,7 +1463,7 @@ function readFileBase64(file) {
 
 /* 导入的文件送到服务端存成副本并登记。浏览器出于隐私不给出绝对路径，
    不落库就谈不上重启后还在，也删不掉。 */
-async function importGeoFiles(items) {
+async function importGeoFiles(items, fit) {
   if (!items.length) return null;
   const payload = [];
   for (const item of items) {
@@ -1479,7 +1481,7 @@ async function importGeoFiles(items) {
   });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const data = await res.json();
-  await loadGeoFiles();
+  await loadGeoFiles({ fit: !!fit });
   return data;
 }
 
@@ -1518,7 +1520,7 @@ async function importPickedFiles(picked) {
     };
   });
   try {
-    reportImport(await importGeoFiles(items));
+    reportImport(await importGeoFiles(items, true));
   } catch (err) {
     alert('导入失败：' + err.message);
   }

@@ -1057,7 +1057,13 @@
 
     function fitBox(box) {
       if (!box) return;
-      adapter.fitBounds(box.minLat, box.minLon, box.maxLat, box.maxLon);
+      /* box 是 WGS-84；高德/百度底图要折到当前坐标系再交给 fitBounds */
+      var sw = convert(box.minLat, box.minLon, system, 'wgs84');
+      var ne = convert(box.maxLat, box.maxLon, system, 'wgs84');
+      adapter.fitBounds(
+        Math.min(sw.lat, ne.lat), Math.min(sw.lon, ne.lon),
+        Math.max(sw.lat, ne.lat), Math.max(sw.lon, ne.lon)
+      );
     }
 
     var layer = {
@@ -2026,6 +2032,8 @@
         emitItems();
       },
       fit: function () { layer.fit(); },
+      fitOwner: function (owner, folder) { layer.fitOwner(owner, folder); },
+      fitIds: function (ids) { layer.fitIds(ids); },
       setVisible: function (visible) { layer.setVisible(visible); },
       redraw: function (system) { layer.redraw(system); },
       count: function () { return layer.count(); }

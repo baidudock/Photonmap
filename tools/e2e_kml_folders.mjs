@@ -186,19 +186,25 @@ try {
     const box = canvas.getBoundingClientRect();
     const marks = Array.from(doc.querySelectorAll('.pm-geo-label')).map((n) => {
       const r = n.getBoundingClientRect();
-      return { x: r.left, y: r.top, inside: r.left >= box.left - 2 && r.right <= box.right + 2 &&
-               r.top >= box.top - 2 && r.bottom <= box.bottom + 2 };
+      /* 标签向右延伸最多 220px，贴右边缘时文字会被容器裁掉一截；
+         判「点位锚点在视野内」才准确反映视野适配。 */
+      return { x: r.left, y: r.top, inside: r.left >= box.left - 2 && r.left <= box.right + 2 &&
+               r.top >= box.top - 2 && r.top <= box.bottom + 2 };
     });
     const xs = marks.map((m) => m.x), ys = marks.map((m) => m.y);
     return {
       total: marks.length,
       inside: marks.filter((m) => m.inside).length,
       spanX: Math.round(Math.max(...xs) - Math.min(...xs)),
-      spanY: Math.round(Math.max(...ys) - Math.min(...ys))
+      spanY: Math.round(Math.max(...ys) - Math.min(...ys)),
+      box: [Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)],
+      center: (() => { try { const c = doc.defaultView.eval('map.getCenter()'); return [c.lat, c.lng]; } catch (e) { return String(e); } })()
     };
   })()`);
-  check('导入后 9 个欧洲点位全在视野内且展开分布',
-    view.total === 9 && view.inside === 9 && view.spanX > 40 && view.spanY > 30,
+  check('导入后视野移到 KML 所在区域，9 个欧洲点位全在视野内',
+    view.total === 9 && view.inside === 9 && view.spanX > 40 && view.spanY > 30 &&
+    Array.isArray(view.center) && view.center[0] > 40 && view.center[0] < 54 &&
+    view.center[1] > 2 && view.center[1] < 8,
     JSON.stringify(view));
 
   /* 4) 侧栏 KML 内部 Folder 树与显隐复选框 */
