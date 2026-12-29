@@ -316,10 +316,12 @@ try {
   await clickPanelButton('pm-geo-pick-ok');
   await sleep(2500);
   const reg4 = await registry();
-  check('确认后按文件名导入',
-    reg4.length === 2 &&
-    reg4.map((e) => e.rel).sort().join(',') === '青岛.kml,西湖.kml',
-    JSON.stringify(reg4.map((e) => e.rel)));
+  /* 不排序比较：中文的 sort 顺序按码位走，写死顺序容易对不上 */
+  const rels4 = reg4.map((e) => e.rel);
+  check('确认后按文件名导入（不支持的文件仍然不导）',
+    reg4.length === 3 &&
+    ['青岛.kml', '西湖.kml', '黄山.kml'].every((r) => rels4.indexOf(r) >= 0),
+    JSON.stringify(rels4));
 } finally {
   if (sessionToken) {
     const left = await clearRegistry();
