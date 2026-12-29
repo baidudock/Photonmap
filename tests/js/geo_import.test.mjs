@@ -1500,16 +1500,21 @@ test('mount: persist 模式把选中的文件交给壳页面，相对路径一�
       onPickFiles: (files) => picked.push(...files)
     });
     const fileInput = findFileInput(container);
-    fileInput.files = [
-      fakeFile('西湖.kml', ''),
-      fakeFolderFile('旅行/2024/青岛.kml', '')
-    ];
+    /* 直接选中的文件：没有相对路径，直接递过去（老路径不变） */
+    fileInput.files = [fakeFile('西湖.kml', '')];
     fileInput.listeners.change[0]();
-    assert.equal(picked.length, 2, '两个文件都要递过去');
+    assert.equal(picked.length, 1, '直接选的文件要递过去');
     assert.equal(picked[0].name, '西湖.kml');
     assert.equal(picked[0].rel, '', '直接选中的文件没有相对路径');
-    assert.equal(picked[1].rel, '旅行/2024/青岛.kml', '文件夹里的文件要带上相对路径');
     assert.ok(picked[0].file, '文件本体也要递过去');
+
+    /* 选文件夹：先弹清单，确认后才递过去，且带上完整相对路径 */
+    fileInput.files = [fakeFolderFile('旅行/2024/青岛.kml', '')];
+    fileInput.listeners.change[0]();
+    assert.equal(picked.length, 1, '清单还没确认之前不递过去');
+    findByClass(container, 'pm-geo-pick-ok').click();
+    assert.equal(picked.length, 2, '确认后递过去');
+    assert.equal(picked[1].rel, '旅行/2024/青岛.kml', '文件夹里的文件要带上相对路径');
   } finally {
     if (savedDocument === undefined) delete globalThis.document;
     else globalThis.document = savedDocument;
@@ -1528,12 +1533,16 @@ test('mount: 静态模式下选中的文件按相对路径分组：选文件不�
       system: 'wgs84'
     });
     const fileInput = findFileInput(container);
-    fileInput.files = [
-      fakeFile('散装.kml', kml),
-      fakeFolderFile('旅行/子目录/整夹.kml', kml)
-    ];
+    fileInput.files = [fakeFile('散装.kml', kml)];
     fileInput.listeners.change[0]();
     await new Promise((r) => setTimeout(r, 0));
+
+    fileInput.files = [fakeFolderFile('旅行/子目录/整夹.kml', kml)];
+    fileInput.listeners.change[0]();
+    /* 目录模式要先过清单面板，确认后才导入 */
+    findByClass(container, 'pm-geo-pick-ok').click();
+    await new Promise((r) => setTimeout(r, 0));
+
     const places = geo.places();
     const loose = places.find((p) => p.file === '散装.kml');
     const inFolder = places.find((p) => p.file === '整夹.kml');
@@ -1812,6 +1821,180 @@ test('loadEntries: 显示名取文件名的最后一段，不受 rel 里目录�
     const place = geo.places()[0];
     assert.equal(place.name, '云和梯田');
     assert.equal(place.place, '崇头镇');
+  } finally {
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+/* ---- 导入文件夹时的文件清单面板 ---- */
+
+/* 按类名找元素：桩里的 className 可能是多个类拼起来的，
+   querySelector 只认全等，所以这里自己走一遍树。 */
+function findByClass(root, cls) {
+  const stack = [root];
+  while (stack.length) {
+    const node = stack.shift();
+    for (const child of (node.children || [])) {
+      const names = String(child.className || '').split(/\s+/);
+      if (names.includes(cls)) return child;
+      stack.push(child);
+    }
+  }
+  return null;
+}
+
+function findAllByClass(root, cls) {
+  const out = [];
+  const stack = [root];
+  while (stack.length) {
+    const node = stack.shift();
+    for (const child of (node.children || [])) {
+      const names = String(child.className || '').split(/\s+/);
+      if (names.includes(cls)) out.push(child);
+      stack.push(child);
+    }
+  }
+  return out;
+}
+
+function folderPickFiles() {
+  const kml = '<kml><Placemark><Point><coordinates>1,2</coordinates></Point></Placemark></kml>';
+  return [
+    fakeFolderFile('旅行/2024/青岛.kml', kml),
+    fakeFolderFile('旅行/2024/西湖.kml', kml),
+    fakeFolderFile('旅行/说明.txt', '不是地理文件')
+  ];
+}
+
+test('mount: 选文件夹时先弹文件清单，把文件夹里的文件逐条列出来', () => {
+  const El = fakeDom();
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: (tag) => new El(tag) };
+  try {
+    const container = new El('div');
+    const picked = [];
+    Geo.mount(container, fakeAdapter(), {
+      convert: (l, o) => ({ lat: l, lon: o }),
+      system: 'wgs84',
+      persist: true,
+      onPickFiles: (files) => picked.push(...files)
+    });
+    const input = findFileInput(container);
+    input.files = folderPickFiles();
+    input.listeners.change[0]();
+
+    const wrap = findByClass(container, 'pm-geo-pick');
+    assert.ok(wrap, '应当弹出文件清单面板');
+    assert.equal(wrap.hidden, false, '面板应当是打开的');
+    const rows = findAllByClass(container, 'pm-geo-pick-row');
+    assert.equal(rows.length, 3, '文件夹里的三个文件都要列出来');
+    assert.equal(findByClass(rows[0], 'pm-geo-pick-name').textContent, '旅行/2024/青岛.kml');
+    assert.equal(findByClass(rows[2], 'pm-geo-pick-name').textContent, '旅行/说明.txt');
+    /* 不支持的文件标出来，且不参与选择 */
+    assert.ok(findByClass(rows[2], 'pm-geo-pick-tag'), '不支持的文件要有标记');
+    assert.equal(picked.length, 0, '还没确认之前不该导入');
+  } finally {
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+test('mount: 清单里 Ctrl 选一部分 → 导入时不带文件夹', () => {
+  const El = fakeDom();
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: (tag) => new El(tag) };
+  try {
+    const container = new El('div');
+    const picked = [];
+    Geo.mount(container, fakeAdapter(), {
+      convert: (l, o) => ({ lat: l, lon: o }),
+      system: 'wgs84',
+      persist: true,
+      onPickFiles: (files) => picked.push(...files)
+    });
+    const input = findFileInput(container);
+    input.files = folderPickFiles();
+    input.listeners.change[0]();
+
+    const onCount = () => findAllByClass(container, 'pm-geo-pick-row')
+      .filter((r) => r.className.includes('pm-geo-pick-row-on')).length;
+
+    /* 默认全选能导入的两个 */
+    assert.equal(onCount(), 2);
+
+    /* 全不选，再 Ctrl 点第一个 → 加选它 */
+    findByClass(container, 'pm-geo-pick-none').click();
+    assert.equal(onCount(), 0);
+    let rows = findAllByClass(container, 'pm-geo-pick-row');
+    rows[0].listeners.click[0]({ ctrlKey: true });
+    assert.equal(onCount(), 1, 'Ctrl 点一下是加选');
+
+    /* 再 Ctrl 点第二个 → 两个都选中 */
+    rows = findAllByClass(container, 'pm-geo-pick-row');
+    rows[1].listeners.click[0]({ ctrlKey: true });
+    assert.equal(onCount(), 2);
+
+    /* 再 Ctrl 点第一个 → 取消它，只剩第二个 */
+    rows = findAllByClass(container, 'pm-geo-pick-row');
+    rows[0].listeners.click[0]({ ctrlKey: true });
+    assert.equal(onCount(), 1);
+
+    findByClass(container, 'pm-geo-pick-ok').click();
+    assert.equal(picked.length, 1, '只导入选中的那一个');
+    assert.equal(picked[0].rel, '西湖.kml', '只选一部分时不带文件夹');
+  } finally {
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+test('mount: 清单里全部选中 → 导入时带文件夹', () => {
+  const El = fakeDom();
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: (tag) => new El(tag) };
+  try {
+    const container = new El('div');
+    const picked = [];
+    Geo.mount(container, fakeAdapter(), {
+      convert: (l, o) => ({ lat: l, lon: o }),
+      system: 'wgs84',
+      persist: true,
+      onPickFiles: (files) => picked.push(...files)
+    });
+    const input = findFileInput(container);
+    input.files = folderPickFiles();
+    input.listeners.change[0]();
+
+    findByClass(container, 'pm-geo-pick-ok').click();
+    assert.equal(picked.length, 2, '能导入的两个都导入');
+    assert.equal(picked[0].rel, '旅行/2024/青岛.kml', '全选时保留完整相对路径');
+    assert.equal(picked[1].rel, '旅行/2024/西湖.kml');
+  } finally {
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+test('mount: 直接选单个文件不走清单面板（老路径不变）', () => {
+  const El = fakeDom();
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: (tag) => new El(tag) };
+  try {
+    const container = new El('div');
+    const picked = [];
+    Geo.mount(container, fakeAdapter(), {
+      convert: (l, o) => ({ lat: l, lon: o }),
+      system: 'wgs84',
+      persist: true,
+      onPickFiles: (files) => picked.push(...files)
+    });
+    const input = findFileInput(container);
+    input.files = [fakeFile('西湖.kml', '<kml/>')];
+    input.listeners.change[0]();
+    assert.equal(findByClass(container, 'pm-geo-pick'), null, '不该弹清单面板');
+    assert.equal(picked.length, 1);
+    assert.equal(picked[0].rel, '', '直接选的文件没有相对路径');
   } finally {
     if (savedDocument === undefined) delete globalThis.document;
     else globalThis.document = savedDocument;

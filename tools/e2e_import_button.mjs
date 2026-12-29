@@ -192,7 +192,7 @@ if (entries.length) {
     JSON.stringify(entries[0].rel));
 }
 
-/* 5) 模拟选文件夹：带 webkitRelativePath 的文件应当按第一段分组 */
+/* 5) 模拟选文件夹：目录模式先弹文件清单，确认后才按第一段分组入库 */
 const picked2 = await evaluate(`(() => {
   const frame = document.getElementById('mapframe');
   const win = frame.contentWindow;
@@ -209,6 +209,30 @@ const picked2 = await evaluate(`(() => {
   return { ok: true };
 })()`);
 check('地图页的文件输入框接受了带相对路径的文件', picked2.ok);
+
+/* 目录模式会先弹清单面板：用户得先看清文件夹里有哪些文件 */
+const panel = await evaluate(`(() => {
+  const doc = document.getElementById('mapframe').contentDocument;
+  const wrap = doc.querySelector('.pm-geo-pick');
+  if (!wrap) return { ok: false, why: '没有文件清单面板' };
+  const rows = Array.from(doc.querySelectorAll('.pm-geo-pick-row'));
+  const names = rows.map((r) => {
+    const n = r.querySelector('.pm-geo-pick-name');
+    return n ? n.textContent : '';
+  });
+  return { ok: true, hidden: wrap.hidden, names: names };
+})()`);
+check('选文件夹时弹出文件清单面板', panel.ok && panel.hidden === false, JSON.stringify(panel));
+check('清单里能看到文件夹里的具体文件',
+  !!(panel.names && panel.names.includes('旅行/2024/青岛.kml')), JSON.stringify(panel.names));
+
+/* 清单确认之后才入库 */
+await evaluate(`(() => {
+  const doc = document.getElementById('mapframe').contentDocument;
+  const btn = doc.querySelector('.pm-geo-pick-ok');
+  if (btn) btn.click();
+  return true;
+})()`);
 
 await sleep(2500);
 

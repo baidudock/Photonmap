@@ -167,6 +167,18 @@ try {
     return { ok: true };
   })()`);
   check('地图页接受了 KML 文件', picked.ok, JSON.stringify(picked));
+
+  /* 目录模式先弹文件清单：确认后才入库（用户要能看清文件夹里有哪些文件） */
+  const panel = await evaluate(`(() => {
+    const doc = document.getElementById('mapframe').contentDocument;
+    const wrap = doc.querySelector('.pm-geo-pick');
+    if (!wrap) return { ok: false, why: '没有文件清单面板' };
+    const btn = doc.querySelector('.pm-geo-pick-ok');
+    if (!btn) return { ok: false, why: '清单面板里没有「导入所选」' };
+    btn.click();
+    return { ok: true };
+  })()`);
+  check('目录导入先弹清单面板并确认后才入库', panel.ok, JSON.stringify(panel));
   await sleep(3000);
 
   /* 2) 名称标签默认不画：导入的 KML 里名字多半是文件名，全铺开没法看 */
