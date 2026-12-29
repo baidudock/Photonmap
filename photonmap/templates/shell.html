@@ -208,6 +208,9 @@
                         font-family: inherit; background: #1d242b; color: #e8eaed;
                         border: 1px solid #2f3740; border-radius: 4px; cursor: pointer; }
   #places-head button:hover { background: #262e37; }
+  /* 名称标签开关打开时的样子（与地图工具列的 .pm-tool-on 同一套配色） */
+  #places-head button.on { background: #1d4e86; border-color: #6ea8fe; color: #fff; }
+  #places-head button.on:hover { background: #245d9c; }
   #places-list { padding: 0 12px 10px; }
   /* 地点列表独立于设置面板，常驻在「统计」之上：自带 12px 内边距与顶部分隔线。
      padding 覆盖 .section 的 16px，才能和下面列表左边缘对齐。 */
@@ -752,7 +755,10 @@
   </div>
   <!-- 已导入的地理文件：独立于设置面板，常驻在「统计」之上。
        只列文件，不再放导入按钮 —— 导入入口统一在地图左上角工具列。 -->
-  <div class="section" id="places-head" hidden>地点 <span id="places-count">0</span></div>
+  <div class="section" id="places-head" hidden>地点 <span id="places-count">0</span>
+    <button type="button" id="geo-labels-toggle" hidden
+            title="显示/隐藏地图上各点的名称标签（默认隐藏）">名称</button>
+  </div>
   <div id="places-list"></div>
   <details class="stats-block" id="stats-block" data-native-migrated>
     <summary>统计</summary>

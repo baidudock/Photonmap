@@ -76,6 +76,12 @@
 - **左上角工具列** `.pm-map-tools`：所有地图小按钮（3D、照片/视频开关、导出、导入）都排在这一列里，按钮本身不绝对定位。**「导入」按钮排在「导出」下面**，两种模式都有（serve 模式交壳页面入库，静态导出模式临时画在地图上）。
   「定位」「清空」两个按钮已撤掉（清空会误伤导入图层，定位在侧栏点地点时本来就会做），但 **`geo.fit()` / `geo.clear()` 两个 API 必须留着** —— 四个引擎页收到 `photonmap:load-geofiles` 快照时是 `geo.clear(); geo.loadEntries(...)` 这样用的。
   **这一列的控件要同宽同高**：导出格式原来是个原生 `<select>`，下拉箭头加上「GeoJSON」字样实测有 81px 宽，而同列按钮只有 38px，比例全乱；现在换成一个 `.pm-tool pm-export-format` 小按钮，显示当前格式（KML / JSON），点一下轮换，完整格式名放在 title 里。`.pm-export-format` 只留 `min-width` 与居中，其余样式跟 `.pm-tool` 共用。
+- **名称标签默认不画，要看名字得自己打开**（2026-12-29 用户反馈「把照片和视频的名称也显示出来了，太乱」）：
+  导入的 KML 里 `<name>` 常常就是照片/视频的文件名（PhotonMap 自己导出的就是「2026-09-30 145921.mov」这种），一屏几百个文件名会把地图糊成一片。
+  - 图层开关：`layer.setLabelsVisible(bool)` / `layer.labelsVisible()`；**切换要重画**（标签画在图标里，不是另开一层 DOM），重画时逐项显隐状态照旧保留。
+  - 界面开关：地图工具列的「名称」按钮（`.pm-tool-labels`，打开时加 `.pm-tool-on`）+ 侧栏「地点」标题旁的「名称」按钮（`#geo-labels-toggle`）。**两边状态一致**：地图页每次回报地图项时带上 `{ labels: 开没开 }`（`onItems(items, state)` 的第二个参数），壳页面靠它回显。
+  - 协议：`photonmap:geo-control` 的 `action: 'labels'`（`visible`）。
+  - 单测 `tests/js/geo_import.test.mjs`；端到端 `tools/e2e_kml_folders.mjs`。
 - **视野导出**（serve 模式，`geo_import.js`）：工具列「导出」按钮把当前视野内已定位的照片/视频写成 KML / GeoJSON 下载，仅坐标与元数据（不含缩略图/媒体）。
   - 只在 `opts.live` 且模板传入 `getPhotos` 时才显示；四个模板都在 `Geo.mount` 里传 `live: LIVE` 和 `getPhotos: function () { return PHOTOS; }`。
   - **必须用 getter 现取 PHOTOS**：serve 轮询/切底图会整体替换 `PHOTOS`，挂载时缓存引用会导出旧数据。
@@ -134,6 +140,14 @@
 - **侧栏地点行显示文件名，不显示文件内部记的地名**：KML 的 `ExtendedData` 里存着导出时写的地名（「云和梯田.kml」里记的是「崇头镇」），那多半是用户改名前的旧名 —— 显示要跟着文件名走。`addPlace()` 给每条地点记 `name`（文件名去扩展名）供显示，`place` 字段仍留着旧地名，只在悬停提示里出现（「原记录地名：崇头镇」）。
 - 侧栏目录树：文件夹节点**可收起/展开**（状态存 localStorage，重绘后仍保持）、**可整个删除**（`remove-folder`，按显示路径匹配，导入副本移进回收站可恢复，磁盘原文件不动）；文件行带**归类下拉**与**移除**按钮。归类下拉要把当前分组补进选项：别处刚导入的分组此时还不在 `GEO_FOLDERS` 里，少了这一项浏览器会把选中值清空，看着像变成了「未分组」。
 - 侧栏目录树的层级按**显示路径**（`group.display`）还原，不是按 `rel`：分组在最外层，内层目录与文件名原样保留。
+- **侧栏目录树每一级都能整组隐藏**（2026-12-29 用户反馈「没有可以控制整个文件夹的隐藏按钮」）：
+  目录行、文件行、KML 内部 `<Folder>` 行、单点行都有显隐复选框。
+  - 协议：`photonmap:geo-control` 的 `action: 'group-visibility'`（`ids: [...]` + `visible`）——
+    侧栏算好哪些点位归这个目录，**按 id 一批下发**，地图页不必再对一遍路径规则；
+    `action: 'visibility'` 管单项，`action: 'folder-visibility'`（`owner` + `folder`）管 KML 内部文件夹。
+  - 侧栏算 id 的规则是 `geoIdsUnder(node)`：目录节点下所有文件的所有点位（**含子目录**），一个不漏一个不多；
+    单测 `tests/js/geo_group_visibility.test.mjs`，端到端 `tools/e2e_kml_folders.mjs`。
+  - 目录行的复选框靠 `renderFolderRow(dir, depth, body, extra)` 的第四个参数挂上去 —— **普通的地点树不传这个参数**，行为与从前一致。
 - **静态导出模式没有服务端**，`mount()` 的 `opts.persist` 为假时按钮就地解析文件、临时画在地图上（`persist: true` 由四个 serve 模板传入 —— 以前 google_maps.html 漏传，Google 引擎下的导入只临时生效，这一轮补上了）。
 - **改了 `templates/` 后要重启 serve 才生效**：`install_static_files()` 在启动时把资源复制到工作目录，运行中的服务不会自动同步。所以端口上留着的旧进程会用**旧前端**骗你 —— `tools/run_e2e.mjs` 现在开跑前会逐字节比对服务提供的 JS/CSS 与工作区模板，不一致直接拒绝开跑（2026-12-08 就是被孤儿进程骗了大半天，见 `tools/serve_fixed.py` 头部）。
 - **静态资源清单只有一份**：`exporters/html_base.STATIC_ASSETS` 与 `live.install_static_files()` 共用同一个常量，加新前端资源时只改这一处。

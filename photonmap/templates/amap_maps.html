@@ -332,7 +332,11 @@ window._pmOnAMapReady = function () {
     },
     /* 导入的地点列表交给壳页面显示在左侧栏 */
     onPlaces: function (places) { postToParent({ type: 'photonmap:places', places: places }); },
-    onItems: function (items) { postToParent({ type: 'photonmap:geo-items', items: items }); },
+    onItems: function (items, state) {
+    /* 第二个参数带名称标签的开关状态，侧栏的按钮靠它回显 */
+    postToParent({ type: 'photonmap:geo-items', items: items,
+                  labels: !!(state && state.labels) });
+  },
     /* 桌面窗口里导出交给壳页面写盘，避免浏览器下载被静默取消 */
     onSaveExport: function (info) { postToParent({ type: 'photonmap:export-file', info: info }); }
   });

@@ -735,6 +735,56 @@ test('layer: 缺 convert 时明确报错', () => {
   assert.throws(() => Geo.createLayer(fakeAdapter(), {}), /convert/);
 });
 
+/* 名称标签：导入的 KML 里 <name> 常常就是照片/视频的文件名
+   （PhotonMap 自己导出的就是「2026-09-30 145921.mov」这种），
+   一屏铺开几百个文件名没法看 —— 所以默认不画，需要时再打开。 */
+
+test('layer: 名称标签默认不画', () => {
+  const adapter = fakeAdapter();
+  const layer = Geo.createLayer(adapter, { convert: (l, o) => ({ lat: l, lon: o }), system: 'wgs84' });
+  layer.addFeatures([
+    { type: 'point', coords: [[1, 2]], name: '2026-09-30 145921.mov', style: {}, sourceSystem: 'wgs84' }
+  ]);
+  const points = adapter.calls.filter((c) => c[0] === 'point');
+  assert.equal(points.length, 1);
+  assert.equal(points[0][4], '', '默认不该画名称标签');
+  assert.equal(layer.labelsVisible(), false);
+});
+
+test('layer: 打开名称标签会重画并带上名字，再关掉又去掉', () => {
+  const adapter = fakeAdapter();
+  const layer = Geo.createLayer(adapter, { convert: (l, o) => ({ lat: l, lon: o }), system: 'wgs84' });
+  layer.addFeatures([
+    { type: 'point', coords: [[1, 2]], name: '西湖', style: {}, sourceSystem: 'wgs84' }
+  ]);
+  layer.setLabelsVisible(true);
+  let points = adapter.calls.filter((c) => c[0] === 'point');
+  assert.equal(points.length, 2, '打开标签要重画一遍');
+  assert.equal(points[1][4], '西湖');
+  assert.equal(layer.labelsVisible(), true);
+
+  layer.setLabelsVisible(false);
+  points = adapter.calls.filter((c) => c[0] === 'point');
+  assert.equal(points.length, 3);
+  assert.equal(points[2][4], '');
+  assert.equal(layer.labelsVisible(), false);
+});
+
+test('layer: 切换名称标签时保留逐项显隐状态', () => {
+  const adapter = fakeAdapter();
+  const layer = Geo.createLayer(adapter, { convert: (l, o) => ({ lat: l, lon: o }), system: 'wgs84' });
+  layer.addFeatures([
+    { type: 'point', coords: [[1, 2]], name: '甲', style: {}, sourceSystem: 'wgs84' },
+    { type: 'point', coords: [[3, 4]], name: '乙', style: {}, sourceSystem: 'wgs84' }
+  ]);
+  const ids = layer.items().map((it) => it.id);
+  layer.setItemVisible(ids[0], false);
+  layer.setLabelsVisible(true);
+  const live = layer.items();
+  assert.equal(live[0].visible, false, '藏起来的那一项不该因为重画又冒出来');
+  assert.equal(live[1].visible, true);
+});
+
 /* 极简 DOM 桩：够 mount() 把工具条、按钮、信息条建出来并跑一遍导入流程 */
 function fakeDom() {
   function El(tag) {
@@ -908,8 +958,89 @@ test('mount: options.sourceSystem 能指定导入文件的源基准', async () =
   }
 });
 
-/* ---------------- 视野导出 ---------------- */
+test('mount: 工具列里有「名称」开关，点一下才画标签', async () => {
+  const El = fakeDom();
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: (tag) => new El(tag) };
+  try {
+    const adapter = fakeAdapter();
+    const container = new El('div');
+    const geo = Geo.mount(container, adapter, {
+      convert: (l, o) => ({ lat: l, lon: o }),
+      system: 'wgs84'
+    });
+    const tools = container.querySelector('.pm-map-tools');
+    const button = tools.children.find((c) => c.className.indexOf('pm-tool-labels') >= 0);
+    assert.ok(button, '工具列里应该有「名称」开关');
+    assert.equal(button.textContent, '名称');
 
+    const kml = '<kml><Placemark><name>点</name><Point><coordinates>120.5,30.5</coordinates></Point></Placemark></kml>';
+    await geo.addFiles([fakeFile('a.kml', kml)]);
+    assert.equal(adapter.calls.filter((c) => c[0] === 'point')[0][4], '',
+      '导入后默认不画名称');
+
+    button.click();
+    const points = adapter.calls.filter((c) => c[0] === 'point');
+    assert.equal(points[points.length - 1][4], '点', '点一下开关就该画出名字');
+    assert.ok(button.className.indexOf('pm-tool-on') >= 0, '打开后按钮应当点亮');
+  } finally {
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+test('mount: control 的 labels 动作能开关名称标签', async () => {
+  const El = fakeDom();
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: (tag) => new El(tag) };
+  try {
+    const adapter = fakeAdapter();
+    const container = new El('div');
+    const geo = Geo.mount(container, adapter, {
+      convert: (l, o) => ({ lat: l, lon: o }),
+      system: 'wgs84'
+    });
+    const kml = '<kml><Placemark><name>点</name><Point><coordinates>120.5,30.5</coordinates></Point></Placemark></kml>';
+    await geo.addFiles([fakeFile('a.kml', kml)]);
+    geo.control({ type: 'photonmap:geo-control', action: 'labels', visible: true });
+    let points = adapter.calls.filter((c) => c[0] === 'point');
+    assert.equal(points[points.length - 1][4], '点');
+    geo.control({ type: 'photonmap:geo-control', action: 'labels', visible: false });
+    points = adapter.calls.filter((c) => c[0] === 'point');
+    assert.equal(points[points.length - 1][4], '');
+  } finally {
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+test('mount: control 的 group-visibility 能按 id 一批隐藏', async () => {
+  const El = fakeDom();
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: (tag) => new El(tag) };
+  try {
+    const adapter = fakeAdapter();
+    const container = new El('div');
+    const geo = Geo.mount(container, adapter, {
+      convert: (l, o) => ({ lat: l, lon: o }),
+      system: 'wgs84'
+    });
+    const kml = '<kml><Placemark><name>点</name><Point><coordinates>120.5,30.5</coordinates></Point></Placemark></kml>';
+    await geo.addFiles([fakeFile('a.kml', kml), fakeFile('b.kml', kml)]);
+    const ids = geo.geoItems().map((it) => it.id);
+    assert.equal(ids.length, 2);
+    geo.control({ type: 'photonmap:geo-control', action: 'group-visibility',
+                  ids: [ids[0]], visible: false });
+    const live = geo.layer.items();
+    assert.equal(live[0].visible, false, '名单里的那一个要藏起来');
+    assert.equal(live[1].visible, true, '名单外的不能跟着藏');
+  } finally {
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+/* ---------------- 视野导出 ---------------- */
 test('视野导出: viewportBounds 由容器角点取范围', () => {
   const bounds = Geo.viewportBounds({
     container: { clientWidth: 800, clientHeight: 600 },
@@ -1562,7 +1693,13 @@ test('geoPinHtml: 颜色与名称标签进 DOM，名字做 HTML 转义', () => {
 
 test('layer: 名称标签传给 createGeoPoint，缺名时不传', () => {
   const adapter = fakeAdapter();
-  const layer = Geo.createLayer(adapter, { convert: (l, o) => ({ lat: l, lon: o }), system: 'wgs84' });
+  /* 名称标签默认不画（导入的 KML 里名字多半是文件名），
+     这里显式打开，验的是「开了以后名字怎么传给引擎」。 */
+  const layer = Geo.createLayer(adapter, {
+    convert: (l, o) => ({ lat: l, lon: o }),
+    system: 'wgs84',
+    showLabels: true
+  });
   layer.addFeatures([
     { type: 'point', coords: [[30, 120]], name: '画作 A', style: {}, sourceSystem: 'wgs84' },
     { type: 'point', coords: [[31, 121]], name: '', style: {}, sourceSystem: 'wgs84' }

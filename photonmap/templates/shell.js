@@ -601,6 +601,15 @@ function gotoPoint(lat, lon, zoom) {
 const placesHead = document.getElementById('places-head');
 const placesCount = document.getElementById('places-count');
 const placesList = document.getElementById('places-list');
+/* 名称标签开关：地图页默认不画名字，这里与地图页同步同一个状态 */
+const geoLabelsToggle = document.getElementById('geo-labels-toggle');
+if (geoLabelsToggle) {
+  geoLabelsToggle.addEventListener('click', function () {
+    GEO_LABELS = !GEO_LABELS;
+    paintGeoLabelsToggle();
+    postToFrame({ type: 'photonmap:geo-control', action: 'labels', visible: GEO_LABELS });
+  });
+}
 let GEO_PLACES = [];
 let GEO_FOLDERS = [];
 /* 上一次发给 iframe 的地理文件指纹。轮询每 2 秒拉一次注册表，
@@ -1001,7 +1010,7 @@ function renderFolderNode(node, container, depth) {
   });
 }
 
-function renderFolderRow(dir, depth, body) {
+function renderFolderRow(dir, depth, body, extra) {
   const row = document.createElement('div');
   row.className = 'place-folder-row';
   row.style.paddingLeft = (depth * 12 + 4) + 'px';
@@ -1033,6 +1042,9 @@ function renderFolderRow(dir, depth, body) {
   }
   paintToggle();
   row.appendChild(toggle);
+
+  /* 额外控件（地图项树的整组显隐开关）：普通地点树不传，行为与从前一致 */
+  if (extra) row.appendChild(extra);
 
   row.appendChild(renderRemoveFolderButton(dir));
   return row;
@@ -1180,6 +1192,8 @@ function renderRemoveButton(group) {
 
 function renderPlaces(places) {
   GEO_PLACES = Array.isArray(places) ? places.slice() : [];
+  /* 老协议（只有地点、没有地图项）没有名称标签这一说，开关藏起来 */
+  if (geoLabelsToggle) geoLabelsToggle.hidden = true;
   placesList.textContent = '';
   const list = GEO_PLACES.filter(function (p) {
     return p && isFinite(Number(p.lat)) && isFinite(Number(p.lon));
@@ -1221,9 +1235,52 @@ function renderPlaces(places) {
    这里由地图 iframe 的 onItems 协议驱动，只增不改既有的 places 树；
    老 iframe 不发 geo-items 时侧栏照旧走 renderPlaces。 */
 let GEO_ITEMS = [];
+/* 地图上各点的名称标签：默认不显示。导入的 KML 里 <name> 常常就是文件名，
+   几百个点铺开名字没法看；需要时用侧栏或地图工具列的「名称」按钮打开。 */
+let GEO_LABELS = false;
 
 function geoItemKey(item) {
   return item.path || item.rel || item.owner || '未命名';
+}
+
+/* 按 id 找地图项：整组显隐开关要算「这一组现在是不是都开着」 */
+function geoItemById(id) {
+  for (let i = 0; i < GEO_ITEMS.length; i++) {
+    if (GEO_ITEMS[i].id === id) return GEO_ITEMS[i];
+  }
+  return null;
+}
+
+/* 一个目录节点下面所有文件的全部点位 id：目录树的整组显隐按这个批量下发 */
+function geoIdsUnder(node) {
+  const ids = [];
+  node.files.forEach(function (group) {
+    group.items.forEach(function (item) { ids.push(item.id); });
+  });
+  node.dirs.forEach(function (dir) {
+    geoIdsUnder(dir).forEach(function (id) { ids.push(id); });
+  });
+  return ids;
+}
+
+/* 一组点位一起显示/隐藏：本地状态先改，再通知地图页 */
+function applyGeoGroupVisible(ids, visible) {
+  const idSet = new Set(ids);
+  GEO_ITEMS.forEach(function (item) {
+    if (idSet.has(item.id)) item.visible = visible;
+  });
+  postToFrame({ type: 'photonmap:geo-control', action: 'group-visibility',
+                ids: ids, visible: visible });
+  renderGeoItems(GEO_ITEMS);
+}
+
+/* 名称标签开关的按钮状态：与地图页回报的状态保持一致 */
+function paintGeoLabelsToggle() {
+  if (!geoLabelsToggle) return;
+  geoLabelsToggle.hidden = !GEO_ITEMS.length;
+  geoLabelsToggle.textContent = GEO_LABELS ? '名称 ✓' : '名称';
+  geoLabelsToggle.className = GEO_LABELS ? 'on' : '';
+  geoLabelsToggle.title = (GEO_LABELS ? '隐藏' : '显示') + '地图上各点的名称标签';
 }
 
 function geoItemVisibleInFolder(group, folder) {
@@ -1246,8 +1303,11 @@ function makeGeoCheck(checked, title, onChange) {
   return label;
 }
 
-function renderGeoItems(items) {
+function renderGeoItems(items, state) {
   GEO_ITEMS = Array.isArray(items) ? items.slice() : [];
+  /* 地图页每次回报地图项都带上名称标签的开关状态 */
+  if (state && typeof state.labels === 'boolean') GEO_LABELS = state.labels;
+  paintGeoLabelsToggle();
   placesList.textContent = '';
   const list = GEO_ITEMS.filter(function (p) {
     return p && isFinite(Number(p.lat)) && isFinite(Number(p.lon));
@@ -1309,10 +1369,23 @@ function renderGeoDirNode(node, container, depth) {
     body.className = 'place-folder-body';
     body.hidden = isCollapsed(dir.path);
     renderGeoDirNode(dir, body, depth + 1);
-    container.appendChild(renderFolderRow(dir, depth, body));
+    container.appendChild(renderGeoDirRow(dir, depth, body));
     container.appendChild(body);
   });
   node.files.forEach(function (group) { renderGeoFileRow(group, container, depth + 1); });
+}
+
+/* 目录树里的文件夹行：收起/展开、删除之外，再加一个「整组显隐」开关 ——
+   隐藏这个文件夹（含子目录）里的全部地图项。 */
+function renderGeoDirRow(dir, depth, body) {
+  const ids = geoIdsUnder(dir);
+  const check = makeGeoCheck(ids.every(function (id) {
+    const item = geoItemById(id);
+    return !item || item.visible !== false;
+  }), '勾选显示、取消隐藏文件夹「' + dir.name + '」里的全部地图项', function (visible) {
+    applyGeoGroupVisible(ids, visible);
+  });
+  return renderFolderRow(dir, depth, body, check);
 }
 
 function renderGeoFileRow(group, container, depth) {
@@ -1324,6 +1397,15 @@ function renderGeoFileRow(group, container, depth) {
   name.textContent = group.file;
   name.title = group.path || group.rel || group.file;
   row.appendChild(name);
+
+  /* 整个文件一起显示/隐藏 */
+  const ids = group.items.map(function (item) { return item.id; });
+  row.appendChild(makeGeoCheck(ids.every(function (id) {
+    const item = geoItemById(id);
+    return !item || item.visible !== false;
+  }), '勾选显示、取消隐藏「' + group.file + '」里的全部地图项', function (visible) {
+    applyGeoGroupVisible(ids, visible);
+  }));
 
   const fit = document.createElement('button');
   fit.type = 'button';
@@ -4182,7 +4264,7 @@ window.addEventListener('message', function (event) {
   }
   /* 新版：按 KML 内部 Folder 分组的地图项列表（含显隐状态） */
   if (data.type === 'photonmap:geo-items') {
-    renderGeoItems(data.items);
+    renderGeoItems(data.items, { labels: data.labels });
     return;
   }
   /* iframe 确认收到了地理文件快照：这时才把指纹记下来，

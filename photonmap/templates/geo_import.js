@@ -991,7 +991,10 @@
     var system = opts.system || 'wgs84';
     var items = [];
     var nextId = 1;
-    var showLabels = opts.showLabels !== false;
+    /* 名称标签默认**不画**：导入的 KML 里 <name> 常常就是照片/视频的文件名
+       （PhotonMap 自己导出的 KML 就是这样），几百个点全铺名字会把地图糊成一片。
+       需要时用图层 API 或地图工具列的「名称」按钮打开。 */
+    var showLabels = opts.showLabels === true;
 
     function mapCoords(coords, target, source) {
       var out = [];
@@ -1153,6 +1156,27 @@
           count++;
         }
         return count;
+      },
+      /* 名称标签总开关：开 → 每个点旁边画出名字；关 → 只留图钉。
+         切换要重画（标签是画在图标里的，不是另开一层 DOM），
+         重画时逐项的显隐状态照旧保留。 */
+      setLabelsVisible: function (visible) {
+        var next = !!visible;
+        if (next === showLabels) return items.length;
+        showLabels = next;
+        for (var i = 0; i < items.length; i++) {
+          var item = items[i];
+          var wasVisible = item.visible !== false;
+          if (item.handle) adapter.removeGeo(item.handle);
+          item.handle = null;
+          draw(item);
+          applyVisible(item, wasVisible);
+        }
+        return items.length;
+      },
+      /* 当前是不是在画名称标签 */
+      labelsVisible: function () {
+        return showLabels;
       },
       items: function () {
         return items.slice();
@@ -1533,6 +1557,8 @@
     var layer = createLayer(adapter, {
       convert: opts.convert,
       system: opts.system,
+      /* 名称标签默认关闭（导入的 KML 里名字多半是文件名，全铺开没法看） */
+      showLabels: opts.showLabels === true,
       onSelect: function (feature) { showInfo(feature); }
     });
 
@@ -1667,6 +1693,31 @@
     makeButton('导入', '导入 KML / KMZ / GPX / GeoJSON：选文件就导入选中的那些，选文件夹就整个文件夹连子目录一起收',
       function () { importInput.click(); });
 
+    /* 名称标签开关：导入的 KML 里点位名常常就是文件名（PhotonMap 自己导出的
+       就是这样），一屏铺开几百个文件名没法看 —— 所以默认不画名字，
+       需要时点这个按钮打开。侧栏也有同一个开关，两边状态一致。 */
+    var labelsOn = !!opts.showLabels;
+    var labelsButton = makeButton('名称',
+      (labelsOn ? '隐藏' : '显示') + '地图上各点的名称标签',
+      function () {
+        setLabels(!labelsOn);
+      });
+
+    /* 只改按钮的样子，不发消息 —— 状态同步由调用方决定。 */
+    function paintLabelsButton() {
+      labelsButton.className = 'pm-tool pm-tool-labels' + (labelsOn ? ' pm-tool-on' : '');
+      labelsButton.title = (labelsOn ? '隐藏' : '显示') + '地图上各点的名称标签';
+    }
+
+    function setLabels(on) {
+      labelsOn = !!on;
+      layer.setLabelsVisible(labelsOn);
+      paintLabelsButton();
+      emitItems();
+    }
+
+    paintLabelsButton();
+
     /* 底部信息条：点开要素时显示名称与描述。
        内容一律走 textContent —— 导入的文件来自互联网，当不可信数据处理。 */
     var info = document.createElement('div');
@@ -1722,7 +1773,8 @@
 
     function emitItems() {
       if (typeof opts.onItems === 'function') {
-        opts.onItems(geoItems.slice());
+        /* 第二个参数带当前状态：名称标签开没开。侧栏的开关按钮靠它回显。 */
+        opts.onItems(geoItems.slice(), { labels: layer.labelsVisible() });
       }
     }
 
@@ -1994,6 +2046,17 @@
         layer.setItemVisible(data.id, data.visible !== false);
       } else if (data.action === 'folder-visibility') {
         layer.setFolderVisible(data.owner || '', data.folder || '', data.visible !== false);
+      } else if (data.action === 'group-visibility') {
+        /* 侧栏目录树里的一个文件夹（含子目录）：那边已经算清了哪些点位归它，
+           直接按 id 一批一批设，不必两边再对一遍路径规则。 */
+        var ids = data.ids || [];
+        for (var g = 0; g < ids.length; g++) {
+          layer.setItemVisible(ids[g], data.visible !== false);
+        }
+      } else if (data.action === 'labels') {
+        labelsOn = data.visible !== false;
+        layer.setLabelsVisible(labelsOn);
+        paintLabelsButton();
       } else if (data.action === 'fit') {
         layer.fitOwner(data.owner || '', data.folder || '');
         return;
