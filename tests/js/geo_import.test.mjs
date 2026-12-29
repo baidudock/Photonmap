@@ -610,8 +610,8 @@ function fakeAdapter() {
   return {
     calls,
     handlers,
-    createGeoPoint: (lat, lon, style, onClick) => {
-      calls.push(['point', lat, lon, style]);
+    createGeoPoint: (lat, lon, style, onClick, label) => {
+      calls.push(['point', lat, lon, style, label]);
       handlers.onClick = onClick;
       return { kind: 'point', lat, lon, onClick };
     },
@@ -625,7 +625,8 @@ function fakeAdapter() {
     },
     removeGeo: (handle) => calls.push(['remove', handle.kind]),
     fitBounds: (a, b, c, d) => calls.push(['fit', a, b, c, d]),
-    setGeoVisible: (v) => calls.push(['visible', v])
+    setGeoVisible: (v) => calls.push(['visible', v]),
+    setGeoItemVisible: (handle, v) => calls.push(['visible', v])
   };
 }
 
@@ -1524,6 +1525,127 @@ test('地点的显示名取文件名，不取文件内部记的旧地名', async
     assert.equal(place.name, '云和梯田');
     /* 文件内部记的旧地名仍留着，只是不再当显示名 */
     assert.equal(place.place, '崇头镇');
+  } finally {
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+/* ---------------- KML 分组树、名称标签与显隐开关（方案 1） ---------------- */
+
+test('kml: 保留内部 Folder 层级（含嵌套、中文名与文档顺序）', () => {
+  const kml = `<kml><Document>
+    <Placemark><name>直属点</name><Point><coordinates>1,2</coordinates></Point></Placemark>
+    <Folder><name>1. 荷兰早期</name>
+      <Placemark><name>老教堂塔</name><Point><coordinates>3,4</coordinates></Point></Placemark>
+      <Folder><name>子时期</name>
+        <Placemark><name>风车</name><Point><coordinates>5,6</coordinates></Point></Placemark>
+      </Folder>
+    </Folder>
+    <Folder><name>2. 巴黎时期</name>
+      <Placemark><name>麦田群鸦</name><Point><coordinates>7,8</coordinates></Point></Placemark>
+    </Folder>
+  </Document></kml>`;
+  const fs = Geo.parseKml(kml);
+  assert.deepEqual(fs.map((f) => f.name), ['直属点', '老教堂塔', '风车', '麦田群鸦']);
+  assert.deepEqual(fs.map((f) => f.folder), ['', '1. 荷兰早期', '1. 荷兰早期/子时期', '2. 巴黎时期']);
+});
+
+test('geoPinHtml: 颜色与名称标签进 DOM，名字做 HTML 转义', () => {
+  const html = Geo.geoPinHtml({ color: '#9a572b' }, '<img src=x onerror=1> & 麦田');
+  assert.ok(html.includes('background:#9a572b'));
+  assert.ok(html.includes('pm-geo-label'));
+  assert.ok(!html.includes('<img'));
+  assert.ok(html.includes('&lt;img'));
+  assert.ok(html.includes('&amp; 麦田'));
+});
+
+test('layer: 名称标签传给 createGeoPoint，缺名时不传', () => {
+  const adapter = fakeAdapter();
+  const layer = Geo.createLayer(adapter, { convert: (l, o) => ({ lat: l, lon: o }), system: 'wgs84' });
+  layer.addFeatures([
+    { type: 'point', coords: [[30, 120]], name: '画作 A', style: {}, sourceSystem: 'wgs84' },
+    { type: 'point', coords: [[31, 121]], name: '', style: {}, sourceSystem: 'wgs84' }
+  ]);
+  const points = adapter.calls.filter((c) => c[0] === 'point');
+  assert.equal(points[0][4], '画作 A');
+  assert.equal(points[1][4], '');
+});
+
+test('layer: 单项与按文件夹显隐、按 id 或 owner 定视野', () => {
+  const adapter = fakeAdapter();
+  const layer = Geo.createLayer(adapter, { convert: (l, o) => ({ lat: l, lon: o }), system: 'wgs84' });
+  layer.addFeatures([
+    { type: 'point', coords: [[10, 20]], name: 'A', folder: '荷兰/早期', style: {}, sourceSystem: 'wgs84' },
+    { type: 'point', coords: [[11, 21]], name: 'B', folder: '荷兰/早期/子期', style: {}, sourceSystem: 'wgs84' },
+    { type: 'point', coords: [[30, 40]], name: 'C', folder: '巴黎', style: {}, sourceSystem: 'wgs84' }
+  ], 'a.kml');
+  const ids = layer.items().map((it) => it.id);
+  assert.equal(layer.setItemVisible(ids[0], false), true);
+  assert.equal(layer.items()[0].visible, false);
+  assert.deepEqual(adapter.calls.find((c) => c[0] === 'visible'), ['visible', false]);
+
+  assert.equal(layer.setFolderVisible('a.kml', '荷兰', false), 2);
+  assert.equal(layer.items()[1].visible, false);
+  assert.equal(layer.items()[2].visible, true);
+
+  layer.fitOwner('a.kml', '巴黎');
+  assert.deepEqual(adapter.calls.filter((c) => c[0] === 'fit').pop().slice(1), [30, 40, 30, 40]);
+  layer.fitIds([ids[0], ids[1]]);
+  assert.deepEqual(adapter.calls.filter((c) => c[0] === 'fit').pop().slice(1), [10, 20, 11, 21]);
+});
+
+test('mount: onItems 回报 KML Folder 与要素，显隐控制回传状态', async () => {
+  const El = fakeDom();
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: (tag) => new El(tag) };
+  try {
+    const adapter = fakeAdapter();
+    const emitted = [];
+    const geo = Geo.mount(new El('div'), adapter, {
+      convert: (l, o) => ({ lat: l, lon: o }), system: 'wgs84',
+      onItems: (items) => emitted.push(items)
+    });
+    const kml = `<kml><Document><Folder><name>1. 荷兰早期</name>
+      <Placemark><name>老教堂塔</name><Point><coordinates>5.5,51.4</coordinates></Point></Placemark>
+      <Placemark><name>风车</name><Point><coordinates>5.6,51.5</coordinates></Point></Placemark>
+    </Folder></Document></kml>`;
+    const res = await geo.addFiles([fakeFile('梵高.kml', kml)]);
+    assert.equal(res.added, 2);
+    const items = emitted[emitted.length - 1];
+    assert.equal(items.length, 2);
+    assert.equal(items[0].name, '老教堂塔');
+    assert.equal(items[0].kmlFolder, '1. 荷兰早期');
+    assert.equal(items[0].visible, true);
+    assert.ok(adapter.calls.some((c) => c[0] === 'fit'), '主动导入后视野应移到这批要素');
+
+    geo.control({ action: 'visibility', id: items[0].id, visible: false });
+    assert.equal(geo.geoItems()[0].visible, false);
+    assert.equal(emitted[emitted.length - 1][0].visible, false);
+
+    geo.control({ action: 'folder-visibility', owner: items[0].owner, folder: '1. 荷兰早期', visible: false });
+    assert.ok(geo.geoItems().every((it) => !it.visible));
+    geo.control({ action: 'visibility', id: items[0].id, visible: true });
+    assert.equal(geo.geoItems()[0].visible, true);
+    assert.equal(geo.geoItems()[1].visible, false);
+  } finally {
+    if (savedDocument === undefined) delete globalThis.document;
+    else globalThis.document = savedDocument;
+  }
+});
+
+test('mount: autoFitOnImport 为 false 时不改视野（老调用方语义）', async () => {
+  const El = fakeDom();
+  const savedDocument = globalThis.document;
+  globalThis.document = { createElement: (tag) => new El(tag) };
+  try {
+    const adapter = fakeAdapter();
+    const geo = Geo.mount(new El('div'), adapter, {
+      convert: (l, o) => ({ lat: l, lon: o }), system: 'wgs84', autoFitOnImport: false
+    });
+    const kml = '<kml><Placemark><Point><coordinates>1,2</coordinates></Point></Placemark></kml>';
+    await geo.addFiles([fakeFile('a.kml', kml)]);
+    assert.equal(adapter.calls.filter((c) => c[0] === 'fit').length, 0);
   } finally {
     if (savedDocument === undefined) delete globalThis.document;
     else globalThis.document = savedDocument;

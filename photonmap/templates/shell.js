@@ -1214,6 +1214,234 @@ function renderPlaces(places) {
   loose.forEach(function (group) { renderFileRow(group, placesList, 0); });
 }
 
+/* ---------------- 地图项（KML 内部 Folder + 单项显隐） ----------------
+   参考地图导入 KML 后按创作时期分文件夹、可勾选隐藏地图项。
+   这里由地图 iframe 的 onItems 协议驱动，只增不改既有的 places 树；
+   老 iframe 不发 geo-items 时侧栏照旧走 renderPlaces。 */
+let GEO_ITEMS = [];
+
+function geoItemKey(item) {
+  return item.path || item.rel || item.owner || '未命名';
+}
+
+function geoItemVisibleInFolder(group, folder) {
+  return group.items.every(function (item) {
+    const f = String(item.kmlFolder || '');
+    if (folder && f !== folder && f.indexOf(folder + '/') !== 0) return true;
+    return item.visible !== false;
+  });
+}
+
+function makeGeoCheck(checked, title, onChange) {
+  const label = document.createElement('label');
+  label.className = 'geo-item-check';
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.checked = checked;
+  input.title = title;
+  input.addEventListener('change', function () { onChange(input.checked); });
+  label.appendChild(input);
+  return label;
+}
+
+function renderGeoItems(items) {
+  GEO_ITEMS = Array.isArray(items) ? items.slice() : [];
+  placesList.textContent = '';
+  const list = GEO_ITEMS.filter(function (p) {
+    return p && isFinite(Number(p.lat)) && isFinite(Number(p.lon));
+  });
+  placesHead.hidden = !list.length;
+  placesCount.textContent = String(list.length);
+  if (!list.length) return;
+
+  const byFile = new Map();
+  list.forEach(function (item) {
+    const key = geoItemKey(item);
+    let group = byFile.get(key);
+    if (!group) {
+      const relName = String(item.rel || '').split('/').pop();
+      const displayName = relName || String(item.path || item.owner || '').split(/[\\/]/).pop() || '未命名';
+      group = {
+        file: displayName,
+        rel: String(item.rel || ''),
+        display: String(item.display || item.rel || ''),
+        path: String(item.path || ''),
+        folder: '',
+        source: String(item.source || ''),
+        key: key,
+        items: []
+      };
+      byFile.set(key, group);
+    }
+    group.items.push(item);
+  });
+
+  /* 先按导入时的目录层级建树（分组/子目录/文件），保留既有的折叠与删除；
+     每个文件行下面再展开 KML 内部 <Folder> 与地点显隐开关。 */
+  const root = { name: '', path: '', dirs: new Map(), files: [] };
+  const loose = [];
+  byFile.forEach(function (group) {
+    const segments = String(group.display || '').split('/').filter(Boolean);
+    if (segments.length > 1) {
+      let node = root;
+      for (let i = 0; i < segments.length - 1; i++) {
+        const seg = segments[i];
+        if (!node.dirs.has(seg)) {
+          const childPath = node.path ? node.path + '/' + seg : seg;
+          node.dirs.set(seg, { name: seg, path: childPath, dirs: new Map(), files: [] });
+        }
+        node = node.dirs.get(seg);
+      }
+      node.files.push(group);
+    } else {
+      loose.push(group);
+    }
+  });
+  renderGeoDirNode(root, placesList, 0);
+  loose.forEach(function (group) { renderGeoFileRow(group, placesList, 0); });
+}
+
+function renderGeoDirNode(node, container, depth) {
+  node.dirs.forEach(function (dir, name) {
+    const body = document.createElement('div');
+    body.className = 'place-folder-body';
+    body.hidden = isCollapsed(dir.path);
+    renderGeoDirNode(dir, body, depth + 1);
+    container.appendChild(renderFolderRow(dir, depth, body));
+    container.appendChild(body);
+  });
+  node.files.forEach(function (group) { renderGeoFileRow(group, container, depth + 1); });
+}
+
+function renderGeoFileRow(group, container, depth) {
+  const row = document.createElement('div');
+  row.className = 'place-file-row';
+  row.style.paddingLeft = (depth * 12 + 4) + 'px';
+  const name = document.createElement('span');
+  name.className = 'place-file';
+  name.textContent = group.file;
+  name.title = group.path || group.rel || group.file;
+  row.appendChild(name);
+
+  const fit = document.createElement('button');
+  fit.type = 'button';
+  fit.className = 'geo-item-fit';
+  fit.textContent = '定位';
+  fit.title = '把地图视野移到这个文件的所有点位';
+  fit.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    postToFrame({ type: 'photonmap:geo-control', action: 'fit', owner: group.key });
+  });
+  row.appendChild(fit);
+
+  if (group.path) {
+    row.appendChild(renderMoveSelect(group));
+    row.appendChild(renderRemoveButton(group));
+  }
+  container.appendChild(row);
+
+  /* KML 内部 <Folder> 层级：没有 folder 名的要素直接列在文件行下面 */
+  const root = { name: '', path: '', dirs: new Map(), items: [] };
+  group.items.forEach(function (item) {
+    const parts = String(item.kmlFolder || '').split('/').filter(Boolean);
+    let node = root;
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i];
+      if (!node.dirs.has(seg)) {
+        const childPath = node.path ? node.path + '/' + seg : seg;
+        node.dirs.set(seg, { name: seg, path: childPath, dirs: new Map(), items: [] });
+      }
+      node = node.dirs.get(seg);
+    }
+    node.items.push(item);
+  });
+  renderGeoFolderNode(root, container, depth, group.key);
+}
+
+function renderGeoFolderNode(node, container, depth, fileKey) {
+  node.dirs.forEach(function (dir, name) {
+    const body = document.createElement('div');
+    body.className = 'place-folder-body';
+    const collapseKey = 'kml:' + fileKey + ':' + dir.path;
+    body.hidden = isCollapsed(collapseKey);
+    renderGeoFolderNode(dir, body, depth + 1, fileKey);
+    container.appendChild(renderGeoFolderRow(dir, body, collapseKey, depth, fileKey));
+    container.appendChild(body);
+  });
+  node.items.forEach(function (item) { renderGeoItemRow(item, container, depth); });
+}
+
+function renderGeoFolderRow(dir, body, collapseKey, depth, fileKey) {
+  const row = document.createElement('div');
+  row.className = 'place-folder-row';
+  row.style.paddingLeft = (depth * 12 + 4) + 'px';
+
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'place-toggle';
+  const caret = document.createElement('span');
+  caret.className = 'place-toggle-caret';
+  const label = document.createElement('span');
+  label.className = 'place-toggle-name';
+  label.textContent = dir.name;
+  label.title = dir.path;
+  toggle.appendChild(caret);
+  toggle.appendChild(label);
+  function paintToggle() {
+    caret.textContent = body.hidden ? '▶' : '▼';
+    toggle.title = (body.hidden ? '展开' : '收起') + '「' + dir.name + '」';
+    toggle.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
+  }
+  toggle.addEventListener('click', function (ev) {
+    ev.stopPropagation();
+    body.hidden = !body.hidden;
+    setCollapsed(collapseKey, body.hidden);
+    paintToggle();
+  });
+  paintToggle();
+  row.appendChild(toggle);
+
+  const group = { items: GEO_ITEMS.filter(function (item) {
+    if (geoItemKey(item) !== fileKey) return false;
+    const f = String(item.kmlFolder || '');
+    return f === dir.path || f.indexOf(dir.path + '/') === 0;
+  }) };
+  row.appendChild(makeGeoCheck(geoItemVisibleInFolder(group, dir.path),
+    '勾选显示、取消隐藏「' + dir.name + '」整组地图项', function (visible) {
+      GEO_ITEMS.forEach(function (item) {
+        if (geoItemKey(item) !== fileKey) return;
+        const f = String(item.kmlFolder || '');
+        if (f === dir.path || f.indexOf(dir.path + '/') === 0) item.visible = visible;
+      });
+      postToFrame({ type: 'photonmap:geo-control', action: 'folder-visibility',
+                    owner: fileKey, folder: dir.path, visible: visible });
+      renderGeoItems(GEO_ITEMS);
+    }));
+  return row;
+}
+
+function renderGeoItemRow(item, container, depth) {
+  const hit = document.createElement('div');
+  hit.className = 'place-hit geo-item-row';
+  hit.style.paddingLeft = (depth * 12 + 20) + 'px';
+  hit.appendChild(makeGeoCheck(item.visible !== false,
+    '勾选显示、取消隐藏「' + (item.name || '未命名') + '」', function (visible) {
+      item.visible = visible;
+      postToFrame({ type: 'photonmap:geo-control', action: 'visibility',
+                    id: item.id, visible: visible });
+      renderGeoItems(GEO_ITEMS);
+    }));
+  const label = document.createElement('span');
+  label.className = 'geo-item-name';
+  label.textContent = item.name || '（未命名）';
+  label.title = item.name ? '跳到此处：' + item.name : '跳到此处';
+  label.addEventListener('click', function () {
+    gotoPoint(Number(item.lat), Number(item.lon), 16);
+  });
+  hit.appendChild(label);
+  container.appendChild(hit);
+}
+
 /* ---------------- 导入 ---------------- */
 
 const GEO_SUFFIX = /\.(kml|kmz|gpx|geojson|json)$/i;
@@ -3948,6 +4176,11 @@ window.addEventListener('message', function (event) {
   /* 地图 iframe 导入地理文件后回报的地点列表 */
   if (data.type === 'photonmap:places') {
     renderPlaces(data.places);
+    return;
+  }
+  /* 新版：按 KML 内部 Folder 分组的地图项列表（含显隐状态） */
+  if (data.type === 'photonmap:geo-items') {
+    renderGeoItems(data.items);
     return;
   }
   /* iframe 确认收到了地理文件快照：这时才把指纹记下来，

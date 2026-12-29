@@ -217,8 +217,13 @@ const adapter = {
   },
   /* ---------------- 导入的地理内容 ----------------
      点、线、面都画进 geoLayerGroup，这样图层控件里能单独关掉这一层。 */
-  createGeoPoint: function (lat, lon, style, onClick) {
-    const icon = L.divIcon({
+  createGeoPoint: function (lat, lon, style, onClick, label) {
+    const icon = label ? L.divIcon({
+      className: 'pm-geo-pin-icon',
+      html: PhotoMap.Geo.geoPinHtml(style, label),
+      iconSize: [16, 22],
+      iconAnchor: [4, 22]
+    }) : L.divIcon({
       className: 'pm-geo-dot',
       iconSize: [12, 12],
       iconAnchor: [6, 6]
@@ -246,6 +251,11 @@ const adapter = {
     return area;
   },
   removeGeo: function (handle) { geoLayerGroup.removeLayer(handle); },
+  setGeoItemVisible: function (handle, visible) {
+    if (!handle) return;
+    if (visible) geoLayerGroup.addLayer(handle);
+    else geoLayerGroup.removeLayer(handle);
+  },
   fitBounds: function (minLat, minLon, maxLat, maxLon) {
     map.fitBounds([[minLat, minLon], [maxLat, maxLon]], { padding: [40, 40, 40, 40] });
   },
@@ -273,6 +283,7 @@ const geo = PhotoMap.Geo.mount(document.getElementById('map'), adapter, {
   },
   /* 导入的地点列表交给壳页面显示在左侧栏 */
   onPlaces: function (places) { postToParent({ type: 'photonmap:places', places: places }); },
+  onItems: function (items) { postToParent({ type: 'photonmap:geo-items', items: items }); },
   /* 桌面窗口里导出交给壳页面写盘，避免浏览器下载被静默取消 */
   onSaveExport: function (info) { postToParent({ type: 'photonmap:export-file', info: info }); }
 });
@@ -673,6 +684,11 @@ window.addEventListener('message', function (event) {
        以前壳页面「发出去就算数」，给还没就绪的 iframe 发消息会静默丢掉，
        指纹却已经记上 —— 后面内容没变就再也不发，地点列表永远空着。 */
     postToParent({ type: 'photonmap:geofiles-ack' });
+    return;
+  }
+  /* 侧栏地图项显隐开关与「定位到这一组」 */
+  if (data.type === 'photonmap:geo-control') {
+    geo.control(data);
     return;
   }
     /* 就地改位置：在主地图上放一个可拖动的标记 */

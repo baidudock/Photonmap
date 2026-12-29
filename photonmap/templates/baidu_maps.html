@@ -205,6 +205,34 @@ window._pmOnBaiduReady = function () {
       { anchor: new BMap.Size(6, 6) });
   }
 
+  /* 带名称标签时的彩色图钉：canvas 画水滴形转 PNG（百度图标只认图片 URL） */
+  function geoPinIcon(color) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 24;
+    canvas.height = 32;
+    const ctx = canvas.getContext('2d');
+    ctx.translate(12, 13);
+    ctx.rotate(-Math.PI / 4);
+    ctx.beginPath();
+    ctx.moveTo(-8, -8);
+    ctx.lineTo(8, -8);
+    ctx.lineTo(8, 8);
+    ctx.arc(0, 8, 8, 0, Math.PI, false);
+    ctx.lineTo(-8, -8);
+    ctx.closePath();
+    ctx.fillStyle = color || '#ff5533';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 3, 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    return new BMap.Icon(canvas.toDataURL('image/png'), new BMap.Size(24, 32),
+      { anchor: new BMap.Size(4, 30) });
+  }
+
   /* 地图适配器：把三套地图各自的坐标/像素 API 抹平成同一套接口 */
   const adapter = {
     container: document.getElementById('map'),
@@ -345,8 +373,20 @@ window._pmOnBaiduReady = function () {
       return function () { map.removeEventListener("moveend", cb); };
     },
     /* ---------------- 导入的地理内容 ---------------- */
-    createGeoPoint: function (lat, lon, style, onClick) {
-      const marker = new BMap.Marker(new BMap.Point(lon, lat), { icon: geoDotIcon(style.color) });
+    createGeoPoint: function (lat, lon, style, onClick, label) {
+      const marker = new BMap.Marker(new BMap.Point(lon, lat),
+        { icon: label ? geoPinIcon(style.color) : geoDotIcon(style.color) });
+      if (label) {
+        const text = String(label).length > 40 ? String(label).slice(0, 40) + '…' : String(label);
+        const tip = new BMap.Label(text, { offset: new BMap.Size(16, -28) });
+        tip.setStyle({
+          color: '#202124', backgroundColor: 'rgba(255,255,255,.88)',
+          border: 'none', borderRadius: '3px', padding: '1px 5px',
+          fontSize: '11px', lineHeight: '16px', whiteSpace: 'nowrap',
+          boxShadow: '0 1px 2px rgba(0,0,0,.2)'
+        });
+        marker.setLabel(tip);
+      }
       if (onClick) marker.addEventListener('click', onClick);
       map.addOverlay(marker);
       geoHandles.push(marker);
@@ -380,6 +420,11 @@ window._pmOnBaiduReady = function () {
       const index = geoHandles.indexOf(handle);
       if (index >= 0) geoHandles.splice(index, 1);
     },
+    setGeoItemVisible: function (handle, visible) {
+      if (!handle) return;
+      if (visible) handle.show();
+      else handle.hide();
+    },
     fitBounds: function (minLat, minLon, maxLat, maxLon) {
       map.setViewport(
         [new BMap.Point(minLon, minLat), new BMap.Point(maxLon, maxLat)],
@@ -411,6 +456,7 @@ window._pmOnBaiduReady = function () {
     },
     /* 导入的地点列表交给壳页面显示在左侧栏 */
     onPlaces: function (places) { postToParent({ type: 'photonmap:places', places: places }); },
+    onItems: function (items) { postToParent({ type: 'photonmap:geo-items', items: items }); },
     /* 桌面窗口里导出交给壳页面写盘，避免浏览器下载被静默取消 */
     onSaveExport: function (info) { postToParent({ type: 'photonmap:export-file', info: info }); }
   });
@@ -864,6 +910,10 @@ window.addEventListener('message', function (event) {
        以前壳页面「发出去就算数」，给还没就绪的 iframe 发消息会静默丢掉，
        指纹却已经记上 —— 后面内容没变就再也不发，地点列表永远空着。 */
     postToParent({ type: 'photonmap:geofiles-ack' });
+    return;
+  }
+  if (data.type === 'photonmap:geo-control') {
+    geo.control(data);
     return;
   }
     /* 就地改位置：在主地图上放一个可拖动的标记 */

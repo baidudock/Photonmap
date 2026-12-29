@@ -242,11 +242,11 @@ window._pmOnAMapReady = function () {
       return function () { map.off('mapmove', cb); };
     },
     /* ---------------- 导入的地理内容 ---------------- */
-    createGeoPoint: function (lat, lon, style, onClick) {
+    createGeoPoint: function (lat, lon, style, onClick, label) {
       const marker = new AMap.Marker({
         position: [lon, lat],
-        content: '<div class="pm-geo-dot"></div>',
-        offset: new AMap.Pixel(-6, -6),
+        content: label ? PhotoMap.Geo.geoPinHtml(style, label) : '<div class="pm-geo-dot"></div>',
+        offset: label ? new AMap.Pixel(-4, -22) : new AMap.Pixel(-6, -6),
         cursor: 'pointer'
       });
       if (onClick) marker.on('click', onClick);
@@ -283,6 +283,11 @@ window._pmOnAMapReady = function () {
       map.remove(handle);
       const index = geoHandles.indexOf(handle);
       if (index >= 0) geoHandles.splice(index, 1);
+    },
+    setGeoItemVisible: function (handle, visible) {
+      if (!handle) return;
+      if (visible) handle.show();
+      else handle.hide();
     },
     /* setFitView 只接受覆盖物数组，传 LngLat 数组会抛 getBounds is not a function；
        用临时透明矩形承载范围，自适应后立刻移除。坐标顺序同样是 [lng, lat]。 */
@@ -327,6 +332,7 @@ window._pmOnAMapReady = function () {
     },
     /* 导入的地点列表交给壳页面显示在左侧栏 */
     onPlaces: function (places) { postToParent({ type: 'photonmap:places', places: places }); },
+    onItems: function (items) { postToParent({ type: 'photonmap:geo-items', items: items }); },
     /* 桌面窗口里导出交给壳页面写盘，避免浏览器下载被静默取消 */
     onSaveExport: function (info) { postToParent({ type: 'photonmap:export-file', info: info }); }
   });
@@ -688,6 +694,10 @@ window._pmOnAMapReady = function () {
          以前壳页面「发出去就算数」，给还没就绪的 iframe 发消息会静默丢掉，
          指纹却已经记上 —— 后面内容没变就再也不发，地点列表永远空着。 */
       postToParent({ type: 'photonmap:geofiles-ack' });
+      return;
+    }
+    if (data.type === 'photonmap:geo-control') {
+      geo.control(data);
       return;
     }
     /* 就地改位置：在主地图上放一个可拖动的标记 */

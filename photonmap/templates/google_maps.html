@@ -167,11 +167,42 @@ const adapter = {
     return function () { google.maps.event.removeListener(listener); };
   },
   /* ---------------- 导入的地理内容 ---------------- */
-  createGeoPoint: function (lat, lon, style, onClick) {
+  /* Google 的 Marker.label 只能画在图标内部，放不下画作名这类长标签；
+     用 OverlayView 把四引擎共用的「彩色图钉 + 名称」DOM 挂在 markerPane 上。 */
+  function geoLabelOverlay(position, label, color) {
+    const overlay = new google.maps.OverlayView();
+    overlay.div = null;
+    overlay.onAdd = function () {
+      const div = document.createElement('div');
+      div.innerHTML = PhotoMap.Geo.geoPinHtml({ color: color }, label);
+      div.style.position = 'absolute';
+      this.div = div;
+      this.getPanes().markerPane.appendChild(div);
+    };
+    overlay.draw = function () {
+      if (!this.div) return;
+      const p = this.getProjection().fromLatLngToDivPixel(this.position);
+      if (!p) return;
+      this.div.style.left = (p.x - 4) + 'px';
+      this.div.style.top = (p.y - 22) + 'px';
+    };
+    overlay.onRemove = function () {
+      if (this.div && this.div.parentNode) this.div.parentNode.removeChild(this.div);
+      this.div = null;
+    };
+    overlay.position = position;
+    return overlay;
+  }
+  createGeoPoint: function (lat, lon, style, onClick, label) {
     const marker = new google.maps.Marker({
       position: { lat: lat, lng: lon },
       map: map,
-      icon: {
+      icon: label ? {
+        path: google.maps.SymbolPath.CIRCLE,
+        scale: 8,
+        fillOpacity: 0,
+        strokeOpacity: 0
+      } : {
         path: google.maps.SymbolPath.CIRCLE,
         scale: 6,
         fillColor: style.color,
@@ -180,6 +211,11 @@ const adapter = {
         strokeWeight: 2
       }
     });
+    if (label) {
+      const overlay = geoLabelOverlay({ lat: lat, lng: lon }, label, style.color);
+      marker.set('pmGeoLabel', overlay);
+      overlay.setMap(map);
+    }
     if (onClick) marker.addListener('click', onClick);
     geoHandles.push(marker);
     return marker;
@@ -209,8 +245,16 @@ const adapter = {
   },
   removeGeo: function (handle) {
     handle.setMap(null);
+    const overlay = handle.get('pmGeoLabel');
+    if (overlay) overlay.setMap(null);
     const index = geoHandles.indexOf(handle);
     if (index >= 0) geoHandles.splice(index, 1);
+  },
+  setGeoItemVisible: function (handle, visible) {
+    if (!handle) return;
+    handle.setMap(visible ? map : null);
+    const overlay = handle.get('pmGeoLabel');
+    if (overlay) overlay.setMap(visible ? map : null);
   },
   fitBounds: function (minLat, minLon, maxLat, maxLon) {
     const bounds = new google.maps.LatLngBounds();
@@ -241,6 +285,7 @@ const geo = PhotoMap.Geo.mount(document.getElementById('map'), adapter, {
   },
   /* 导入的地点列表交给壳页面显示在左侧栏 */
   onPlaces: function (places) { postToParent({ type: 'photonmap:places', places: places }); },
+  onItems: function (items) { postToParent({ type: 'photonmap:geo-items', items: items }); },
   /* 桌面窗口里导出交给壳页面写盘，避免浏览器下载被静默取消 */
   onSaveExport: function (info) { postToParent({ type: 'photonmap:export-file', info: info }); }
 });

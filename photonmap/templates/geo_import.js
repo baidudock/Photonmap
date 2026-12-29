@@ -325,8 +325,10 @@
     return null;
   }
 
-  /* 统一要素结构：coords 一律 [lat, lon]（保持文件自己的基准） */
-  function makeFeature(type, coords, name, desc, style) {
+  /* 统一要素结构：coords 一律 [lat, lon]（保持文件自己的基准）。
+     folder 是 KML 内部的 <Folder> 路径（用 '/' 连接），不是导入文件的目录；
+     非 KML 或 Document 直属要素留空串 —— 纯加法，老调用方不用改。 */
+  function makeFeature(type, coords, name, desc, style, folder) {
     return {
       type: type,
       coords: coords,
@@ -337,7 +339,8 @@
         width: style.width,
         fill: style.fill
       },
-      sourceSystem: 'wgs84'
+      sourceSystem: 'wgs84',
+      folder: folder || ''
     };
   }
 
@@ -525,28 +528,28 @@
   }
 
   /* Placemark 里的几何：Point / LineString / Polygon / MultiGeometry / gx:Track */
-  function collectKmlGeometries(node, name, desc, style, out) {
+  function collectKmlGeometries(node, name, desc, style, out, folder) {
     var kids = node.children || [];
     for (var i = 0; i < kids.length; i++) {
       var k = kids[i];
       var coords;
       if (k.local === 'point') {
         var p = parseKmlPoint(childText(k, 'coordinates'));
-        if (p) out.push(makeFeature('point', [p], name, desc, style));
+        if (p) out.push(makeFeature('point', [p], name, desc, style, folder));
       } else if (k.local === 'linestring') {
         coords = parseKmlCoordinates(childText(k, 'coordinates'));
-        if (coords.length) out.push(makeFeature('line', coords, name, desc, style));
+        if (coords.length) out.push(makeFeature('line', coords, name, desc, style, folder));
       } else if (k.local === 'polygon') {
         coords = kmlPolygonRing(k);
-        if (coords.length) out.push(makeFeature('polygon', coords, name, desc, style));
+        if (coords.length) out.push(makeFeature('polygon', coords, name, desc, style, folder));
       } else if (k.local === 'multigeometry') {
-        collectKmlGeometries(k, name, desc, style, out);
+        collectKmlGeometries(k, name, desc, style, out, folder);
       } else if (k.local === 'multitrack') {
         /* gx:MultiTrack：一堆 gx:Track，递归下去每段一条线 */
-        collectKmlGeometries(k, name, desc, style, out);
+        collectKmlGeometries(k, name, desc, style, out, folder);
       } else if (k.local === 'track') {
         coords = parseTrackCoords(k);
-        if (coords.length) out.push(makeFeature('line', coords, name, desc, style));
+        if (coords.length) out.push(makeFeature('line', coords, name, desc, style, folder));
       }
     }
   }
@@ -556,12 +559,30 @@
     var features = [];
     /* 先收文档级的样式表，Placemark 的 styleUrl 才找得到 */
     var tables = collectStyleTables(root);
-    var placemarks = findAll(root, 'placemark');
-    for (var i = 0; i < placemarks.length; i++) {
-      var pm = placemarks[i];
-      var name = stripHtml(childText(pm, 'name'));
-      var desc = stripHtml(childText(pm, 'description'));
-      collectKmlGeometries(pm, name, desc, kmlStyle(pm, tables), features);
+    /* 迭代遍历（不递归，深嵌套 <Folder> 不爆栈），顺路记下 KML 内部的
+       <Folder> 层级 —— 参考地图里的「按创作时期分组、可隐藏地图项」
+       就靠这份 folder 路径还原，原来扁平的 findAll 把它丢掉了。 */
+    var stack = [[root, '']];
+    while (stack.length) {
+      var frame = stack.pop();
+      var node = frame[0];
+      var folder = frame[1];
+      if (node.local === 'placemark') {
+        var name = stripHtml(childText(node, 'name'));
+        var desc = stripHtml(childText(node, 'description'));
+        collectKmlGeometries(node, name, desc, kmlStyle(node, tables), features, folder);
+        continue;
+      }
+      var kids = node.children || [];
+      for (var i = kids.length - 1; i >= 0; i--) {
+        var child = kids[i];
+        var sub = folder;
+        if (child.local === 'folder') {
+          var fname = stripHtml(childText(child, 'name'));
+          sub = fname ? (folder ? folder + '/' + fname : fname) : folder;
+        }
+        stack.push([child, sub]);
+      }
     }
     return features;
   }
@@ -946,6 +967,21 @@
     };
   }
 
+  function escHtml(value) {
+    return String(value === undefined || value === null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  /* 导入要素的统一「彩色图钉 + 名称标签」内容：四个地图模板共用，
+     名字只经 escHtml 进 innerHTML，外部 KML 不能注入脚本。 */
+  function geoPinHtml(style, label) {
+    var color = style && validColor(style.color) ? style.color : GEO_DEFAULT_COLOR;
+    var text = label ? '<span class="pm-geo-label">' + escHtml(label) + '</span>' : '';
+    return '<div class="pm-geo-pin-wrap">' +
+      '<span class="pm-geo-pin" style="background:' + color + '"></span>' + text + '</div>';
+  }
+
   function createLayer(adapter, options) {
     var opts = options || {};
     var convert = opts.convert;
@@ -954,6 +990,8 @@
     }
     var system = opts.system || 'wgs84';
     var items = [];
+    var nextId = 1;
+    var showLabels = opts.showLabels !== false;
 
     function mapCoords(coords, target, source) {
       var out = [];
@@ -968,29 +1006,73 @@
       var coords = mapCoords(item.wgsCoords, system);
       var style = normalizeGeoStyle(item.feature.style);
       if (item.feature.type === 'point') {
+        var label = showLabels ? (item.feature.name || '') : '';
         item.handle = adapter.createGeoPoint(
           coords[0][0], coords[0][1], style,
           function () {
             if (typeof opts.onSelect === 'function') opts.onSelect(item.feature);
-          }
+          },
+          label
         );
       } else if (item.feature.type === 'polygon') {
         item.handle = adapter.createGeoArea(coords, style);
       } else {
         item.handle = adapter.createGeoLine(coords, style);
       }
+      item.visible = true;
+    }
+
+    function applyVisible(item, visible) {
+      if (item.visible === visible) return;
+      item.visible = visible;
+      if (typeof adapter.setGeoItemVisible === 'function' && item.handle) {
+        adapter.setGeoItemVisible(item.handle, visible);
+      } else if (visible) {
+        draw(item);
+      } else if (item.handle) {
+        adapter.removeGeo(item.handle);
+        item.handle = null;
+      }
+    }
+
+    function boxOf(list) {
+      if (!list.length) return null;
+      var box = {
+        minLat: Infinity, minLon: Infinity,
+        maxLat: -Infinity, maxLon: -Infinity
+      };
+      for (var i = 0; i < list.length; i++) {
+        var coords = list[i].wgsCoords;
+        for (var j = 0; j < coords.length; j++) {
+          var lat = coords[j][0];
+          var lon = coords[j][1];
+          if (lat < box.minLat) box.minLat = lat;
+          if (lat > box.maxLat) box.maxLat = lat;
+          if (lon < box.minLon) box.minLon = lon;
+          if (lon > box.maxLon) box.maxLon = lon;
+        }
+      }
+      return box;
+    }
+
+    function fitBox(box) {
+      if (!box) return;
+      adapter.fitBounds(box.minLat, box.minLon, box.maxLat, box.maxLon);
     }
 
     var layer = {
       /* 加要素：features 里每项的 sourceSystem 说明它自己的坐标是什么基准。
+         owner 用来把要素归到导入文件，后续按文件/文件夹显隐与定位。
          返回真正加进去的条数（坐标为空或非法的会跳过）。 */
-      addFeatures: function (features) {
+      addFeatures: function (features, owner) {
         var added = 0;
         var list = features || [];
         for (var i = 0; i < list.length; i++) {
           var feature = list[i];
           if (!feature || !feature.coords || !feature.coords.length) continue;
           var item = {
+            id: (owner || 'geo') + '#' + (nextId++),
+            owner: owner || '',
             feature: feature,
             wgsCoords: mapCoords(feature.coords, 'wgs84', feature.sourceSystem || 'wgs84')
           };
@@ -1007,22 +1089,67 @@
         }
         items = [];
       },
-      /* 换底图基准：先收掉旧的，再按新基准重画 */
+      /* 换底图基准：先收掉旧的，再按新基准重画（保持单项显隐状态） */
       redraw: function (newSystem) {
         var old = items;
         items = [];
         system = newSystem || system;
         for (var i = 0; i < old.length; i++) {
+          var wasVisible = old[i].visible;
           if (old[i].handle) adapter.removeGeo(old[i].handle);
           draw(old[i]);
           items.push(old[i]);
+          applyVisible(old[i], wasVisible);
         }
       },
       /* 视野移到所有要素的范围 */
       fit: function () {
-        var box = layer.bounds();
-        if (!box) return;
-        adapter.fitBounds(box.minLat, box.minLon, box.maxLat, box.maxLon);
+        fitBox(layer.bounds());
+      },
+      /* 按要素 id 或文件/KML 文件夹定位视野 */
+      fitIds: function (ids) {
+        var wanted = {};
+        for (var i = 0; i < (ids || []).length; i++) wanted[ids[i]] = true;
+        var picked = [];
+        for (var j = 0; j < items.length; j++) {
+          if (wanted[items[j].id]) picked.push(items[j]);
+        }
+        fitBox(boxOf(picked));
+      },
+      fitOwner: function (owner, folder) {
+        var picked = [];
+        for (var i = 0; i < items.length; i++) {
+          var item = items[i];
+          if (owner && item.owner !== owner) continue;
+          if (folder !== undefined && folder !== null && folder !== '' &&
+              item.feature.folder !== folder &&
+              String(item.feature.folder || '').indexOf(folder + '/') !== 0) continue;
+          picked.push(item);
+        }
+        fitBox(boxOf(picked));
+      },
+      /* 单项显隐：参考地图里「隐藏地图项」的最小粒度 */
+      setItemVisible: function (id, visible) {
+        for (var i = 0; i < items.length; i++) {
+          if (items[i].id === id) { applyVisible(items[i], !!visible); return true; }
+        }
+        return false;
+      },
+      /* 按导入文件 + KML 内部文件夹显隐（含嵌套子文件夹） */
+      setFolderVisible: function (owner, folder, visible) {
+        var count = 0;
+        for (var i = 0; i < items.length; i++) {
+          var item = items[i];
+          if (owner && item.owner !== owner) continue;
+          var f = String(item.feature.folder || '');
+          if (folder && f !== folder && f.indexOf(folder + '/') !== 0) continue;
+          applyVisible(item, !!visible);
+          count++;
+        }
+        return count;
+      },
+      items: function () {
+        return items.slice();
       },
       /* 整层显隐 */
       setVisible: function (visible) {
@@ -1035,23 +1162,7 @@
       },
       /* 要素范围（WGS-84）：没有要素时返回 null */
       bounds: function () {
-        if (!items.length) return null;
-        var box = {
-          minLat: Infinity, minLon: Infinity,
-          maxLat: -Infinity, maxLon: -Infinity
-        };
-        for (var i = 0; i < items.length; i++) {
-          var coords = items[i].wgsCoords;
-          for (var j = 0; j < coords.length; j++) {
-            var lat = coords[j][0];
-            var lon = coords[j][1];
-            if (lat < box.minLat) box.minLat = lat;
-            if (lat > box.maxLat) box.maxLat = lat;
-            if (lon < box.minLon) box.minLon = lon;
-            if (lon > box.maxLon) box.maxLon = lon;
-          }
-        }
-        return box;
+        return boxOf(items);
       }
     };
     return layer;
@@ -1599,6 +1710,40 @@
 
     /* 侧栏地点条目：从文件的视角元数据来，没有元数据的用要素范围兜底 */
     var places = [];
+    /* 地图项条目（按要素）：给壳页面还原 KML 内部 <Folder> 层级、显示名称、
+       控制单项/分组显隐。老调用方不传 onItems 时完全走原 places 路径。 */
+    var geoItems = [];
+
+    function emitItems() {
+      if (typeof opts.onItems === 'function') {
+        opts.onItems(geoItems.slice());
+      }
+    }
+
+    function collectAdded(before, file) {
+      var list = layer.items().slice(before);
+      for (var i = 0; i < list.length; i++) {
+        var it = list[i];
+        var f = it.feature;
+        var style = normalizeGeoStyle(f.style);
+        geoItems.push({
+          id: it.id,
+          owner: it.owner,
+          name: f.name || '',
+          kmlFolder: f.folder || '',
+          color: style.color,
+          visible: it.visible,
+          path: file.path || '',
+          rel: file.rel || '',
+          display: file.display || file.rel || '',
+          file: displayLabel(file.name || ''),
+          source: file.source || '',
+          lat: it.wgsCoords[0][0],
+          lon: it.wgsCoords[0][1]
+        });
+      }
+      return list;
+    }
 
     /* 文件夹分组：相对路径的第一段就是用户选中的那个文件夹。
        直接选中单个文件时相对路径是空的 → 不分组。
@@ -1627,6 +1772,9 @@
     }
 
     function emitPlaces() {
+      /* 新协议 onItems 带上了每个要素的名称、Folder 与显隐状态，
+         由壳页面统一渲染地图项树；老调用方没传 onItems 时照旧走 onPlaces。 */
+      if (typeof opts.onItems === 'function') return;
       if (typeof opts.onPlaces === 'function') {
         opts.onPlaces(places.slice());
       }
@@ -1679,18 +1827,37 @@
           for (var j = 0; j < features.length; j++) {
             features[j].sourceSystem = sourceSystem;
           }
-          var count = layer.addFeatures(features);
+          var owner = file.path || file.rel || file.name || 'geo';
+          var before = layer.items().length;
+          var count = layer.addFeatures(features, owner);
+          var addedItems = collectAdded(before, file);
           added += count;
-          /* 没带视角元数据的外来文件：用要素中心，缩放交给地图自己定 */
+          /* 没带视角元数据的外来文件：用这份文件自己的要素范围兜底。
+             主动导入后把视野移到这批要素上 —— 否则用户看到的还是原来照片
+             所在的区域，KML 里的点全在视野之外，看着就像「只有几个点」。 */
           var meta = parsed.meta;
-          if (!meta && count) {
-            var box = layer.bounds();
-            if (box) {
-              meta = {
-                place: '', lat: (box.minLat + box.maxLat) / 2,
-                lon: (box.minLon + box.maxLon) / 2, zoom: null, system: 'wgs84'
-              };
+          var box = null;
+          if (count) {
+            var minLat = Infinity, minLon = Infinity, maxLat = -Infinity, maxLon = -Infinity;
+            for (var k = 0; k < addedItems.length; k++) {
+              var xy = addedItems[k].wgsCoords[0];
+              if (!xy || !isFinite(xy[0]) || !isFinite(xy[1])) continue;
+              var lat = xy[0], lon = xy[1];
+              if (lat < minLat) minLat = lat;
+              if (lat > maxLat) maxLat = lat;
+              if (lon < minLon) minLon = lon;
+              if (lon > maxLon) maxLon = lon;
             }
+            if (isFinite(minLat)) box = { minLat: minLat, minLon: minLon, maxLat: maxLat, maxLon: maxLon };
+          }
+          if (!meta && box) {
+            meta = {
+              place: '', lat: (box.minLat + box.maxLat) / 2,
+              lon: (box.minLon + box.maxLon) / 2, zoom: null, system: 'wgs84'
+            };
+          }
+          if (box && opts.autoFitOnImport !== false) {
+            layer.fitIds(addedItems.map(function (it) { return it.id; }));
           }
           addPlace(meta, file, folderOf(file), file.webkitRelativePath || '');
         } catch (err) {
@@ -1699,6 +1866,7 @@
         }
       }
       emitPlaces();
+      emitItems();
       var summary = '已导入 ' + added + ' 个要素';
       if (errors.length) {
         /* 文件夹里混着非地理文件是常事，如实报跳过几个，别只丢一条错误让人以为全失败 */
@@ -1770,7 +1938,13 @@
           for (var j = 0; j < features.length; j++) {
             features[j].sourceSystem = sourceSystem;
           }
-          var count = layer.addFeatures(features);
+          var owner = entry.path || entry.rel || displayName(entry);
+          var before = layer.items().length;
+          var count = layer.addFeatures(features, owner);
+          collectAdded(before, {
+            name: displayName(entry), path: entry.path, rel: entry.rel || '',
+            display: entry.display || entry.rel || '', source: entry.source || ''
+          });
           loaded += count;
           var meta = readViewMeta(item.text, item.name);
           if (!meta && count) {
@@ -1802,7 +1976,33 @@
         }
       });
       emitPlaces();
+      emitItems();
       return { loaded: loaded, errors: errors };
+    }
+
+    /* 壳页面发来的地图项控制：单项/文件夹显隐、按文件或文件夹定位视野。
+       一条消息入口，四个地图模板只管转发，不用各自实现控制逻辑。 */
+    function control(msg) {
+      var data = msg || {};
+      if (data.action === 'visibility') {
+        layer.setItemVisible(data.id, data.visible !== false);
+      } else if (data.action === 'folder-visibility') {
+        layer.setFolderVisible(data.owner || '', data.folder || '', data.visible !== false);
+      } else if (data.action === 'fit') {
+        layer.fitOwner(data.owner || '', data.folder || '');
+        return;
+      } else {
+        return;
+      }
+      var live = layer.items();
+      var byId = Object.create(null);
+      for (var i = 0; i < live.length; i++) byId[live[i].id] = live[i].visible;
+      for (var j = 0; j < geoItems.length; j++) {
+        if (Object.prototype.hasOwnProperty.call(byId, geoItems[j].id)) {
+          geoItems[j].visible = byId[geoItems[j].id];
+        }
+      }
+      emitItems();
     }
 
     function nameOf(entry) {
@@ -1815,11 +2015,15 @@
       addFiles: addFiles,
       loadEntries: loadEntries,
       places: function () { return places.slice(); },
+      geoItems: function () { return geoItems.slice(); },
+      control: control,
       clear: function () {
         layer.clear();
         places = [];
+        geoItems = [];
         hideInfo();
         emitPlaces();
+        emitItems();
       },
       fit: function () { layer.fit(); },
       setVisible: function (visible) { layer.setVisible(visible); },
@@ -1842,6 +2046,7 @@
     readZip: readZip,
     readKmz: readKmz,
     createLayer: createLayer,
+    geoPinHtml: geoPinHtml,
     mount: mount,
     viewportBounds: viewportBounds,
     selectInViewport: selectInViewport,
