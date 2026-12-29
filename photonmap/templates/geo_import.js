@@ -1382,6 +1382,37 @@
       if (pm && typeof pm.toast === 'function') pm.toast(text);
     }
 
+    /* 导出落盘：给了 opts.onSaveExport（serve 模式壳页面桥接）就交给壳页面处理，
+       壳页面决定走「另存为 / 浏览器下载」时会回发 photonmap:export-download 消息触发本地下载。
+       静态 HTML 与无桥接环境（如 node 测试）保持原来的 <a download> 行为。 */
+    function deliverViewportExport(text, filename, mime, meta) {
+      if (typeof opts.onSaveExport === 'function') {
+        opts.onSaveExport({
+          filename: filename,
+          content: text,
+          mime: mime,
+          count: meta.count,
+          format: meta.format,
+          place: meta.place || '',
+          reportText: meta.reportText
+        });
+        return;
+      }
+      downloadText(text, filename, mime);
+      report(meta.reportText);
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('message', function (event) {
+        if (event.origin !== window.location.origin) return;
+        var data = event.data;
+        if (!data || data.type !== 'photonmap:export-download') return;
+        if (typeof data.content !== 'string' || typeof data.filename !== 'string') return;
+        downloadText(data.content, data.filename, data.mime || 'application/octet-stream');
+        report(data.reportText || ('已导出 ' + data.filename));
+      });
+    }
+
     var layer = createLayer(adapter, {
       convert: opts.convert,
       system: opts.system,
@@ -1486,21 +1517,23 @@
           };
           var name = place || 'photos-viewport';
           var isGeoJson = exportGeoJson;
+          var reportText = '已导出 ' + rows.length + ' 个点到 ' + (isGeoJson ? 'GeoJSON' : 'KML') +
+            (place ? '（' + place + '）' : '');
           if (isGeoJson) {
-            downloadText(
+            deliverViewportExport(
               buildViewportGeoJson(rows, { name: name, view: view }),
               safeFileName(name, '.geojson'),
-              'application/geo+json;charset=utf-8'
+              'application/geo+json;charset=utf-8',
+              { count: rows.length, format: 'GeoJSON', place: place || '', reportText: reportText }
             );
           } else {
-            downloadText(
+            deliverViewportExport(
               buildViewportKml(rows, { name: name, view: view }),
               safeFileName(name, '.kml'),
-              'application/vnd.google-earth.kml+xml;charset=utf-8'
+              'application/vnd.google-earth.kml+xml;charset=utf-8',
+              { count: rows.length, format: 'KML', place: place || '', reportText: reportText }
             );
           }
-          report('已导出 ' + rows.length + ' 个点到 ' + (isGeoJson ? 'GeoJSON' : 'KML') +
-            (place ? '（' + place + '）' : ''));
         }
 
         if (opts.live && wgs) {

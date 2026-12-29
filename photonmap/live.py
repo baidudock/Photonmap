@@ -32,6 +32,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from . import coords
 from .api.backup import BackupApi
+from .api.exports import ExportsApi
 from .api.common import (
     AMAP_TILES,
     ENGINES,
@@ -344,6 +345,7 @@ class LiveHandler(
     TrashApi,
     GeocodeApi,
     BackupApi,
+    ExportsApi,
     BaseHTTPRequestHandler,
 ):
     """处理页面、照片列表与静态资源。
@@ -466,6 +468,8 @@ class LiveHandler(
             elif path == "/api/location-backup":
                 # 定位数据（旁车文件）备份：用户主动点时才会走到这里
                 self._backup_export()
+            elif path == "/api/export/settings":
+                self._send_json(self._export_settings_payload())
             elif path.startswith("/files/full/"):
                 self._send_full(path[len("/files/full/"):])
             elif path.startswith("/files/"):
@@ -573,6 +577,12 @@ class LiveHandler(
                 self._backup_restore()
             elif path == "/api/credentials":
                 self._handle_credentials()
+            elif path == "/api/export/settings":
+                self._handle_export_settings()
+            elif path == "/api/export/save":
+                self._handle_export_save()
+            elif path == "/api/export/reveal":
+                self._handle_export_reveal()
             elif path == "/api/bye":
                 self._handle_bye()
             elif path == "/api/folders":

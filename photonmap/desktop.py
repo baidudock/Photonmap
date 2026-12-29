@@ -187,6 +187,8 @@ def build_menu(view, on_action, change_dir, open_browser, quit_app):
         view.menu.Menu("设置", [
             act("地图密钥…", "keys"),
             act("定位写入 EXIF…", "write-exif"),
+            sep(),
+            act("导出文件位置…", "export-settings"),
         ]),
     ]
 
@@ -201,12 +203,20 @@ def run(root_path, *, view=None, server_factory=None, exclude_dirs=None) -> int:
     def _make_server(target):
         # 自定义 server_factory（测试用）可能不接受 exclude_dirs；
         # 有排除项且对方支持时才传，保持既有调用方零影响。
+        srv = None
         if exclude_dirs:
             try:
-                return server_factory(target, exclude_dirs=exclude_dirs)
+                srv = server_factory(target, exclude_dirs=exclude_dirs)
             except TypeError:
-                pass
-        return server_factory(target)
+                srv = None
+        if srv is None:
+            srv = server_factory(target)
+        try:
+            # 内层 LiveServer 标记桌面模式（导出位置接口回报用）；测试桩没有 server 属性就标在自身
+            getattr(srv, "server", srv).desktop_mode = True
+        except Exception:
+            pass
+        return srv
 
     server = _make_server(root_path)
     current = {"server": server}

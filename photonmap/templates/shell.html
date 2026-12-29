@@ -47,6 +47,17 @@
   .section { font-size: 12px; color: #9aa0a6; padding: 10px 16px 6px;
              border-top: 1px solid #262b31; }
 
+  /* 导出结果提示卡：固定在右下角，显示完整保存路径并提供「打开所在文件夹」 */
+  #export-notice { position: fixed; right: 20px; bottom: 20px; z-index: 950; max-width: 540px;
+                  background: #1d242b; color: #e8eaed; border: 1px solid #3a4550;
+                  border-radius: 6px; padding: 12px 14px; font-size: 12px;
+                  box-shadow: 0 6px 24px rgba(0,0,0,.45); }
+  #export-notice .msg { word-break: break-all; line-height: 1.55; margin-bottom: 10px; user-select: text; }
+  #export-notice button { font-family: inherit; font-size: 12px; border-radius: 4px;
+                         padding: 5px 10px; cursor: pointer; border: 1px solid #3a4550;
+                         background: #262e37; color: #e8eaed; }
+  #export-notice button.open-dir { background: #1d4e86; border-color: #6ea8fe; margin-right: 8px; }
+
   /* 拍摄时间轴：滑块与小按钮同宽高，别让原生 range 把一行撑歪 */
   .timeline { padding: 4px 16px 10px; }
   .timeline-head { display: flex; align-items: baseline; justify-content: space-between;
@@ -704,6 +715,25 @@
         <button type="button" id="backup-restore">恢复备份</button>
       </div>
       <div class="hint" id="backup-hint"></div>
+    </details>
+
+    <!-- 导出文件位置（2026-12-29）：桌面窗口导出 KML/GeoJSON 与定位备份的服务端保存目录。
+         按约定新增在设置面板末尾，不插到中间。 -->
+    <details class="settings-block" id="export-block">
+      <summary>导出文件位置</summary>
+      <div class="hint">桌面窗口导出的 KML / GeoJSON 和定位备份保存到这个文件夹；在浏览器里打开时仍用浏览器下载设置。</div>
+      <label>保存文件夹</label>
+      <input id="export-dir" type="text" placeholder="留空使用系统「下载」目录" />
+      <div class="folder-actions">
+        <button type="button" id="export-dir-browse">浏览…</button>
+        <button type="button" id="export-dir-save">保存位置</button>
+        <button type="button" id="export-dir-reset">恢复默认</button>
+      </div>
+      <label class="check">
+        <input type="checkbox" id="export-ask-each" />
+        每次导出弹出「另存为」窗口（取消则不保存）
+      </label>
+      <div class="hint" id="export-dir-hint"></div>
     </details>
 
   </div>

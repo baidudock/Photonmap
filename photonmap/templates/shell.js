@@ -265,16 +265,196 @@ document.getElementById('settings-save').addEventListener('click', saveMapCreden
 
 /* ------------------------------------------------- 定位数据备份 / 恢复 */
 
+/* ------------------------------------------- 导出文件位置与桌面落盘 */
+
+let EXPORT_PREFS = { export_dir: '', default_dir: '', configured_dir: '', ask_each_time: false };
+let exportPrefsLoaded = false;
+
+function isDesktopShell() {
+  const cls = (typeof document !== 'undefined' && document.body)
+    ? document.body.classList : null;
+  const hasNativeClass = !!(cls && typeof cls.contains === 'function' &&
+    cls.contains('native-menu-mode'));
+  return hasNativeClass || !!(typeof window !== 'undefined' && window.pywebview);
+}
+
+function applyExportPrefsUi(data) {
+  EXPORT_PREFS = Object.assign({
+    export_dir: '', default_dir: '', configured_dir: '', ask_each_time: false,
+  }, data || {});
+  const input = document.getElementById('export-dir');
+  const ask = document.getElementById('export-ask-each');
+  const hint = document.getElementById('export-dir-hint');
+  if (input) {
+    input.value = EXPORT_PREFS.configured_dir || '';
+    input.placeholder = EXPORT_PREFS.default_dir
+      ? ('默认：' + EXPORT_PREFS.default_dir) : '系统「下载」目录';
+  }
+  if (ask) ask.checked = !!EXPORT_PREFS.ask_each_time;
+  if (hint) {
+    hint.textContent = EXPORT_PREFS.ask_each_time
+      ? ('已开启「每次询问」：导出时弹出另存为窗口，默认起始目录为 ' + (EXPORT_PREFS.export_dir || ''))
+      : ('当前生效目录：' + (EXPORT_PREFS.export_dir || '') +
+         (EXPORT_PREFS.configured_dir ? '' : '（系统默认下载目录）'));
+  }
+}
+
+async function loadExportPrefs() {
+  try {
+    const res = await fetch('/api/export/settings', { cache: 'no-store' });
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      exportPrefsLoaded = true;
+      applyExportPrefsUi(data);
+    }
+  } catch (err) { /* 拉取失败先保持默认，点保存时再明确报错 */ }
+}
+
+async function saveExportPrefs(patch, okMessage) {
+  const hint = document.getElementById('export-dir-hint');
+  try {
+    const res = await fetch('/api/export/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({ session: SESSION }, patch)),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+    applyExportPrefsUi(data);
+    if (okMessage && hint) hint.textContent = okMessage + '；' + hint.textContent;
+    return data;
+  } catch (err) {
+    if (hint) hint.textContent = '保存失败：' + err.message;
+    PhotoMap.toast('导出位置保存失败：' + err.message);
+    return null;
+  }
+}
+
+let exportNoticeTimer = null;
+
+function hideExportNotice() {
+  const el = document.getElementById('export-notice');
+  if (el) el.remove();
+  if (exportNoticeTimer) { clearTimeout(exportNoticeTimer); exportNoticeTimer = null; }
+}
+
+function showExportNotice(text, savedPath, isError) {
+  hideExportNotice();
+  const card = document.createElement('div');
+  card.id = 'export-notice';
+  if (isError) card.style.borderColor = '#d96570';
+  const msg = document.createElement('div');
+  msg.className = 'msg';
+  msg.textContent = text;
+  card.appendChild(msg);
+  if (savedPath && !isError) {
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'open-dir';
+    openBtn.id = 'export-notice-open';
+    openBtn.textContent = '打开所在文件夹';
+    openBtn.addEventListener('click', async function () {
+      try {
+        const res = await fetch('/api/export/reveal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session: SESSION, path: savedPath }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      } catch (err) {
+        PhotoMap.toast('打开文件夹失败：' + err.message);
+      }
+    });
+    card.appendChild(openBtn);
+  }
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.id = 'export-notice-close';
+  closeBtn.textContent = '关闭';
+  closeBtn.addEventListener('click', hideExportNotice);
+  card.appendChild(closeBtn);
+  document.body.appendChild(card);
+  exportNoticeTimer = setTimeout(hideExportNotice, isError ? 30000 : 20000);
+}
+
+async function saveExportOnServer(filename, content) {
+  const res = await fetch('/api/export/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session: SESSION, filename: filename, content: content }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+  return data;
+}
+
+async function handleMapExport(info) {
+  if (!info || typeof info.content !== 'string' || typeof info.filename !== 'string') return;
+  if (!exportPrefsLoaded) await loadExportPrefs();
+  const label = (info.count != null ? (info.count + ' 个点到 ') : '') + (info.format || '文件');
+  if (isDesktopShell() && !EXPORT_PREFS.ask_each_time) {
+    try {
+      const saved = await saveExportOnServer(info.filename, info.content);
+      showExportNotice('已导出 ' + label + ' → ' + saved.path, saved.path, false);
+    } catch (err) {
+      showExportNotice('导出失败：' + err.message, '', true);
+    }
+    return;
+  }
+  /* 浏览器模式保持原 <a download>；桌面勾选「每次询问」时由 pywebview 另存为弹窗接过去 */
+  const sourceWin = frame.contentWindow;
+  if (!sourceWin) return;
+  const reportText = (isDesktopShell() && EXPORT_PREFS.ask_each_time)
+    ? ('已打开「另存为」窗口，请确认 ' + (info.format || '') + ' 保存位置（取消则不保存）')
+    : (info.reportText || ('已导出到 ' + info.filename));
+  sourceWin.postMessage({
+    type: 'photonmap:export-download',
+    filename: info.filename,
+    content: info.content,
+    mime: info.mime,
+    reportText: reportText,
+  }, window.location.origin);
+}
+
+document.getElementById('export-dir-save').addEventListener('click', function () {
+  saveExportPrefs({ export_dir: document.getElementById('export-dir').value.trim() }, '已保存导出位置');
+});
+document.getElementById('export-dir-reset').addEventListener('click', function () {
+  saveExportPrefs({ export_dir: '' }, '已恢复默认下载目录');
+});
+document.getElementById('export-ask-each').addEventListener('change', function () {
+  saveExportPrefs({ ask_each_time: this.checked });
+});
+document.getElementById('export-dir-browse').addEventListener('click', function () {
+  const dialog = document.getElementById('browse');
+  const title = dialog.querySelector('.head');
+  if (title) title.textContent = '选择导出文件保存文件夹';
+  const pick = document.getElementById('browse-pick');
+  if (pick) pick.textContent = '选作导出目录';
+  BROWSE_MODE = 'export';
+  dialog.hidden = false;
+  loadBrowseDrives();
+  browseTo(document.getElementById('export-dir').value.trim() || EXPORT_PREFS.export_dir || '');
+});
+document.getElementById('export-block').addEventListener('toggle', function () {
+  if (this.open) loadExportPrefs();
+});
+
+function locationBackupFileName() {
+  const now = new Date();
+  const pad = function (n) { return String(n).padStart(2, '0'); };
+  const stamp = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate());
+  return 'photonmap-location-backup-' + stamp + '.json';
+}
+
 /* 生成一份 JSON 文件下载。文件名带日期，方便留好几份、不会互相覆盖。 */
 function downloadLocationBackup(data) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
-  const now = new Date();
-  const pad = function (n) { return String(n).padStart(2, '0'); };
-  const stamp = now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate());
   anchor.href = url;
-  anchor.download = 'photonmap-location-backup-' + stamp + '.json';
+  anchor.download = locationBackupFileName();
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
@@ -304,12 +484,21 @@ document.getElementById('backup-export').addEventListener('click', async functio
   const button = this;
   button.disabled = true;
   try {
+    if (isDesktopShell() && !exportPrefsLoaded) await loadExportPrefs();
     const res = await fetch('/api/location-backup', { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if (data.format !== 'photonmap-location-backup') throw new Error('备份格式不对');
-    const name = downloadLocationBackup(data);
-    backupHint.textContent = '已导出 ' + data.count + ' 条标定 → ' + name;
+    if (isDesktopShell() && !EXPORT_PREFS.ask_each_time) {
+      const saved = await saveExportOnServer(
+        locationBackupFileName(), JSON.stringify(data, null, 2)
+      );
+      backupHint.textContent = '已导出 ' + data.count + ' 条标定 → ' + saved.path;
+      showExportNotice('已导出定位标定备份（' + data.count + ' 条）→ ' + saved.path, saved.path, false);
+    } else {
+      const name = downloadLocationBackup(data);
+      backupHint.textContent = '已导出 ' + data.count + ' 条标定 → ' + name;
+    }
     PhotoMap.toast('已导出 ' + data.count + ' 条定位标定');
   } catch (err) {
     backupHint.textContent = '导出失败：' + err.message;
@@ -2935,6 +3124,12 @@ document.getElementById('browse-pick').addEventListener('click', function () {
     alert('先进入一个文件夹。');
     return;
   }
+  if (BROWSE_MODE === 'export') {
+    document.getElementById('export-dir').value = browseCurrent;
+    document.getElementById('browse').hidden = true;
+    saveExportPrefs({ export_dir: browseCurrent }, '已保存导出位置');
+    return;
+  }
   if (BROWSE_MODE === 'exclude') {
     const target = browseCurrent.replace(/[\\/]+$/, '').toLowerCase();
     const inside = FOLDER_ROOTS.some(function (root) {
@@ -3768,6 +3963,11 @@ window.addEventListener('message', function (event) {
   /* 地图左上角「导入」按钮选好的文件：入库交给这一侧 */
   if (data.type === 'photonmap:geo-files-picked') {
     importPickedFiles(data.files);
+    return;
+  }
+  /* 地图左上角「导出」的文件内容：桌面默认写盘到导出目录，其余走浏览器下载/另存为 */
+  if (data.type === 'photonmap:export-file') {
+    handleMapExport(data.info);
     return;
   }
 });
@@ -4858,6 +5058,9 @@ function nativeMenuAction(action) {
       break;
     case 'keys':
       openSettingsAt('key-baidu');
+      break;
+    case 'export-settings':
+      openSettingsAt('export-block');
       break;
     case 'write-exif':
       openSettingsAt('write-exif');

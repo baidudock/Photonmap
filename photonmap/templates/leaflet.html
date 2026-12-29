@@ -272,7 +272,9 @@ const geo = PhotoMap.Geo.mount(document.getElementById('map'), adapter, {
     postToParent({ type: 'photonmap:geo-files-picked', files: files });
   },
   /* 导入的地点列表交给壳页面显示在左侧栏 */
-  onPlaces: function (places) { postToParent({ type: 'photonmap:places', places: places }); }
+  onPlaces: function (places) { postToParent({ type: 'photonmap:places', places: places }); },
+  /* 桌面窗口里导出交给壳页面写盘，避免浏览器下载被静默取消 */
+  onSaveExport: function (info) { postToParent({ type: 'photonmap:export-file', info: info }); }
 });
 
 /* 照片密度热力图：四引擎共用 photo_map.js 的实现，走 adapter 投影 */
