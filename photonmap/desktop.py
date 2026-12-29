@@ -312,6 +312,13 @@ def run(root_path, *, view=None, server_factory=None, exclude_dirs=None) -> int:
         stop_server()
 
     window.events.closed += on_closed
+    # pywebview 默认 ALLOW_DOWNLOADS=False 会把 <a download> 静默取消。
+    # 开启后 WebView2 下载会弹原生「另存为」对话框（SaveFileDialog），
+    # 对应设置里的「每次询问」，也保证任何回退下载不会再静默丢失。
+    try:
+        view.settings["ALLOW_DOWNLOADS"] = True
+    except Exception:
+        pass
     try:
         # start 会阻塞到窗口关闭；func 在 GUI 起来之后回调。
         with _webview_proxy_env():

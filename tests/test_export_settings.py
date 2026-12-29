@@ -146,7 +146,7 @@ def test_export_api_end_to_end(photo_dir, tmp_path, monkeypatch):
         session = _session(base)
 
         # 初始设置读取
-        status, prefs, _ = _http(base, "/api/export/settings")
+        status, prefs, _ = _http(base, "/api/export/prefs")
         assert status == 200 and prefs["ok"] is True
         assert prefs["desktop"] is False
         assert prefs["ask_each_time"] is False

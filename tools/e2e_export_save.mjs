@@ -262,20 +262,20 @@ try {
   check('原生菜单 export-settings 打开设置面板与导出位置分组',
     menuUi.hidden === false && menuUi.open === true, JSON.stringify(menuUi));
 
-  await waitUntil(async () => (await getJson('/api/export/settings')).export_dir !== '', 5000, '读取导出配置');
+  await waitUntil(async () => (await getJson('/api/export/prefs')).export_dir !== '', 5000, '读取导出配置');
   await evaluate(`(async () => {
     document.getElementById('export-dir').value = ${JSON.stringify(dirB)};
     document.getElementById('export-dir-save').click();
     return true;
   })()`);
   await waitUntil(async () =>
-    String((await getJson('/api/export/settings')).configured_dir || '').toLowerCase() === dirB.toLowerCase(),
+    String((await getJson('/api/export/prefs')).configured_dir || '').toLowerCase() === dirB.toLowerCase(),
   10000, '输入新目录点保存生效');
   const dirBHl = await evaluate(`document.getElementById('export-dir-hint').textContent`);
   check('设置面板保存目录 B 成功且提示更新', dirBHl.includes(dirB), dirBHl);
 
   await evaluate(`document.getElementById('export-ask-each').click(); true`);
-  await waitUntil(async () => (await getJson('/api/export/settings')).ask_each_time === true, 10000,
+  await waitUntil(async () => (await getJson('/api/export/prefs')).ask_each_time === true, 10000,
     '勾选每次询问开关保存');
 
   /* ---------- 4. 桌面模式勾选「每次询问」：回退浏览器下载/另存为，不重复写服务端目录 ---------- */
@@ -288,7 +288,7 @@ try {
     `dirB 文件数=${readdirSync(dirB).length}`);
 
   await evaluate(`document.getElementById('export-ask-each').click(); true`);
-  await waitUntil(async () => (await getJson('/api/export/settings')).ask_each_time === false, 10000,
+  await waitUntil(async () => (await getJson('/api/export/prefs')).ask_each_time === false, 10000,
     '取消每次询问开关保存');
 
   /* ---------- 5. 桌面定位备份导出同样写进导出目录 ---------- */

@@ -121,6 +121,23 @@ def test_run_starts_scan_and_stops_server(photo_dir):
     assert servers[0].stops == 1  # closed 事件 + finally，不能重复停
 
 
+def test_run_enables_native_save_dialog_downloads(photo_dir):
+    """pywebview 默认取消下载，桌面 run 必须开启 ALLOW_DOWNLOADS 供「每次询问」弹另存为。"""
+
+    class _DownloadView(_View):
+        def __init__(self):
+            super().__init__()
+            self.settings = {"ALLOW_DOWNLOADS": False}
+
+    view = _DownloadView()
+
+    def factory(root):
+        return _Server(root)
+
+    assert desktop.run(photo_dir, view=view, server_factory=factory) == 0
+    assert view.settings["ALLOW_DOWNLOADS"] is True
+
+
 def test_menu_change_dir_swaps_server(photo_dir, tmp_path, monkeypatch):
     view = _View()
     servers = []

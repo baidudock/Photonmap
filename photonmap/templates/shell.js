@@ -293,7 +293,7 @@ function applyExportPrefsUi(data) {
   if (ask) ask.checked = !!EXPORT_PREFS.ask_each_time;
   if (hint) {
     hint.textContent = EXPORT_PREFS.ask_each_time
-      ? ('已开启「每次询问」：导出时弹出另存为窗口，默认起始目录为 ' + (EXPORT_PREFS.export_dir || ''))
+      ? '已开启「每次询问」：导出时弹出「另存为」窗口，可在窗口里自选保存目录或取消（取消则不落盘）'
       : ('当前生效目录：' + (EXPORT_PREFS.export_dir || '') +
          (EXPORT_PREFS.configured_dir ? '' : '（系统默认下载目录）'));
   }
@@ -301,7 +301,7 @@ function applyExportPrefsUi(data) {
 
 async function loadExportPrefs() {
   try {
-    const res = await fetch('/api/export/settings', { cache: 'no-store' });
+    const res = await fetch('/api/export/prefs', { cache: 'no-store' });
     const data = await res.json();
     if (res.ok && data.ok) {
       exportPrefsLoaded = true;

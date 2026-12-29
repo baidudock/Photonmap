@@ -38,6 +38,8 @@ EXPECTED_GET = {
     "/api/ai",
     # 定位数据备份导出（2026-12-21）
     "/api/location-backup",
+    # 导出文件位置配置读取（2026-12-29）：GET 读 / POST 写分离，避免同路径重叠
+    "/api/export/prefs",
 }
 
 EXPECTED_POST = {
@@ -52,6 +54,8 @@ EXPECTED_POST = {
     "/api/location-backup/restore",
     # 地图密钥持久化到 launcher.json（2026-12-28）
     "/api/credentials",
+    # 导出文件位置设置与导出落盘（2026-12-29）
+    "/api/export/settings", "/api/export/save", "/api/export/reveal",
 }
 
 

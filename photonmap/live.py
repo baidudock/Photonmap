@@ -468,7 +468,7 @@ class LiveHandler(
             elif path == "/api/location-backup":
                 # 定位数据（旁车文件）备份：用户主动点时才会走到这里
                 self._backup_export()
-            elif path == "/api/export/settings":
+            elif path == "/api/export/prefs":
                 self._send_json(self._export_settings_payload())
             elif path.startswith("/files/full/"):
                 self._send_full(path[len("/files/full/"):])

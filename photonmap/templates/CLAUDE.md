@@ -84,7 +84,7 @@
   - **按地点命名**：导出时取视野中心（折回 WGS-84）调 `/api/geocode/reverse` 反查地名做文件名，失败退回 `photos-viewport`；`safeFileName()` 去掉 Windows 非法字符。反查走 `opts.fetch`，node 测试可注入桩。
   - **视角元数据**：KML 写到 `<ExtendedData><Data name="photonmap">`，GeoJSON 写到顶层 `photonmap`，含 place / lat / lon / zoom / system（视角坐标固定 WGS-84）；`readViewMeta()` 读回。
   - **桌面导出落盘（2026-12-29）**：桌面 WebView2 的 pywebview 默认 `ALLOW_DOWNLOADS=False` 会静默取消 `<a download>`，所以四个模板给 `Geo.mount` 传 `onSaveExport`（`postToParent` 发 `photonmap:export-file`），由 `shell.js` 按环境分流：
-    - **桌面窗口（`isDesktopShell()`）且未勾「每次询问」**：POST `/api/export/save` 服务端写盘到 `launcher.json` 的 `export_dir`（未配置则写系统「下载」目录，`export_settings.py` 负责排他 `-2` 防覆盖、后缀白名单 `.kml/.geojson/.json`），弹右下角 `#export-notice` 提示完整路径 + 「打开所在文件夹」（POST `/api/export/reveal`，仅限导出目录内文件）。设置面板末尾 `#export-block` 改 `export_dir` / `ask_each_time`（持久化在 `launcher.json`，POST `/api/export/settings` 校验 session）。
+    - **桌面窗口（`isDesktopShell()`）且未勾「每次询问」**：POST `/api/export/save` 服务端写盘到 `launcher.json` 的 `export_dir`（未配置则写系统「下载」目录，`export_settings.py` 负责排他 `-2` 防覆盖、后缀白名单 `.kml/.geojson/.json`），弹右下角 `#export-notice` 提示完整路径 + 「打开所在文件夹」（POST `/api/export/reveal`，仅限导出目录内文件）。设置面板末尾 `#export-block` 改 `export_dir` / `ask_each_time`（持久化在 `launcher.json`，GET `/api/export/prefs` 读、POST `/api/export/settings` 写并校验 session）。
     - **桌面勾选「每次询问」或浏览器网页模式**：壳页面回发 `photonmap:export-download` 给 iframe 走原 `downloadText` `<a download>`（浏览器模式默认行为保持不变；桌面每次询问依赖 pywebview 原生另存弹窗）。
     - 定位标定「导出备份」同样：桌面默认模式走 `/api/export/save` 写进导出目录，其余保持原下载。
   - 纯函数 `viewportBounds` / `selectInViewport` / `buildViewportKml` / `buildViewportGeoJson` / `readViewMeta` / `safeFileName` / `reversePlace` 挂在 `PhotoMap.Geo` 上，node 侧可直接单测。
