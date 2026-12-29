@@ -391,7 +391,7 @@ async function saveExportOnServer(filename, content) {
 
 async function handleMapExport(info) {
   if (!info || typeof info.content !== 'string' || typeof info.filename !== 'string') return;
-  if (!exportPrefsLoaded) await loadExportPrefs();
+  if (isDesktopShell()) await loadExportPrefs();
   const label = (info.count != null ? (info.count + ' 个点到 ') : '') + (info.format || '文件');
   if (isDesktopShell() && !EXPORT_PREFS.ask_each_time) {
     try {
@@ -484,7 +484,7 @@ document.getElementById('backup-export').addEventListener('click', async functio
   const button = this;
   button.disabled = true;
   try {
-    if (isDesktopShell() && !exportPrefsLoaded) await loadExportPrefs();
+    if (isDesktopShell()) await loadExportPrefs();
     const res = await fetch('/api/location-backup', { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
