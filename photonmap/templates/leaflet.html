@@ -375,6 +375,10 @@ if (LIVE) {
             lat: point.lat, lon: point.lon, system: currentSystem
           });
         } },
+      { label: '导出此点', onSelect: function () {
+          /* 反查该点地名、按分层地址命名，导出一个点的 KML/GeoJSON */
+          geo.exportPoint(point.lat, point.lon, 'kml');
+        } },
       { label: '复制坐标', onSelect: function () { copyCoord(point.lat, point.lon); } }
     ]);
   });

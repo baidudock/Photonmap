@@ -1290,6 +1290,114 @@
     return (base || 'photos-viewport') + (extension || '');
   }
 
+  /* ---------------- 导出文件名：按分层地址拼 ----------------
+     规则：省（州）_市_区_地名，各段用下划线连；**缺级直接跳过，不补占位符**。
+     国内例：浙江省_杭州市_西湖区_三潭印月.kml；
+     国外同构逐级拼（州/省_市_区_街道名）：California_San_Francisco_Mission_Market_Street.kml。
+     层级来自服务端 /api/geocode/reverse 的 hierarchy（多源合并），前端只负责拼。
+
+     段序固定：country 不进文件名（只作国内国外判别的依据），
+     省/州 → 市 → 区 → 街道 → 地名。同一层里若多级同值（如区与街道同名）只留一段。 */
+
+  var NAME_LEVELS = ['state', 'city', 'district', 'street', 'name'];
+
+  function levelText(value) {
+    if (value === undefined || value === null) return '';
+    return String(value).trim();
+  }
+
+  /* 拼出文件名的基名（不含扩展名）。层级缺失就少一段，绝不补「未知」之类占位。
+
+     段内的空格也换成下划线：整串只以下划线分隔，
+     「San Francisco」写成 San_Francisco 才看得出是一段而不是两段。 */
+  function placeFileBase(levels) {
+    var parts = [];
+    var seen = {};
+    var src = levels || {};
+    for (var i = 0; i < NAME_LEVELS.length; i++) {
+      var key = NAME_LEVELS[i];
+      var text = levelText(src[key]);
+      if (!text) continue;
+      /* 同一段值重复出现（如直辖市 city 与 state 同名）只保留第一段 */
+      if (seen[text]) continue;
+      seen[text] = true;
+      parts.push(text.replace(/\s+/g, '_'));
+    }
+    return parts.join('_');
+  }
+
+  /* 完整文件名（含扩展名）。hierarchy 可以是服务端返回的对象，
+     也可以是旧接口那种只有一段短地名的字符串（兼容既有调用方）。 */
+  function placeFileName(levels, extension) {
+    var base = '';
+    if (levels && typeof levels === 'object') {
+      base = placeFileBase(levels);
+    } else {
+      base = levelText(levels);
+    }
+    if (!base) return 'photos-viewport' + (extension || '');
+    return safeFileName(base, extension);
+  }
+
+  /* 单个地理点的 KML：只有一个 Placemark，带坐标与地名。
+     与 buildViewportKml 同构（同样的 ExtendedData 视野元数据），
+     这样导入后侧栏能照常显示地点。 */
+  function buildPointKml(point, options) {
+    var opts = options || {};
+    var p = point || {};
+    var lat = Number(p.lat);
+    var lon = Number(p.lon);
+    var lines = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<kml xmlns="http://www.opengis.net/kml/2.2">',
+      '  <Document>',
+      '    <name>' + xmlEscape(String(opts.name || 'PhotonMap 导出点')) + '</name>'
+    ];
+    if (opts.view) {
+      /* ExtendedData 要用 <Data name><value>…</value></Data>，
+         读回时 childText(root, 'value') 靠的就是 value 这层 */
+      lines.push('    <ExtendedData>',
+        '      <Data name="photonmap"><value>' +
+          xmlEscape(JSON.stringify(viewData(opts.view))) + '</value></Data>',
+        '    </ExtendedData>');
+    }
+    lines.push('    <Placemark>');
+    lines.push('      <name>' + xmlEscape(String(p.name || opts.name || '')) + '</name>');
+    var desc = [];
+    if (p.name) desc.push('地名：' + p.name);
+    if (p.detail) desc.push('地址：' + p.detail);
+    desc.push('坐标：' + lat.toFixed(6) + ', ' + lon.toFixed(6) + ' (WGS-84)');
+    lines.push('      <description>' + xmlEscape(desc.join('\n')) + '</description>');
+    lines.push('      <Point><coordinates>' + lon.toFixed(6) + ',' + lat.toFixed(6) +
+      ',0</coordinates></Point>');
+    lines.push('    </Placemark>');
+    lines.push('  </Document>', '</kml>', '');
+    return lines.join('\n');
+  }
+
+  /* 单个地理点的 GeoJSON：一个 Feature。 */
+  function buildPointGeoJson(point, options) {
+    var opts = options || {};
+    var p = point || {};
+    var lat = Number(p.lat);
+    var lon = Number(p.lon);
+    var doc = {
+      type: 'FeatureCollection',
+      name: String(opts.name || 'PhotonMap 导出点'),
+      features: [{
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [round6(lon), round6(lat)] },
+        properties: {
+          name: String(p.name || ''),
+          detail: String(p.detail || ''),
+          wgs84: [round6(lon), round6(lat)]
+        }
+      }]
+    };
+    if (opts.view) doc.photonmap = viewData(opts.view);
+    return JSON.stringify(doc, null, 2);
+  }
+
   /* 拍摄轨迹：gx:Track（带时间）+ 普通 LineString（兜底）。
      与 Python 端的 KmlExporter 保持一致 —— 两条线都出，
      不认 gx 扩展的软件还能看到普通那条。
@@ -1474,14 +1582,31 @@
 
   /* 反查地名：只取短标签，失败一律当空串，不阻断导出 */
   function reversePlace(lat, lon, engine, fetcher) {
+    return reversePlaceFull(lat, lon, engine, fetcher).then(function (info) {
+      return info.label || '';
+    });
+  }
+
+  /* 反查地名（完整）：返回 {label, detail, hierarchy, source}。
+     hierarchy 是分层地址（省/市/区/街道/地名），供导出文件名拼段；
+     失败一律返回空对象，不阻断导出。 */
+  function reversePlaceFull(lat, lon, engine, fetcher) {
     var doFetch = fetcher || (typeof fetch === 'function' ? fetch : null);
-    if (!doFetch) return Promise.resolve('');
+    if (!doFetch) return Promise.resolve({ label: '', detail: '', hierarchy: {}, source: '' });
     var url = '/api/geocode/reverse?lat=' + encodeURIComponent(lat) +
       '&lon=' + encodeURIComponent(lon) + '&engine=' + encodeURIComponent(engine || 'leaflet');
     return Promise.resolve(doFetch(url, { cache: 'no-store' }))
       .then(function (res) { return res && res.ok ? res.json() : null; })
-      .then(function (data) { return data && data.ok ? (data.label || '') : ''; })
-      .catch(function () { return ''; });
+      .then(function (data) {
+        if (!data || !data.ok) return { label: '', detail: '', hierarchy: {}, source: '' };
+        return {
+          label: String(data.label || ''),
+          detail: String(data.detail || ''),
+          hierarchy: (data.hierarchy && typeof data.hierarchy === 'object') ? data.hierarchy : {},
+          source: String(data.source || '')
+        };
+      })
+      .catch(function () { return { label: '', detail: '', hierarchy: {}, source: '' }; });
   }
 
   function containerSize(adapter) {
@@ -1643,6 +1768,66 @@
       }
       downloadText(text, filename, mime);
       report(meta.reportText);
+    }
+
+    /* ---------------- 右键「导出此点」 ----------------
+       右键地图某一点 → 反查该点的地名 → 按分层地址（省_市_区_地名）命名，
+       导出一个只含该坐标的 KML / GeoJSON。
+
+       与视野导出共用 deliverViewportExport，所以保存位置两条通路都一样：
+       桌面走导出目录 / 另存为弹窗，浏览器走浏览器下载。 */
+    function exportPoint(lat, lon, format) {
+      var system = opts.system || 'wgs84';
+      var wgs = opts.convert ? opts.convert(lat, lon, 'wgs84', system)
+        : { lat: lat, lon: lon };
+      var isGeoJson = format === 'geojson' || format === 'json';
+
+      function emit(info) {
+        var levels = (info && info.hierarchy) ? info.hierarchy : {};
+        var place = (info && info.label) ? info.label : '';
+        /* 文件名：分层地址优先（省_市_区_地名）；反查不到就退回坐标兜底 */
+        var base = placeFileBase(levels);
+        if (!base) base = 'point-' + Number(wgs.lat).toFixed(5) + '_' + Number(wgs.lon).toFixed(5);
+        var view = {
+          place: place || base,
+          lat: Number(wgs.lat),
+          lon: Number(wgs.lon),
+          zoom: typeof adapter.getZoom === 'function' ? adapter.getZoom() : null,
+          system: 'wgs84'
+        };
+        var point = {
+          lat: Number(wgs.lat),
+          lon: Number(wgs.lon),
+          name: place || base,
+          detail: (info && info.detail) ? info.detail : ''
+        };
+        var reportText = '已导出此点到 ' + (isGeoJson ? 'GeoJSON' : 'KML') +
+          (place ? '（' + place + '）' : '');
+        if (isGeoJson) {
+          deliverViewportExport(
+            buildPointGeoJson(point, { name: base, view: view }),
+            safeFileName(base, '.geojson'),
+            'application/geo+json;charset=utf-8',
+            { count: 1, format: 'GeoJSON', place: place, reportText: reportText }
+          );
+        } else {
+          deliverViewportExport(
+            buildPointKml(point, { name: base, view: view }),
+            safeFileName(base, '.kml'),
+            'application/vnd.google-earth.kml+xml;charset=utf-8',
+            { count: 1, format: 'KML', place: place, reportText: reportText }
+          );
+        }
+      }
+
+      if (opts.live) {
+        /* 返回 Promise：调用方（右键菜单、测试）能等它导出完成 */
+        return reversePlaceFull(wgs.lat, wgs.lon, systemEngine(system), opts.fetch)
+          .then(emit)
+          .catch(function () { emit(null); });
+      }
+      emit(null);
+      return Promise.resolve();
     }
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -2028,7 +2213,9 @@
         var zoom = typeof adapter.getZoom === 'function' ? adapter.getZoom() : null;
         var system = opts.system || 'wgs84';
 
-        function emit(place) {
+        function emit(info) {
+          var place = (info && info.label) ? info.label : '';
+          var levels = (info && info.hierarchy) ? info.hierarchy : {};
           var view = {
             place: place || '',
             lat: wgs ? wgs.lat : (bounds.minLat + bounds.maxLat) / 2,
@@ -2036,7 +2223,9 @@
             zoom: zoom,
             system: 'wgs84'   /* 文件里存的视角坐标固定 WGS-84 */
           };
-          var name = place || 'photos-viewport';
+          /* 文件名按分层地址拼（省_市_区_地名），与右键「导出此点」同一套规则；
+             层级拿不到时退回旧的短地名，再不行用兜底名。 */
+          var name = placeFileName(levels, '') || place || 'photos-viewport';
           var isGeoJson = exportGeoJson;
           var reportText = '已导出 ' + rows.length + ' 个点到 ' + (isGeoJson ? 'GeoJSON' : 'KML') +
             (place ? '（' + place + '）' : '');
@@ -2058,9 +2247,9 @@
         }
 
         if (opts.live && wgs) {
-          reversePlace(wgs.lat, wgs.lon, systemEngine(system), opts.fetch).then(emit);
+          reversePlaceFull(wgs.lat, wgs.lon, systemEngine(system), opts.fetch).then(emit);
         } else {
-          emit('');
+          emit(null);
         }
       });
     }
@@ -2485,7 +2674,9 @@
       fitIds: function (ids) { layer.fitIds(ids); },
       setVisible: function (visible) { layer.setVisible(visible); },
       redraw: function (system) { layer.redraw(system); },
-      count: function () { return layer.count(); }
+      count: function () { return layer.count(); },
+      /* 右键「导出此点」：反查地名 → 按分层地址命名 → 导出一个点的 KML/GeoJSON */
+      exportPoint: exportPoint
     };
   }
 
@@ -2516,7 +2707,12 @@
     buildViewportGeoJson: buildViewportGeoJson,
     readViewMeta: readViewMeta,
     safeFileName: safeFileName,
+    placeFileBase: placeFileBase,
+    placeFileName: placeFileName,
+    buildPointKml: buildPointKml,
+    buildPointGeoJson: buildPointGeoJson,
     systemEngine: systemEngine,
-    reversePlace: reversePlace
+    reversePlace: reversePlace,
+    reversePlaceFull: reversePlaceFull
   };
 });

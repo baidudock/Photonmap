@@ -88,12 +88,22 @@
   - 视野范围由 `adapter.fromPixel(0,0)` 与 `fromPixel(w,h)` 取角点，与 rows 里的 `lat/lon` 同基准（Leaflet 系 WGS-84、高德 GCJ-02、百度 BD-09），筛选不换算；写入文件时取 `wgs_lat/wgs_lon` 折回 WGS-84。
   - 待确认照片不导出（坐标是候选值）；跨 180° 经线的视野按两段区间判断。
   - **按地点命名**：导出时取视野中心（折回 WGS-84）调 `/api/geocode/reverse` 反查地名做文件名，失败退回 `photos-viewport`；`safeFileName()` 去掉 Windows 非法字符。反查走 `opts.fetch`，node 测试可注入桩。
+  - **分层地址命名（2026-12-30）**：文件名改为按「省_市_区_地名」拼（国外同构逐级拼：州/省_市_区_街道名）。
+    - 层级来自服务端 `/api/geocode/reverse` 的 `hierarchy` 字段（`country`/`state`/`city`/`district`/`street`/`name`），由多源合并而成（Photon 最全；Nominatim 常超时、百度网页版被人机验证拦、高德需 key），**缺级直接少一段，不补占位符**。
+    - 前端纯函数 `placeFileBase(levels)` 拼基名、`placeFileName(levels, ext)` 出完整文件名；段内空格也换下划线（`San_Francisco`），同值只保留一段（直辖市不拼成「上海市_上海市」）。
+    - `reversePlaceFull()` 取完整反查结果（`reversePlace()` 只取短标签，保留给既有调用方）。
   - **视角元数据**：KML 写到 `<ExtendedData><Data name="photonmap">`，GeoJSON 写到顶层 `photonmap`，含 place / lat / lon / zoom / system（视角坐标固定 WGS-84）；`readViewMeta()` 读回。
   - **桌面导出落盘（2026-12-29）**：桌面 WebView2 的 pywebview 默认 `ALLOW_DOWNLOADS=False` 会静默取消 `<a download>`，所以四个模板给 `Geo.mount` 传 `onSaveExport`（`postToParent` 发 `photonmap:export-file`），由 `shell.js` 按环境分流：
     - **桌面窗口（`isDesktopShell()`）且未勾「每次询问」**：POST `/api/export/save` 服务端写盘到 `launcher.json` 的 `export_dir`（未配置则写系统「下载」目录，`export_settings.py` 负责排他 `-2` 防覆盖、后缀白名单 `.kml/.geojson/.json`），弹右下角 `#export-notice` 提示完整路径 + 「打开所在文件夹」（POST `/api/export/reveal`，仅限导出目录内文件）。设置面板末尾 `#export-block` 改 `export_dir` / `ask_each_time`（持久化在 `launcher.json`，GET `/api/export/prefs` 读、POST `/api/export/settings` 写并校验 session）。
     - **桌面勾选「每次询问」或浏览器网页模式**：壳页面回发 `photonmap:export-download` 给 iframe 走原 `downloadText` `<a download>`（浏览器模式默认行为保持不变；桌面每次询问依赖 pywebview 原生另存弹窗）。
     - 定位标定「导出备份」同样：桌面默认模式走 `/api/export/save` 写进导出目录，其余保持原下载。
   - 纯函数 `viewportBounds` / `selectInViewport` / `buildViewportKml` / `buildViewportGeoJson` / `readViewMeta` / `safeFileName` / `reversePlace` 挂在 `PhotoMap.Geo` 上，node 侧可直接单测。
+- **右键「导出此点」（2026-12-30）**：右键地图空白处 → 菜单「导出此点」，反查该点地名、按分层地址命名，导出一个只含该坐标的 KML / GeoJSON。
+  - 三个引擎模板（Leaflet / 百度 / 高德）都加了菜单项，调 `geo.exportPoint(lat, lon, 'kml')`；**谷歌模板不启用右键菜单**（只服务静态导出，没有写盘通路，保持原样）。
+  - `exportPoint` 返回 Promise（反查是异步的）；`buildPointKml` / `buildPointGeoJson` 生成单点文件，`<ExtendedData>` 同样写视角元数据，导入后侧栏能照常显示地点。
+  - 保存位置与视野导出同一条通路（`onSaveExport` → 壳页面 → 导出目录 / 另存为弹窗 / 浏览器下载）。
+  - 反查失败时退回坐标兜底名 `point-<lat>_<lon>`，不报错。
+  - 单测 `tests/js/export_point.test.mjs`；端到端 `tools/e2e_export_point.mjs`。
 
 ## 导入地理文件与地点侧栏
 

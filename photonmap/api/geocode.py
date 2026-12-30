@@ -75,6 +75,9 @@ class GeocodeApi:
         result = self.server.geocoder.reverse(lat, lon, engine=engine)
         if result is None:
             return {"ok": False, "label": "", "error": "反查不到地名"}
+        # hierarchy 是分层地址（省/市/区/街道/地名），给导出文件名拼段用；
+        # 缺级就少一段，前端负责跳过空段。
         return {"ok": True, "label": result["label"], "detail": result.get("detail", ""),
-                "source": result.get("source", "")}
+                "source": result.get("source", ""),
+                "hierarchy": result.get("hierarchy") or {}}
 

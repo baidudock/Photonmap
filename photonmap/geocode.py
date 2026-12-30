@@ -115,6 +115,69 @@ def _place_label(address: dict, detail: str) -> str:
     return ""
 
 
+# 层级字段的中文名：导出文件名按「省_市_区_地名」拼，这里先定好各源字段的口径。
+# 顺序即优先级，从粗到细。
+HIERARCHY_FIELDS = ("country", "state", "city", "district", "street", "name")
+
+
+def _clean_level(value) -> str:
+    """层级值清洗：空串、None、非字符串一律当没有。"""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        return ""
+    return value.strip()
+
+
+def _extract_hierarchy(props: dict, mapping: dict) -> dict:
+    """按字段映射从一个源的属性里抽层级。
+
+    ``mapping`` 是「本层级 → 源字段名」的字典，例如
+    ``{"state": "province", "city": "city"}``。源字段名不存在或为空就跳过，
+    **不补占位符** —— 缺一级就直接少一段，文件名仍能读懂。
+    """
+    out: dict = {}
+    if not isinstance(props, dict):
+        return out
+    for level, source_key in mapping.items():
+        value = _clean_level(props.get(source_key))
+        if value:
+            out[level] = value
+    return out
+
+
+def merge_hierarchy(levels: list[dict]) -> dict:
+    """合并多个源给出的层级：先到先得，后来者只补空缺。
+
+    实测各源的可用性差别很大：Photon 稳定给出 state/city/district/name，
+    Nominatim 的 address 结构不同，页面自抓的百度网页版只有一段地址文字。
+    所以规则是「谁先给谁算，后面的只填空位」，不覆盖已定的层级。
+    """
+    merged: dict = {}
+    for level in levels:
+        if not isinstance(level, dict):
+            continue
+        for key, value in level.items():
+            if key in HIERARCHY_FIELDS and not merged.get(key):
+                text = _clean_level(value)
+                if text:
+                    merged[key] = text
+    return merged
+
+
+def _hierarchy_enough(hierarchy: dict) -> bool:
+    """层级是否已经够用来拼文件名。
+
+    「省_市_区_地名」四段里，拿到前三段（省/市/区）与拿到具体地名都算够。
+    只有空层级或只剩一两个粗粒度层级时才算不够 —— 那时值得再问一个源。
+    """
+    if not hierarchy:
+        return False
+    fine = bool(hierarchy.get("name") or hierarchy.get("street"))
+    coarse = sum(1 for key in ("state", "city", "district") if hierarchy.get(key))
+    return fine and coarse >= 1
+
+
 def _merge_results(results: list[dict]) -> list[dict]:
     """合并多个源的搜索结果，按坐标去重。
 
@@ -337,10 +400,15 @@ class Geocoder:
         return merged
 
     def reverse(self, lat: float, lon: float, engine: str | None = None) -> dict | None:
-        """坐标 → 地名。返回 ``{label, detail, source}``，全失败返回 None。
+        """坐标 → 地名。返回 ``{label, detail, source, hierarchy}``，全失败返回 None。
 
         用于给导出的视野文件起一个能看懂的名字。坐标一律按 WGS-84 传入。
         地名取尽量短的一级（区/县/市），detail 留完整地址备用。
+
+        ``hierarchy`` 是给导出文件名用的分层地址（省/市/区/街道/地名），
+        由**多个源合并**而成：哪个源先给上哪一级就用哪一级的值，
+        后面的源只补空缺。实测各源可用性差别很大（Photon 最全，
+        Nominatim 常超时、百度网页版被人机验证拦），所以不能只靠单一源。
         """
         try:
             lat, lon = float(lat), float(lon)
@@ -356,16 +424,35 @@ class Geocoder:
         if hit is not None:
             return hit[0] if hit else None
 
+        # 第一源给 label/detail（既有行为：先到先得），各源的层级一起合并。
+        # 层级够了就收手：既省时间（Nominatim 超时要等满 6 秒），
+        # 也保证「先到先得」的取名行为不变。
+        first: dict | None = None
+        levels: list[dict] = []
         for name, fetch in self._reverse_sources(engine):
             try:
                 result = fetch(lat, lon)
             except Exception as exc:  # 网络问题、返回格式不对……都当这一源失败
                 log.info("反向地理编码源 %s 失败: %s", name, exc)
                 continue
-            if result:
-                self._cache_put(cache_key, [result])
-                return result
-        return None
+            if not result:
+                continue
+            if first is None:
+                first = result
+            hierarchy = result.get("hierarchy")
+            if hierarchy:
+                levels.append(hierarchy)
+            merged = merge_hierarchy(levels)
+            if _hierarchy_enough(merged):
+                break
+
+        if first is None:
+            return None
+        merged = merge_hierarchy(levels)
+        out = dict(first)
+        out["hierarchy"] = merged
+        self._cache_put(cache_key, [out])
+        return out
 
     def _reverse_sources(self, engine: str | None) -> list[tuple[str, object]]:
         """反查的数据源顺序：有 key 先用国内源，其余用 OSM。"""
@@ -392,7 +479,30 @@ class Geocoder:
         label = _place_label(address, detail)
         if not label:
             return None
-        return {"label": label, "detail": detail, "source": "nominatim"}
+        # Nominatim 的 address 层级：state=省/州、county 或 city_district=区/县、
+        # city=市、town/village=乡镇、suburb=街区。字段名不统一，逐个兜着取。
+        hierarchy = _extract_hierarchy(address, {
+            "country": "country",
+            "state": "state",
+            "city": "city",
+            "district": "city_district",
+        })
+        for key in ("county", "town", "village", "suburb", "township"):
+            value = _clean_level(address.get(key))
+            if value:
+                hierarchy.setdefault("district", value)
+                break
+        for key in ("road", "pedestrian", "footway", "residential", "place"):
+            value = _clean_level(address.get(key))
+            if value:
+                hierarchy.setdefault("street", value)
+                break
+        name = _clean_level(address.get("attraction") or address.get("building")
+                            or address.get("name") or address.get("residential"))
+        if name:
+            hierarchy.setdefault("name", name)
+        return {"label": label, "detail": detail, "source": "nominatim",
+                "hierarchy": hierarchy}
 
     def _reverse_photon(self, lat: float, lon: float) -> dict | None:
         self._throttle("photon")
@@ -410,7 +520,22 @@ class Geocoder:
         detail = ", ".join(str(v) for v in (
             props.get("street"), props.get("district"), props.get("city"), props.get("country")
         ) if v)
-        return {"label": label, "detail": detail, "source": "photon"}
+        # Photon 的字段名实测就是行政层级的口语叫法：
+        # state=省/州、city=市（直辖市直接是市）、district=区/街道、
+        # locality=社区/街区、street=街道、name=具体地名。
+        hierarchy = _extract_hierarchy(props, {
+            "country": "country",
+            "state": "state",
+            "city": "city",
+            "district": "district",
+            "street": "street",
+            "name": "name",
+        })
+        locality = _clean_level(props.get("locality"))
+        if locality:
+            hierarchy.setdefault("street", locality)
+        return {"label": label, "detail": detail, "source": "photon",
+                "hierarchy": hierarchy}
 
     def _reverse_amap(self, lat: float, lon: float) -> dict | None:
         self._throttle("amap")
@@ -430,7 +555,16 @@ class Geocoder:
             return None
         label = "".join(parts[:2]) if len(parts) > 1 else parts[0]
         detail = (payload.get("regeocode") or {}).get("formatted_address") or ""
-        return {"label": label, "detail": detail, "source": "amap"}
+        # 高德的 addressComponent 给的是标准行政层级：province/city/district/township。
+        hierarchy = _extract_hierarchy(component, {
+            "country": "country",
+            "state": "province",
+            "city": "city",
+            "district": "district",
+            "street": "township",
+        })
+        return {"label": label, "detail": detail, "source": "amap",
+                "hierarchy": hierarchy}
 
     def _reverse_baidu(self, lat: float, lon: float) -> dict | None:
         """百度网页版反查，免密钥。返回 BD-09 附近信息，这里只取地址文字。

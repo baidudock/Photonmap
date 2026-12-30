@@ -174,6 +174,59 @@ def test_geocode_reverse_endpoint_returns_label(photo_dir, tmp_path):
         server.server_close()
 
 
+def test_geocode_reverse_endpoint_returns_hierarchy(photo_dir, tmp_path):
+    """反查接口要给出分层地址：前端按它拼「省_市_区_地名」的文件名。"""
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+
+    def fake_reverse(lat, lon, engine=None):
+        return {
+            "label": "北山街道", "detail": "浙江省杭州市西湖区南山路",
+            "source": "photon",
+            "hierarchy": {
+                "country": "中国", "state": "浙江省", "city": "杭州市",
+                "district": "西湖区", "name": "南山路",
+            },
+        }
+
+    server.geocoder.reverse = fake_reverse
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        url = base + "/api/geocode/reverse?lat=30.25&lon=120.13&engine=leaflet"
+        with urllib.request.urlopen(url) as res:
+            data = json.loads(res.read().decode("utf-8"))
+        assert data["ok"] is True
+        assert data["hierarchy"]["state"] == "浙江省"
+        assert data["hierarchy"]["city"] == "杭州市"
+        assert data["hierarchy"]["district"] == "西湖区"
+        assert data["hierarchy"]["name"] == "南山路"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_geocode_reverse_endpoint_hierarchy_defaults_to_empty(photo_dir, tmp_path):
+    """反查不到层级时给空字典（不是 null），前端拼名时才不用判空。"""
+    server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
+
+    def fake_reverse(lat, lon, engine=None):
+        return {"label": "西湖区", "detail": "d", "source": "nominatim"}
+
+    server.geocoder.reverse = fake_reverse
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        url = base + "/api/geocode/reverse?lat=30.25&lon=120.13&engine=leaflet"
+        with urllib.request.urlopen(url) as res:
+            data = json.loads(res.read().decode("utf-8"))
+        assert data["hierarchy"] == {}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_geofiles_api_add_move_remove_and_content(photo_dir, tmp_path):
     """地理文件注册表：增删改只动配置，原文件始终保留。"""
     server = build_server(photo_dir, TILES, workdir=tmp_path / "work", port=0)
