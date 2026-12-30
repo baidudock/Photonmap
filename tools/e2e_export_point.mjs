@@ -305,6 +305,38 @@ try {
     savedText.includes('<Placemark') && savedText.includes('<coordinates>'),
     savedName);
 
+  /* ---------- 5b. 标准视角元素 <LookAt>：Google Earth 靠它定位初始视角 ---------- */
+  const lookAt = await evaluate(`(() => {
+    const doc = document.getElementById('mapframe').contentDocument;
+    const w = doc.defaultView;
+    const geo = w.PhotoMap.Geo;
+    const el = doc.getElementById('map');
+    const width = el.clientWidth || el.getBoundingClientRect().width;
+    const zoom = w.eval('map.getZoom()');
+    const center = w.eval('map.getCenter()');
+    const lat = center.lat;
+    const mpp = 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, zoom);
+    const want = (mpp * width / 2) / Math.tan(30 * Math.PI / 180);
+    return { width: width, zoom: zoom, lat: lat, want: want };
+  })()`);
+  check('取到真实视口宽度与缩放级别', lookAt.width > 0 && lookAt.zoom > 0,
+    JSON.stringify(lookAt));
+  const lookAtMatch = savedText.match(/<LookAt>([\s\S]*?)<\/LookAt>/);
+  check('落盘 KML 含 Document 级 <LookAt>（Google Earth 打开即定位到该视角）',
+    !!lookAtMatch && savedText.indexOf('<LookAt>') > savedText.indexOf('<Document>'),
+    lookAtMatch ? lookAtMatch[0].replace(/\s+/g, ' ') : '（没有 <LookAt>）');
+  const rangeMatch = lookAtMatch && lookAtMatch[1].match(/<range>([\d.]+)<\/range>/);
+  const gotRange = rangeMatch ? Number(rangeMatch[1]) : null;
+  check('<LookAt> 的 range 与「可见地面宽度一致」的换算相符',
+    gotRange !== null && Math.abs(gotRange - lookAt.want) / lookAt.want < 0.02,
+    '实际 ' + gotRange + ' m，期望约 ' + Math.round(lookAt.want) + ' m');
+  check('<LookAt> 子元素齐全且 tilt=0（垂直俯视）',
+    lookAtMatch && /<longitude>[\d.]+<\/longitude>/.test(lookAtMatch[1]) &&
+      /<latitude>[\d.]+<\/latitude>/.test(lookAtMatch[1]) &&
+      /<tilt>0<\/tilt>/.test(lookAtMatch[1]) &&
+      /<heading>0<\/heading>/.test(lookAtMatch[1]),
+    lookAtMatch ? lookAtMatch[0].replace(/\s+/g, ' ') : '');
+
   /* ---------- 6. 反查失败退回坐标兜底名 ---------- */
   reversePayload = { ok: false, label: '', error: '反查不到地名' };
   await evaluate(`(() => {

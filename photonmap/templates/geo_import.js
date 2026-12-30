@@ -1280,6 +1280,75 @@
     };
   }
 
+  /* ---------------- zoom → KML <LookAt> 的 range ----------------
+     KML 的标准视角元素是 <LookAt>（<Camera> 是它的兄弟，只能二选一）。
+     写 Document 级 <LookAt>，Google Earth 打开文件时会从当前视角飞过去，
+     直接落到导出时的位置与缩放 —— 不需要 gx:Tour。
+
+     <LookAt> 里没有「缩放级别」这种概念，只有 <range>：视点到目标点的直线距离（米）。
+     tilt=0（垂直向下看）时，range 就等于视点高度，所以换算的目标是
+     「让 Google Earth 里看到的地面范围 = 导出时网页地图里看到的地面范围」。
+
+     推导：
+       1. 墨卡托下每像素代表的地面长度 mpp = 156543.03392 · cos(lat) / 2^zoom
+          （256 px 瓦片、地球赤道周长 40075016.686 m）
+       2. 视口在地面上覆盖的宽度 W = mpp · viewportWidthPx
+       3. 视点距离 range = (W / 2) / tan(hfov / 2)
+          hfov 取 Google Earth 默认水平视场角 60°（1/tan(30°) ≈ 1.7320508）。
+          tilt=0 时可视地面宽度 = 2 · range · tan(hfov/2)，与上式互为逆运算。
+
+     依赖视口像素宽：同一 zoom 下视口越宽，range 越大。这是有意的 ——
+     「可见范围一致」比「zoom 数字一致」更贴近用户看到的东西。 */
+  var EARTH_CIRCUMFERENCE = 40075016.686;   /* 赤道周长（米） */
+  var TILE_SIZE = 256;                      /* 瓦片边长（像素） */
+  var GE_HFOV_DEG = 60;                     /* Google Earth 默认水平视场角 */
+  var GE_TAN_HALF_FOV = Math.tan(GE_HFOV_DEG * Math.PI / 360);
+
+  /* 由 zoom 与视口像素宽换算成 KML <range>（米）。参数不合法时返回 null。 */
+  function zoomToRange(zoom, lat, viewportWidthPx) {
+    /* null/undefined 不能当成 0：Number(null) 是 0，
+       那样「没有缩放级别」会变成「全球视角」，写出离谱的视距。 */
+    if (zoom === null || zoom === undefined) return null;
+    if (viewportWidthPx === null || viewportWidthPx === undefined) return null;
+    var z = Number(zoom);
+    var w = Number(viewportWidthPx);
+    if (!isFinite(z) || z < 0) return null;
+    if (!isFinite(w) || w <= 0) return null;
+    /* 纬度在 ±85.06° 之外是墨卡托的无效区，cos 会跑到 0 或反号 */
+    var clampedLat = Math.max(-85, Math.min(85, Number(lat) || 0));
+    var mpp = EARTH_CIRCUMFERENCE * Math.cos(clampedLat * Math.PI / 180) /
+      (TILE_SIZE * Math.pow(2, z));
+    var groundWidth = mpp * w;
+    var range = (groundWidth / 2) / GE_TAN_HALF_FOV;
+    return isFinite(range) && range > 0 ? range : null;
+  }
+
+  /* KML 的 <LookAt> 片段：标准视角元素，Google Earth 靠它定位初始视角。
+     longitude/latitude 是被看的目标点（WGS-84），range 是视距（米），
+     tilt=0 表示垂直向下俯视，heading=0 表示正北朝上。
+     altitudeMode 用 clampToGround：目标点贴在地面上（导出的是地面点位）。 */
+  function lookAtXml(view) {
+    var v = view || {};
+    var lat = Number(v.lat);
+    var lon = Number(v.lon);
+    if (!isFinite(lat) || !isFinite(lon)) return '';
+    /* range 缺失/null 都不能当成 0：视距 0 会让 Google Earth 贴到地面 */
+    if (v.range === null || v.range === undefined) return '';
+    var range = Number(v.range);
+    if (!isFinite(range) || range <= 0) return '';
+    return [
+      '    <LookAt>',
+      '      <longitude>' + lon.toFixed(6) + '</longitude>',
+      '      <latitude>' + lat.toFixed(6) + '</latitude>',
+      '      <altitude>0</altitude>',
+      '      <range>' + Number(range).toFixed(2) + '</range>',
+      '      <tilt>0</tilt>',
+      '      <heading>0</heading>',
+      '      <altitudeMode>clampToGround</altitudeMode>',
+      '    </LookAt>'
+    ].join('\n');
+  }
+
   /* 把地名变成可作文件名的短串；非法字符去掉，限长，空了用兜底名 */
   function safeFileName(place, extension) {
     var base = String(place || '').trim()
@@ -1354,6 +1423,10 @@
       '    <name>' + xmlEscape(String(opts.name || 'PhotonMap 导出点')) + '</name>'
     ];
     if (opts.view) {
+      /* 标准视角元素：Google Earth 打开文件时直接落到这个位置与缩放。
+         放在 <name> 之后、ExtendedData 之前，Document 级视角必须是 Feature 的子元素。 */
+      var lookAt = lookAtXml(opts.view);
+      if (lookAt) lines.push(lookAt);
       /* ExtendedData 要用 <Data name><value>…</value></Data>，
          读回时 childText(root, 'value') 靠的就是 value 这层 */
       lines.push('    <ExtendedData>',
@@ -1468,6 +1541,9 @@
       '    <name>' + xmlEscape(opts.name || 'PhotonMap 当前视野') + '</name>'
     ];
     if (opts.view) {
+      /* 标准视角元素：Google Earth 打开文件时直接落到这个位置与缩放 */
+      var lookAt = lookAtXml(opts.view);
+      if (lookAt) lines.push(lookAt);
       lines.push(
         '    <ExtendedData>',
         '      <Data name="photonmap">',
@@ -1615,6 +1691,13 @@
     var width = el.clientWidth || (el.getBoundingClientRect && el.getBoundingClientRect().width);
     var height = el.clientHeight || (el.getBoundingClientRect && el.getBoundingClientRect().height);
     return width && height ? { width: width, height: height } : null;
+  }
+
+  /* 视口宽度（像素）：zoom → KML <range> 换算要用。
+     取不到就返回 null —— 换算不出视距时不写 <LookAt>，不写错的视距。 */
+  function viewportWidthPx(adapter) {
+    var size = containerSize(adapter);
+    return size ? size.width : null;
   }
 
   function downloadText(text, filename, mime) {
@@ -1788,11 +1871,14 @@
         /* 文件名：分层地址优先（省_市_区_地名）；反查不到就退回坐标兜底 */
         var base = placeFileBase(levels);
         if (!base) base = 'point-' + Number(wgs.lat).toFixed(5) + '_' + Number(wgs.lon).toFixed(5);
+        var zoom = typeof adapter.getZoom === 'function' ? adapter.getZoom() : null;
         var view = {
           place: place || base,
           lat: Number(wgs.lat),
           lon: Number(wgs.lon),
-          zoom: typeof adapter.getZoom === 'function' ? adapter.getZoom() : null,
+          zoom: zoom,
+          /* KML <LookAt> 的视距：由 zoom 与视口宽度换算，Google Earth 靠它定位 */
+          range: zoomToRange(zoom, Number(wgs.lat), viewportWidthPx(adapter)),
           system: 'wgs84'
         };
         var point = {
@@ -1877,6 +1963,8 @@
           lat: cLat,
           lon: cLon,
           zoom: zoom,
+          /* KML <LookAt> 的视距：由 zoom 与视口宽度换算，Google Earth 靠它定位 */
+          range: zoomToRange(zoom, cLat, viewportWidthPx(adapter)),
           system: 'wgs84'
         };
         var reportText = (list.length === 1
@@ -2294,11 +2382,15 @@
         function emit(info) {
           var place = (info && info.label) ? info.label : '';
           var levels = (info && info.hierarchy) ? info.hierarchy : {};
+          var viewLat = wgs ? wgs.lat : (bounds.minLat + bounds.maxLat) / 2;
+          var viewLon = wgs ? wgs.lon : (bounds.minLon + bounds.maxLon) / 2;
           var view = {
             place: place || '',
-            lat: wgs ? wgs.lat : (bounds.minLat + bounds.maxLat) / 2,
-            lon: wgs ? wgs.lon : (bounds.minLon + bounds.maxLon) / 2,
+            lat: viewLat,
+            lon: viewLon,
             zoom: zoom,
+            /* KML <LookAt> 的视距：由 zoom 与视口宽度换算，Google Earth 靠它定位 */
+            range: zoomToRange(zoom, viewLat, size.width),
             system: 'wgs84'   /* 文件里存的视角坐标固定 WGS-84 */
           };
           /* 文件名按分层地址拼（省_市_区_地名），与右键「导出此点」同一套规则；
@@ -2793,6 +2885,9 @@
     placeFileName: placeFileName,
     buildPointKml: buildPointKml,
     buildPointGeoJson: buildPointGeoJson,
+    /* zoom → KML <LookAt> 的 range（米）：Google Earth 打开文件时的初始视距 */
+    zoomToRange: zoomToRange,
+    lookAtXml: lookAtXml,
     systemEngine: systemEngine,
     reversePlace: reversePlace,
     reversePlaceFull: reversePlaceFull

@@ -109,6 +109,14 @@
   - `geo.exportPhotoRows(rows, center, format)` 统一生成 KML（按拍摄日期分组、附拍摄轨迹与视角元数据），center 先折回 WGS-84 再反查分层地址命名；反查失败兜底 `cluster-N-<lat>_<lon>` / `photo-<lat>_<lon>`。
   - 三个实时引擎模板接线，保存位置与视野/单点导出共用 `deliverViewportExport`；谷歌静态模板不启用右键菜单。
   - 单测 `tests/js/export_photo_cluster.test.mjs`；端到端 `tools/e2e_export_photo_cluster.mjs`。
+- **KML 标准视角元素 `<LookAt>`（2026-12-31）**：导出的 KML 带 Document 级 `<LookAt>`，Google Earth 打开文件即定位到导出时的视角（Pro 会从当前视角飞过去），**不需要 gx:Tour**。
+  - `<LookAt>` 只有「视距 range（米）」没有「缩放级别」：按「可见地面宽度一致」换算 —— 墨卡托每像素米数 `156543.03392·cos(lat)/2^zoom` × 视口像素宽 = 地面宽度 W，再按 Google Earth 默认水平视场角 60° 反解 `range = (W/2)/tan(30°)`（tilt=0 时可视地面宽度 = 2·range·tan(hfov/2)）。
+  - 依赖视口像素宽是**有意的**：同一 zoom 下视口越宽可见范围越大，「范围一致」比「zoom 数字一致」更贴近用户所见。
+  - `<gx:horizFov>` 只在 tour 中生效，普通 LookAt 写了没用，故不写；换算直接采用 GE 默认 60°。
+  - 三个 KML 生成入口（视野导出 / 单点 / 簇与照片）统一经 `lookAtXml(view)` 写；`range` 算不出（无 zoom 或取不到视口宽度）时**不写 `<LookAt>`** —— 不写错的视距比不写强。`zoomToRange` / `lookAtXml` 挂在 `PhotoMap.Geo` 上供 node 单测。
+  - **陷阱**：`Number(null)` 是 0，把 null 的 zoom/range 当成有效值会写出「全球视角」的视距或 range=0；两处都要显式挡 null。
+  - PhotonMap 自己的导入不受影响：解析器只认已知元素，`<LookAt>` 被忽略；自定义 `<ExtendedData>` 元数据照旧读回。
+  - 单测 `tests/js/kml_lookat.test.mjs`；e2e `tools/e2e_export_point.mjs` 里加了落盘 `<LookAt>` 与 range 换算的断言。
 
 ## 导入地理文件与地点侧栏
 
