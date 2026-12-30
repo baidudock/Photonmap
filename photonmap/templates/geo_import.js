@@ -1830,6 +1830,84 @@
       return Promise.resolve();
     }
 
+    /* ---------------- 右键「导出此簇 / 此照片」 ----------------
+       簇 = 地图上挤在一起的一组照片/视频；单张也走这条通路。
+       把传入的每一行点位写进一个 KML（按拍摄日期分组，附带拍摄轨迹）。
+       center 是地图当前基准下的中心点（簇中心，可为 null），反查前折回 WGS-84。
+
+       与视野导出同一套命名与落盘通路：文件名按中心点的分层地址拼
+       （省_市_区_地名），保存位置同样可选。 */
+    function exportPhotoRows(rows, center, format) {
+      var list = (rows || []).filter(function (row) {
+        if (!row) return false;
+        var pair = wgsPair(row);
+        return isFinite(pair.lat) && isFinite(pair.lon);
+      });
+      if (!list.length) return Promise.resolve(null);
+
+      var system = opts.system || 'wgs84';
+      var isGeoJson = format === 'geojson' || format === 'json';
+      var zoom = typeof adapter.getZoom === 'function' ? adapter.getZoom() : null;
+      var cLat = center && isFinite(Number(center.lat)) ? Number(center.lat) : NaN;
+      var cLon = center && isFinite(Number(center.lon)) ? Number(center.lon) : NaN;
+      if (isFinite(cLat) && isFinite(cLon)) {
+        var wgsCenter = opts.convert ? opts.convert(cLat, cLon, 'wgs84', system)
+          : { lat: cLat, lon: cLon };
+        cLat = Number(wgsCenter.lat);
+        cLon = Number(wgsCenter.lon);
+      }
+      if (!isFinite(cLat) || !isFinite(cLon)) {
+        /* 没给中心（单张照片）或换算失败：用第一张的坐标兜底 */
+        var first = wgsPair(list[0]);
+        cLat = first.lat;
+        cLon = first.lon;
+      }
+
+      function emit(info) {
+        var levels = (info && info.hierarchy) ? info.hierarchy : {};
+        var place = (info && info.label) ? info.label : '';
+        var base = placeFileBase(levels);
+        if (!base) {
+          base = (list.length === 1
+            ? 'photo-' : 'cluster-' + list.length + '-') +
+            Number(cLat).toFixed(5) + '_' + Number(cLon).toFixed(5);
+        }
+        var view = {
+          place: place || base,
+          lat: cLat,
+          lon: cLon,
+          zoom: zoom,
+          system: 'wgs84'
+        };
+        var reportText = (list.length === 1
+          ? '已导出此照片到 ' : '已导出 ' + list.length + ' 个点到 ') +
+          (isGeoJson ? 'GeoJSON' : 'KML') + (place ? '（' + place + '）' : '');
+        if (isGeoJson) {
+          deliverViewportExport(
+            buildViewportGeoJson(list, { name: base, view: view }),
+            safeFileName(base, '.geojson'),
+            'application/geo+json;charset=utf-8',
+            { count: list.length, format: 'GeoJSON', place: place, reportText: reportText }
+          );
+        } else {
+          deliverViewportExport(
+            buildViewportKml(list, { name: base, view: view }),
+            safeFileName(base, '.kml'),
+            'application/vnd.google-earth.kml+xml;charset=utf-8',
+            { count: list.length, format: 'KML', place: place, reportText: reportText }
+          );
+        }
+      }
+
+      if (opts.live) {
+        return reversePlaceFull(cLat, cLon, systemEngine(system), opts.fetch)
+          .then(emit)
+          .catch(function () { emit(null); });
+      }
+      emit(null);
+      return Promise.resolve();
+    }
+
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('message', function (event) {
         if (event.origin !== window.location.origin) return;
@@ -2676,7 +2754,11 @@
       redraw: function (system) { layer.redraw(system); },
       count: function () { return layer.count(); },
       /* 右键「导出此点」：反查地名 → 按分层地址命名 → 导出一个点的 KML/GeoJSON */
-      exportPoint: exportPoint
+      exportPoint: exportPoint,
+      /* 右键「导出此簇 / 此照片」：按传入的照片行导出 KML/GeoJSON */
+      exportPhotoRows: exportPhotoRows,
+      exportCluster: exportPhotoRows,
+      exportPhoto: function (photo, format) { return exportPhotoRows([photo], null, format); }
     };
   }
 

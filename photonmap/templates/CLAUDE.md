@@ -104,6 +104,11 @@
   - 保存位置与视野导出同一条通路（`onSaveExport` → 壳页面 → 导出目录 / 另存为弹窗 / 浏览器下载）。
   - 反查失败时退回坐标兜底名 `point-<lat>_<lon>`，不报错。
   - 单测 `tests/js/export_point.test.mjs`；端到端 `tools/e2e_export_point.mjs`。
+- **右键「导出此簇 / 此照片」（2026-12-31）**：右键簇代表标记 → 「导出此簇（N 个）」导出簇内全部照片/视频；右键单张标记 → 「导出此照片」只导出这一张。
+  - `ClusterView.clusterOf(i)` 反查所属簇，`onMarkerContext` 第四参把簇交给模板；`spidered` 散开的圈按单张处理。
+  - `geo.exportPhotoRows(rows, center, format)` 统一生成 KML（按拍摄日期分组、附拍摄轨迹与视角元数据），center 先折回 WGS-84 再反查分层地址命名；反查失败兜底 `cluster-N-<lat>_<lon>` / `photo-<lat>_<lon>`。
+  - 三个实时引擎模板接线，保存位置与视野/单点导出共用 `deliverViewportExport`；谷歌静态模板不启用右键菜单。
+  - 单测 `tests/js/export_photo_cluster.test.mjs`；端到端 `tools/e2e_export_photo_cluster.mjs`。
 
 ## 导入地理文件与地点侧栏
 

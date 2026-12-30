@@ -246,7 +246,11 @@
       p.lat, p.lon, p, function () { self.select(i); }, 0,
       this.onMarkerContext
         ? (function (index) {
-            return function (cx, cy) { self.onMarkerContext(index, cx, cy); };
+            /* 右键时把所属簇一起给出去：簇代表标记的右键要能导出整簇，
+               单张的右键还是原来的菜单。 */
+            return function (cx, cy) {
+              self.onMarkerContext(index, cx, cy, self.clusterOf(index));
+            };
           })(i)
         : null
     );
@@ -482,11 +486,7 @@
   };
 
   ClusterView.prototype.select = function (photoIndex) {
-    var cluster = null;
-    this.clusters.forEach(function (c) {
-      if (!cluster && c.indices.indexOf(photoIndex) !== -1) cluster = c;
-    });
-    if (!cluster) cluster = { indices: [photoIndex], size: 1 };
+    var cluster = this.clusterOf(photoIndex);
     /* 散开的簇（放大后围成一圈）：点哪张就从哪张开始看，上一张/下一张只在这一圈里循环。
        第三参 scoped 告诉模板：直接开灯箱、把照片集限定为本簇，不要弹胶卷。 */
     if (cluster.spidered) {
@@ -494,6 +494,17 @@
       return;
     }
     this.onSelect(photoIndex, cluster.indices);
+  };
+
+  /* 反查某张照片属于哪个簇。找不到就当成「自己一个」的单张簇。
+     模板的右键菜单靠它判断「这是簇还是单张」，好决定要不要给「导出此簇」。 */
+  ClusterView.prototype.clusterOf = function (photoIndex) {
+    var found = null;
+    this.clusters.forEach(function (c) {
+      if (!found && c.indices.indexOf(photoIndex) !== -1) found = c;
+    });
+    if (!found) return { indices: [photoIndex], size: 1, rep: photoIndex };
+    return found;
   };
 
   /* 待确认定位的照片：位置还没定下来，先按推断出的候选位置显示，

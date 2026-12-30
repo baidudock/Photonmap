@@ -564,22 +564,36 @@ function medianPoint(indices) {
   };
 }
 
-/* 单张照片的右键菜单。待确认的照片措辞不同：位置还没定，是「定位」不是「改位置」。 */
-function photoMenu(clientX, clientY, photo, pending) {
+/* 单张照片 / 簇的右键菜单。待确认的照片措辞不同：位置还没定，是「定位」不是「改位置」。
+   第五参 cluster 由 ClusterView 给出：代表多张照片时给「导出此簇」，单张给「导出此照片」。 */
+function photoMenu(clientX, clientY, photo, pending, cluster) {
   if (!menu || !photo || !photo.key) return;
   suppressMapMenuUntil = Date.now() + 250;
   const point = pending ? photo.candidate : photo;
-  menu.open(clientX, clientY, [
+  const items = [
     { label: pending ? '定位到这里…' : '改动位置', onSelect: function () {
         postToParent({ type: 'photonmap:edit-location', key: photo.key });
       } },
     { label: '复制坐标',
       disabled: !(point && isFinite(point.lat) && isFinite(point.lon)),
-      onSelect: function () { copyCoord(point.lat, point.lon); } },
-    { label: '删除照片', danger: true, onSelect: function () {
-        postToParent({ type: 'photonmap:trash-photos', keys: [photo.key] });
-      } }
-  ]);
+      onSelect: function () { copyCoord(point.lat, point.lon); } }
+  ];
+  if (!pending) {
+    if (cluster && cluster.size > 1 && !cluster.spidered) {
+      items.push({ label: '导出此簇（' + cluster.size + ' 个）', onSelect: function () {
+        const rows = cluster.indices.map(function (i) { return activePhotos[i]; }).filter(Boolean);
+        geo.exportPhotoRows(rows, { lat: cluster.centerLat, lon: cluster.centerLon }, 'kml');
+      } });
+    } else {
+      items.push({ label: '导出此照片', onSelect: function () {
+        geo.exportPhotoRows([photo], null, 'kml');
+      } });
+    }
+  }
+  items.push({ label: '删除照片', danger: true, onSelect: function () {
+    postToParent({ type: 'photonmap:trash-photos', keys: [photo.key] });
+  } });
+  menu.open(clientX, clientY, items);
 }
 
 if (LIVE) {
@@ -723,8 +737,8 @@ const clusterView = new PhotoMap.ClusterView(activePhotos, adapter, {
   onDrag: LIVE ? function (photoIndex, point) {
     onPhotoDragged(PHOTOS.indexOf(activePhotos[photoIndex]), point);
   } : null,
-  onMarkerContext: LIVE ? function (index, cx, cy) {
-    photoMenu(cx, cy, activePhotos[index], false);
+  onMarkerContext: LIVE ? function (index, cx, cy, cluster) {
+    photoMenu(cx, cy, activePhotos[index], false, cluster);
   } : null
 });
 
