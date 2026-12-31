@@ -99,6 +99,15 @@
     - **桌面勾选「每次询问」或浏览器网页模式**：壳页面回发 `photonmap:export-download` 给 iframe 走原 `downloadText` `<a download>`（浏览器模式默认行为保持不变；桌面每次询问依赖 pywebview 原生另存弹窗）。
     - 定位标定「导出备份」同样：桌面默认模式走 `/api/export/save` 写进导出目录，其余保持原下载。
   - 纯函数 `viewportBounds` / `selectInViewport` / `buildViewportKml` / `buildViewportGeoJson` / `readViewMeta` / `safeFileName` / `reversePlace` 挂在 `PhotoMap.Geo` 上，node 侧可直接单测。
+- **右键导出先选保存文件夹（2026-12-31）**：右键「导出此点 / 此簇 / 此照片」在桌面模式下**先弹目录浏览面板让用户选文件夹**，选完才落盘。
+  - 用户原话：「右键导出，文件直接下载到了某人文件夹，我希望可以让我选择文件夹再下载」。
+  - **做法**：右键导出在 `deliverViewportExport` 的 meta 里带 `pickFolder: true` → 壳页面 `handleMapExport` 看到 `info.pickFolder` 就先 `await pickExportFolder()`，拿到目录后带着 `target_dir` 调 `/api/export/save`。
+  - **复用已有面板**：用的是设置面板那套目录浏览面板（`#browse` + `/api/browse`），新增 `BROWSE_MODE = 'export-once'` 分支 —— 与 `'export'`（改全局导出位置）分开：这次导出**只影响这一次**，不改 `launcher.json` 的 `export_dir`。面板标题「选择这次导出的保存文件夹」，按钮「保存到这个文件夹」。
+  - **取消 = 不落盘**：用户点「取消」或按 Esc → resolve null → 提示「已取消导出，没有保存文件」，**不静默写回下载目录**（那正是用户嫌的行为）。取消/确定都要清掉一次性回调 `EXPORT_ONCE_RESOLVE`，否则 Promise 悬挂、导出流程卡死。
+  - **视野导出（工具条「导出」）不带 `pickFolder`** —— 行为与原来一致（直接落全局导出目录）。工具条「导出」是高频操作，右键才是「这次要单独放个地方」。
+  - **服务端**：`/api/export/save` 新增可选 `target_dir`（不传 = 落全局导出目录，老行为不变）；目录不存在 → 400 中文错误。`reveal_export_file` 新增 `extra_roots` 参数 —— 「打开所在文件夹」只放行**服务端自己写过的目录**（`server.export_dirs`），不放行客户端传的任意路径。
+  - **浏览器模式**：网页没法弹自定义目录选择器，仍走浏览器下载通道（行为不变）。
+  - 单测 `tests/js/export_pick_folder.test.mjs`（4 例）；端到端 `tools/e2e_export_point.mjs` / `tools/e2e_export_photo_cluster.mjs`（共享辅助模块 `tools/e2e_export_pick_folder_helper.mjs`，后缀 `_helper.mjs` 的文件不会被 `run_e2e.mjs` 当测试脚本跑）。
 - **右键「导出此点」（2026-12-30）**：右键地图空白处 → 菜单「导出此点」，反查该点地名、按分层地址命名，导出一个只含该坐标的 KML / GeoJSON。
   - 三个引擎模板（Leaflet / 百度 / 高德）都加了菜单项，调 `geo.exportPoint(lat, lon, 'kml')`；**谷歌模板不启用右键菜单**（只服务静态导出，没有写盘通路，保持原样）。
   - `exportPoint` 返回 Promise（反查是异步的）；`buildPointKml` / `buildPointGeoJson` 生成单点文件，`<ExtendedData>` 同样写视角元数据，导入后侧栏能照常显示地点。

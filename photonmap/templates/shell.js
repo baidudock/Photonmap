@@ -378,15 +378,43 @@ function showExportNotice(text, savedPath, isError) {
   exportNoticeTimer = setTimeout(hideExportNotice, isError ? 30000 : 20000);
 }
 
-async function saveExportOnServer(filename, content) {
+async function saveExportOnServer(filename, content, targetDir) {
+  const body = { session: SESSION, filename: filename, content: content };
+  /* targetDir 只在「这次导出用户现选了文件夹」时带上；
+     不带就走全局导出目录（老行为不变）。 */
+  if (targetDir) body.target_dir = targetDir;
   const res = await fetch('/api/export/save', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session: SESSION, filename: filename, content: content }),
+    body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
   return data;
+}
+
+/* 右键导出要用户先选保存文件夹（2026-12-31 用户反馈：
+   「右键导出，文件直接下载到了某人文件夹，我希望可以让我选择文件夹再下载」）。
+   复用设置面板里那套目录浏览面板（#browse + /api/browse）——
+   同一套「↑ 上一级 / 盘符 / 粘路径」的操作，不另造一个。
+
+   返回 Promise：选好文件夹 resolve 该路径；取消 resolve null（这次导出不落盘）。 */
+function pickExportFolder() {
+  return new Promise((resolve) => {
+    const dialog = document.getElementById('browse');
+    if (!dialog) { resolve(EXPORT_PREFS.export_dir || ''); return; }
+    const title = dialog.querySelector('.head');
+    if (title) title.textContent = '选择这次导出的保存文件夹';
+    const pick = document.getElementById('browse-pick');
+    if (pick) pick.textContent = '保存到这个文件夹';
+    BROWSE_MODE = 'export-once';
+    dialog.hidden = false;
+    loadBrowseDrives();
+    browseTo(EXPORT_PREFS.export_dir || '');
+    /* 面板的「选择当前文件夹」按钮在 browse-pick 的监听里统一处理，
+       这里只登记一次性回调，拿到路径后立刻收起面板。 */
+    EXPORT_ONCE_RESOLVE = resolve;
+  });
 }
 
 async function handleMapExport(info) {
@@ -394,8 +422,15 @@ async function handleMapExport(info) {
   if (isDesktopShell()) await loadExportPrefs();
   const label = (info.count != null ? (info.count + ' 个点到 ') : '') + (info.format || '文件');
   if (isDesktopShell() && !EXPORT_PREFS.ask_each_time) {
+    /* 右键导出：先问保存文件夹，再落盘。
+       用户取消选择就不落盘（不静默写回下载目录 —— 那正是用户嫌的）。 */
+    let targetDir = '';
+    if (info.pickFolder) {
+      targetDir = await pickExportFolder();
+      if (!targetDir) { showExportNotice('已取消导出，没有保存文件', '', false); return; }
+    }
     try {
-      const saved = await saveExportOnServer(info.filename, info.content);
+      const saved = await saveExportOnServer(info.filename, info.content, targetDir || undefined);
       showExportNotice('已导出 ' + label + ' → ' + saved.path, saved.path, false);
     } catch (err) {
       showExportNotice('导出失败：' + err.message, '', true);
@@ -3158,6 +3193,10 @@ let FOLDER_ROOTS = [];
 let FOLDER_EXCLUDES = [];
 let browseCurrent = '';
 let BROWSE_MODE = 'roots';
+/* 「这次导出选文件夹」模式下的一次性回调：
+   选好文件夹后 resolve 路径给 handleMapExport，取消则 resolve null。
+   用完立刻置空 —— 不能让下一次导出拿到上一次的回调。 */
+let EXPORT_ONCE_RESOLVE = null;
 
 async function loadFolders() {
   try {
@@ -3285,7 +3324,15 @@ document.getElementById('folder-apply').addEventListener('click', async function
   }
 });
 
+/* 目录浏览请求的序号：只有**最新一次** browseTo 的结果才生效。
+   少了这个保护就有竞态 —— 面板打开时会先 browseTo(当前导出目录)，
+   用户随后又 browseTo(别的目录)，两个请求谁先回不确定：
+   先发的那次如果后到，会把面板位置覆盖回去，用户点的目录就白点了。
+   （2026-12-31 端到端测试踩到：target_dir 变成了全局导出目录而不是用户选的那个。） */
+let browseSeq = 0;
+
 async function browseTo(path) {
+  const seq = ++browseSeq;
   let data;
   try {
     const res = await fetch('/api/browse', {
@@ -3298,9 +3345,11 @@ async function browseTo(path) {
     });
     data = await res.json();
   } catch (err) {
-    alert('读取目录失败：' + err.message);
+    if (seq === browseSeq) alert('读取目录失败：' + err.message);
     return;
   }
+  /* 已经有更新的请求在跑了 → 这次的结果过期，丢掉 */
+  if (seq !== browseSeq) return;
   if (!data.ok) {
     alert(data.error || '无法读取目录');
     return;
@@ -3429,11 +3478,24 @@ document.getElementById('browse-path').addEventListener('keydown', function (eve
 
 document.getElementById('browse-cancel').addEventListener('click', function () {
   document.getElementById('browse').hidden = true;
+  /* 取消也要把等待中的导出收尾（resolve null = 这次不落盘），
+     否则那个 Promise 永远挂着，导出流程卡死。 */
+  const resolve = EXPORT_ONCE_RESOLVE;
+  EXPORT_ONCE_RESOLVE = null;
+  if (resolve) resolve(null);
 });
 
 document.getElementById('browse-pick').addEventListener('click', function () {
   if (!browseCurrent) {
     alert('先进入一个文件夹。');
+    return;
+  }
+  /* 「这次导出选文件夹」：只影响这一次导出，不改全局导出位置。 */
+  if (BROWSE_MODE === 'export-once') {
+    document.getElementById('browse').hidden = true;
+    const resolve = EXPORT_ONCE_RESOLVE;
+    EXPORT_ONCE_RESOLVE = null;
+    if (resolve) resolve(browseCurrent);
     return;
   }
   if (BROWSE_MODE === 'export') {
@@ -4918,6 +4980,15 @@ async function renderTrash() {
 /* Esc 关掉这两个对话框（导入进行中时不关，免得误触丢掉队列） */
 document.addEventListener('keydown', function (event) {
   if (event.key !== 'Escape') return;
+  /* 目录浏览面板：Esc 等同「取消」——选导出文件夹时要把等待中的导出收尾 */
+  const browseEl = document.getElementById('browse');
+  if (browseEl && !browseEl.hidden) {
+    browseEl.hidden = true;
+    const resolve = EXPORT_ONCE_RESOLVE;
+    EXPORT_ONCE_RESOLVE = null;
+    if (resolve) resolve(null);
+    return;
+  }
   if (!trashConfirmEl.hidden) { closeTrashConfirm(); return; }
   if (!importEl.hidden && !importBusy) resetImport();
 });

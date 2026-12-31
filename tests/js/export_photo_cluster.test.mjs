@@ -162,6 +162,8 @@ test('右键导出此照片: 单张 KML、分层命名与反查失败兜底', as
     assert.equal(saved.length, 1);
     assert.equal(saved[0].filename, '浙江省_杭州市_断桥.kml');
     assert.equal(saved[0].count, 1);
+    /* 右键导出要带 pickFolder 标记：桌面模式据此先弹文件夹选择面板 */
+    assert.equal(saved[0].pickFolder, true, '右键「导出此照片」应要求先选保存文件夹');
     assert.equal((saved[0].content.match(/<Placemark>/g) || []).length, 1);
     assert.ok(saved[0].content.includes('DSC_0001.jpg'));
     assert.ok(saved[0].content.includes('120.150000,30.258000,0'));
@@ -212,6 +214,8 @@ test('右键导出此簇: 簇内每行都进 KML，中心折回 WGS-84，含拍�
     assert.equal(saved.length, 1);
     assert.equal(saved[0].filename, '浙江省_杭州市_西湖区.kml');
     assert.equal(saved[0].count, 3);
+    /* 右键导出要带 pickFolder 标记 */
+    assert.equal(saved[0].pickFolder, true, '右键「导出此簇」应要求先选保存文件夹');
     assert.equal((saved[0].content.match(/<Point>/g) || []).length, 3);
     assert.ok(saved[0].content.includes('IMG_1.jpg'));
     assert.ok(saved[0].content.includes('VID_2.mp4'));

@@ -121,6 +121,8 @@ test('有 onSaveExport 桥接时：交给桥接，不在本地触发 <a download
     assert.ok(saved[0].content.includes('<kml'));
     assert.equal(saved[0].count, 1);
     assert.equal(saved[0].format, 'KML');
+    /* 工具条「导出」（视野导出）不弹文件夹选择 —— 行为与原来一致 */
+    assert.equal(saved[0].pickFolder, false);
     assert.equal(env.downloads.length, 0, '桥接模式下不该在 iframe 本地直接下载');
   } finally {
     env.restore();

@@ -184,6 +184,8 @@ test('单点导出: 反查层级拼出文件名，反查失败退回坐标兜底
     assert.equal(saved.length, 1);
     assert.equal(saved[0].filename, '浙江省_杭州市_西湖区_南山路.kml');
     assert.ok(saved[0].content.includes('<Placemark>'));
+    /* 右键导出要带 pickFolder 标记：桌面模式据此先弹文件夹选择面板 */
+    assert.equal(saved[0].pickFolder, true, '右键「导出此点」应要求先选保存文件夹');
 
     /* 反查失败：退回坐标兜底名，且不抛错 */
     const geo2 = Geo.mount(container, adapter, {

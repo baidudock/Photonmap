@@ -216,3 +216,99 @@ def test_export_api_end_to_end(photo_dir, tmp_path, monkeypatch):
         assert prefs["ask_each_time"] is True  # 未传 ask_each_time 保持原值
     finally:
         _stop(server, thread)
+
+
+def test_export_save_accepts_one_off_target_dir(photo_dir, tmp_path, monkeypatch):
+    """右键导出让用户现选文件夹：落盘到指定目录，且不改全局导出位置。
+
+    2026-12-31 用户反馈：「右键导出，文件直接下载到了某人文件夹，
+    我希望可以让我选择文件夹再下载」。
+    """
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "la"))
+    global_dir = tmp_path / "全局导出目录"
+    once_dir = tmp_path / "这次选定的目录"
+    global_dir.mkdir()
+    once_dir.mkdir()
+    server, thread = _serve(photo_dir, tmp_path)
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        session = _session(base)
+
+        st, prefs, _ = _http(base, "/api/export/settings", {
+            "session": session, "export_dir": str(global_dir),
+        })
+        assert st == 200 and prefs["configured_dir"] == str(global_dir.resolve())
+
+        # 指定目录落盘：文件进「这次选定的目录」，全局目录不受影响
+        st, saved, _ = _http(base, "/api/export/save", {
+            "session": session, "filename": "西湖.kml", "content": "<kml/>",
+            "target_dir": str(once_dir),
+        })
+        assert st == 200 and saved["ok"] is True
+        assert Path(saved["path"]).parent == once_dir.resolve()
+        assert Path(saved["path"]).name == "西湖.kml"
+        assert (once_dir / "西湖.kml").read_text(encoding="utf-8") == "<kml/>"
+        assert list(global_dir.iterdir()) == [], "全局导出目录不该被写"
+        # 全局导出位置也没被这次导出改掉
+        st, prefs2, _ = _http(base, "/api/export/prefs")
+        assert prefs2["configured_dir"] == str(global_dir.resolve())
+
+        # 目录不存在：400 中文 JSON，不落盘
+        st, err, _ = _http(base, "/api/export/save", {
+            "session": session, "filename": "西湖.kml", "content": "<kml/>",
+            "target_dir": str(tmp_path / "根本没有这个目录"),
+        })
+        assert st == 400 and err and err["ok"] is False
+        assert "导出目录不存在" in err["error"]
+
+        # target_dir 不是字符串：400
+        st, err, _ = _http(base, "/api/export/save", {
+            "session": session, "filename": "西湖.kml", "content": "<kml/>",
+            "target_dir": 123,
+        })
+        assert st == 400 and err and "导出目录格式不对" in err["error"]
+
+        # reveal 能打开这次导出目录里的文件（服务端自己写过的位置）
+        popen_calls = []
+        monkeypatch.setattr(subprocess, "Popen", lambda args, **kw: popen_calls.append(args))
+        st, rv, _ = _http(base, "/api/export/reveal", {"session": session, "path": saved["path"]})
+        assert st == 200 and rv["ok"] is True
+        assert len(popen_calls) == 1
+
+        # 目录外的文件仍然拒绝 —— 边界没有因为这次导出而放松
+        outside = tmp_path / "outside.kml"
+        outside.write_text("<kml/>", encoding="utf-8")
+        st, rv_err, _ = _http(base, "/api/export/reveal", {"session": session, "path": str(outside)})
+        assert st == 400 and rv_err and "打开所在文件夹失败" in rv_err["error"]
+        assert len(popen_calls) == 1
+    finally:
+        _stop(server, thread)
+
+
+def test_reveal_export_file_allows_extra_roots(tmp_path, monkeypatch):
+    """reveal_export_file 的 extra_roots：只放开明确列出的目录，别的不放行。"""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "la"))
+    base_dir = tmp_path / "全局"
+    extra_dir = tmp_path / "临时"
+    base_dir.mkdir()
+    extra_dir.mkdir()
+    # reveal 会真的拉起 explorer.exe —— 测试里必须 mock 掉，
+    # 否则会弹一堆资源管理器窗口。
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **kw: None)
+    # 全局导出目录要真的指到 base_dir，否则默认是系统「下载」目录
+    export_settings.save_export_prefs(export_dir=str(base_dir))
+    target = extra_dir / "点.kml"
+    target.write_text("<kml/>", encoding="utf-8")
+
+    # 没在 extra_roots 里 → 拒绝
+    with pytest.raises(ValueError):
+        export_settings.reveal_export_file(str(target))
+
+    # 在 extra_roots 里 → 允许
+    assert export_settings.reveal_export_file(str(target), extra_roots=[extra_dir]) == target.resolve()
+
+    # 全局目录里的文件照旧允许（extra_roots 不影响原有行为）
+    inside = base_dir / "内.kml"
+    inside.write_text("<kml/>", encoding="utf-8")
+    assert export_settings.reveal_export_file(str(inside)) == inside.resolve()
+

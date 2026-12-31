@@ -10,6 +10,7 @@
  */
 
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { panelState, pickFolderInPanel } from './e2e_export_pick_folder_helper.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -22,7 +23,11 @@ const CDP = process.argv[3] || 'http://127.0.0.1:9333';
 
 const rootTmp = mkdtempSync(join(tmpdir(), 'pm_e2e_pcluster_'));
 const exportDir = join(rootTmp, '导出目录');
+/* 右键导出会先弹面板让用户选文件夹 —— 单独一个目录，
+   用来验证落盘位置确实是用户选的那个。 */
+const pickedDir = join(rootTmp, '用户选的目录');
 mkdirSync(exportDir, { recursive: true });
+mkdirSync(pickedDir, { recursive: true });
 
 function connect(wsUrl) {
   return new Promise((resolve, reject) => {
@@ -198,11 +203,22 @@ try {
     return !!btn;
   })()`);
 
+  /* 右键导出会先弹「选保存文件夹」面板 */
+  const clusterPanel = await waitUntil(async () => {
+    const state = await evaluate(panelState);
+    return state.open ? state : null;
+  }, 15000, '簇导出弹出目录浏览面板');
+  check('簇导出先弹目录浏览面板让用户选文件夹',
+    !!clusterPanel && /保存文件夹/.test(clusterPanel.title || ''),
+    JSON.stringify(clusterPanel));
+  check('簇导出能在面板里选中目标文件夹',
+    await pickFolderInPanel(evaluate, pickedDir, waitUntil, sleep) === true, pickedDir);
+
   const clusterFile = await waitUntil(() => {
-    const files = readdirSync(exportDir).filter((n) => n.endsWith('.kml'));
+    const files = readdirSync(pickedDir).filter((n) => n.endsWith('.kml'));
     return files.length ? files[0] : null;
   }, 25000, '簇导出落盘');
-  const clusterKml = readFileSync(join(exportDir, clusterFile), 'utf8');
+  const clusterKml = readFileSync(join(pickedDir, clusterFile), 'utf8');
   const clusterPoints = (clusterKml.match(/<Point>/g) || []).length;
   check('簇导出按分层地址命名并真实落盘',
     clusterFile === '浙江省_杭州市_西湖区.kml', clusterFile);
@@ -248,12 +264,19 @@ try {
     return !!btn;
   })()`);
 
+  await waitUntil(async () => {
+    const state = await evaluate(panelState);
+    return state.open;
+  }, 15000, '单张导出弹出目录浏览面板');
+  check('单张导出能在面板里选中目标文件夹',
+    await pickFolderInPanel(evaluate, pickedDir, waitUntil, sleep) === true, pickedDir);
+
   const singleFile = await waitUntil(() => {
-    const files = readdirSync(exportDir).filter((n) => n.endsWith('.kml'))
+    const files = readdirSync(pickedDir).filter((n) => n.endsWith('.kml'))
       .filter((n) => n !== clusterFile);
     return files.length ? files[0] : null;
   }, 25000, '单张导出落盘');
-  const singleKml = readFileSync(join(exportDir, singleFile), 'utf8');
+  const singleKml = readFileSync(join(pickedDir, singleFile), 'utf8');
   check('单张照片导出按分层地址命名并落盘',
     singleFile === '浙江省_杭州市_西湖区-2.kml' ||
       singleFile === '浙江省_杭州市_西湖区.kml',
@@ -262,6 +285,9 @@ try {
     (singleKml.match(/<Point>/g) || []).length === 1 &&
       singleKml.includes(singleIdx.name),
     singleIdx.name);
+  check('右键导出只落用户选的目录，全局导出目录里没有文件',
+    readdirSync(exportDir).filter((n) => n.endsWith('.kml')).length === 0,
+    readdirSync(exportDir).join(','));
 } catch (err) {
   check('端到端流程未抛异常: ' + err.message, false, err.stack);
 } finally {

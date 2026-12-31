@@ -188,19 +188,27 @@ def write_export_file(
     raise ValueError(f"同名文件过多，无法分配新文件名：{name}")
 
 
-def reveal_export_file(raw_path: str) -> Path:
+def reveal_export_file(raw_path: str, extra_roots: list[Path] | None = None) -> Path:
     """在系统文件管理器里选中已导出的文件。
 
-    安全边界：只允许当前生效导出目录内、白名单后缀且真实存在的文件，
-    防止接口被滥用去定位/启动任意路径文件。
+    安全边界：只允许当前生效导出目录内（或本次导出临时选定的目录内）、
+    白名单后缀且真实存在的文件，防止接口被滥用去定位/启动任意路径文件。
+
+    ``extra_roots`` 是「本次导出临时选中的目录」——右键导出让用户现选文件夹后，
+    文件不在全局导出目录里，但确实是用户自己刚授权的位置，要能打开。
     """
     if not isinstance(raw_path, str) or not raw_path.strip() or len(raw_path) > 4096:
         raise ValueError("文件路径不合法")
     target = Path(raw_path.strip()).resolve()
     if target.suffix.lower() not in ALLOWED_EXTENSIONS or not target.is_file():
         raise ValueError("文件不存在或不是支持的导出文件")
-    base = Path(load_export_prefs()["export_dir"]).resolve()
-    if not target.is_relative_to(base):
+    roots = [Path(load_export_prefs()["export_dir"]).resolve()]
+    for item in extra_roots or []:
+        try:
+            roots.append(Path(item).resolve())
+        except (OSError, ValueError):
+            continue
+    if not any(target.is_relative_to(base) for base in roots):
         raise ValueError("只能打开导出目录里的文件")
 
     if sys.platform == "win32":

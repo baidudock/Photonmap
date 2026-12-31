@@ -199,10 +199,16 @@ try {
   }
 
   // 2) 找脚本
+  /* e2e_*.mjs 里的辅助模块（被别的脚本 import 的）要排除，
+     否则它会被当成测试脚本跑一遍 —— 它没有 BASE 参数，会直接退出码 2。
+     约定：辅助模块文件名以 _helper.mjs 结尾。 */
+  const only = arg('--only', '');
   const scripts = readdirSync(TOOLS)
     .filter((f) => /^e2e_.*\.mjs$/.test(f))
+    .filter((f) => !/_helper\.mjs$/.test(f))
+    .filter((f) => !only || f.includes(only))
     .sort();
-  if (!scripts.length) throw new Error('没有找到 e2e_*.mjs');
+  if (!scripts.length) throw new Error('没有找到 e2e_*.mjs' + (only ? '（--only ' + only + ' 没匹配上）' : ''));
 
   const failed = [];
   let index = 0;

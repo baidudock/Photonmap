@@ -1835,7 +1835,11 @@
 
     /* 导出落盘：给了 opts.onSaveExport（serve 模式壳页面桥接）就交给壳页面处理，
        壳页面决定走「另存为 / 浏览器下载」时会回发 photonmap:export-download 消息触发本地下载。
-       静态 HTML 与无桥接环境（如 node 测试）保持原来的 <a download> 行为。 */
+       静态 HTML 与无桥接环境（如 node 测试）保持原来的 <a download> 行为。
+
+       meta.pickFolder 为真表示「这次导出要先问保存文件夹」——
+       右键导出（导出此点 / 此簇 / 此照片）用这个标记，桌面模式会先弹文件夹选择面板。
+       视野导出按钮不设这个标记，行为与原来一致。 */
     function deliverViewportExport(text, filename, mime, meta) {
       if (typeof opts.onSaveExport === 'function') {
         opts.onSaveExport({
@@ -1845,7 +1849,8 @@
           count: meta.count,
           format: meta.format,
           place: meta.place || '',
-          reportText: meta.reportText
+          reportText: meta.reportText,
+          pickFolder: meta.pickFolder === true
         });
         return;
       }
@@ -1894,14 +1899,14 @@
             buildPointGeoJson(point, { name: base, view: view }),
             safeFileName(base, '.geojson'),
             'application/geo+json;charset=utf-8',
-            { count: 1, format: 'GeoJSON', place: place, reportText: reportText }
+            { count: 1, format: 'GeoJSON', place: place, reportText: reportText, pickFolder: true }
           );
         } else {
           deliverViewportExport(
             buildPointKml(point, { name: base, view: view }),
             safeFileName(base, '.kml'),
             'application/vnd.google-earth.kml+xml;charset=utf-8',
-            { count: 1, format: 'KML', place: place, reportText: reportText }
+            { count: 1, format: 'KML', place: place, reportText: reportText, pickFolder: true }
           );
         }
       }
@@ -1975,14 +1980,14 @@
             buildViewportGeoJson(list, { name: base, view: view }),
             safeFileName(base, '.geojson'),
             'application/geo+json;charset=utf-8',
-            { count: list.length, format: 'GeoJSON', place: place, reportText: reportText }
+            { count: list.length, format: 'GeoJSON', place: place, reportText: reportText, pickFolder: true }
           );
         } else {
           deliverViewportExport(
             buildViewportKml(list, { name: base, view: view }),
             safeFileName(base, '.kml'),
             'application/vnd.google-earth.kml+xml;charset=utf-8',
-            { count: list.length, format: 'KML', place: place, reportText: reportText }
+            { count: list.length, format: 'KML', place: place, reportText: reportText, pickFolder: true }
           );
         }
       }

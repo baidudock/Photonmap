@@ -14,6 +14,7 @@
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { panelState, pickFolderInPanel, cancelPick } from './e2e_export_pick_folder_helper.mjs';
 
 const BASE = process.argv[2];
 if (!BASE) {
@@ -24,7 +25,11 @@ const CDP = process.argv[3] || 'http://127.0.0.1:9333';
 
 const rootTmp = mkdtempSync(join(tmpdir(), 'pm_e2e_point_'));
 const exportDir = join(rootTmp, '导出目录');
+/* 右键导出会先弹面板让用户选文件夹。用一个跟全局导出目录不同的目录，
+   才能验证「用户选的目录」真的生效，而不是碰巧落在默认目录。 */
+const pickedDir = join(rootTmp, '用户选的目录');
 mkdirSync(exportDir, { recursive: true });
+mkdirSync(pickedDir, { recursive: true });
 
 function connect(wsUrl) {
   return new Promise((resolve, reject) => {
@@ -285,6 +290,22 @@ try {
     return true;
   })()`);
   await sleep(700);
+  /* 先挂上 fetch 拦截：抓落盘请求体，核对 target_dir 传的是用户选的那个目录 */
+  await evaluate(`(() => {
+    const w = window.top;
+    w.__pmSaveReqs = [];
+    const orig = w.fetch;
+    w.fetch = function (url, opts) {
+      try {
+        if (String(url).indexOf('/api/export/save') >= 0) {
+          w.__pmSaveReqs.push(JSON.parse(opts.body));
+        }
+      } catch (e) { /* 忽略 */ }
+      return orig.apply(this, arguments);
+    };
+    return true;
+  })()`);
+
   await evaluate(`(() => {
     const doc = document.getElementById('mapframe').contentDocument;
     const btn = Array.from(doc.querySelectorAll('.pm-menu .pm-menu-item'))
@@ -293,17 +314,94 @@ try {
     return !!btn;
   })()`);
 
+
+  /* 右键导出要先弹「选保存文件夹」面板（用户 2026-12-31 反馈：
+     「右键导出，文件直接下载到了某人文件夹，我希望可以让我选择文件夹再下载」） */
+  const panel = await waitUntil(async () => {
+    const state = await evaluate(panelState);
+    return state.open ? state : null;
+  }, 15000, '右键导出弹出目录浏览面板');
+  check('右键导出先弹目录浏览面板让用户选文件夹',
+    !!panel && /保存文件夹/.test(panel.title || ''),
+    JSON.stringify(panel));
+  check('面板按钮是「保存到这个文件夹」（不是改全局设置的「选作导出目录」）',
+    !!panel && panel.pickLabel === '保存到这个文件夹',
+    panel ? panel.pickLabel : '');
+
+  /* 用户挑一个目录 → 落盘到那儿 */
+  const picked = await pickFolderInPanel(evaluate, pickedDir, waitUntil, sleep);
+  check('能在面板里选中目标文件夹', picked === true, pickedDir);
+
+  /* 全局导出位置不能被这次右键导出改掉 —— 这次只影响这一次 */
+  const prefsNow = await getJson('/api/export/prefs');
+  check('右键导出没有改动全局导出位置（只影响这一次）',
+    String(prefsNow.configured_dir || '').toLowerCase() === exportDir.toLowerCase(),
+    JSON.stringify(prefsNow));
+
+  const saveReqs = await evaluate(`window.top.__pmSaveReqs || []`);
+  check('落盘请求带上了用户选的目录（而不是全局导出目录）',
+    Array.isArray(saveReqs) && saveReqs.length > 0 &&
+      String((saveReqs[0] || {}).target_dir || '').toLowerCase() === pickedDir.toLowerCase(),
+    JSON.stringify((saveReqs || []).map((r) => r.target_dir)));
+
   const savedName = await waitUntil(async () => {
-    const files = readdirSync(exportDir).filter((n) => n.endsWith('.kml'));
+    const files = readdirSync(pickedDir).filter((n) => n.endsWith('.kml'));
     return files.length ? files[0] : null;
-  }, 25000, '右键导出落盘');
-  const savedText = readFileSync(join(exportDir, savedName), 'utf8');
-  check('右键导出此点真实落盘且按分层地址命名',
+  }, 25000, '右键导出落盘到用户选的目录');
+  const savedText = readFileSync(join(pickedDir, savedName), 'utf8');
+  check('右键导出此点真实落盘到用户选的目录且按分层地址命名',
     savedName === '浙江省_杭州市_西湖区_南山路.kml',
     savedName);
   check('落盘文件是合法 KML 且含该点坐标',
     savedText.includes('<Placemark') && savedText.includes('<coordinates>'),
     savedName);
+  check('用户选的目录与全局导出目录不是同一个',
+    pickedDir.toLowerCase() !== exportDir.toLowerCase(), pickedDir);
+  check('全局导出目录里没有多出文件（这次导出只影响用户选的那次）',
+    readdirSync(exportDir).filter((n) => n.endsWith('.kml')).length === 0,
+    readdirSync(exportDir).join(','));
+
+  /* ---------- 5a. 用户取消选文件夹 → 不落盘 ---------- */
+  const cancelDir = join(rootTmp, '取消后不该有文件');
+  mkdirSync(cancelDir, { recursive: true });
+  await evaluate(`(() => {
+    const doc = document.getElementById('mapframe').contentDocument;
+    const w = doc.defaultView;
+    const el = doc.getElementById('map');
+    const rect = el.getBoundingClientRect();
+    const evt = new w.MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true,
+      clientX: rect.left + rect.width / 2,
+      clientY: rect.top + rect.height / 2
+    });
+    el.dispatchEvent(evt);
+    return true;
+  })()`);
+  await sleep(700);
+  await evaluate(`(() => {
+    const doc = document.getElementById('mapframe').contentDocument;
+    const btn = Array.from(doc.querySelectorAll('.pm-menu .pm-menu-item'))
+      .find((b) => b.textContent === '导出此点');
+    if (btn) btn.click();
+    return !!btn;
+  })()`);
+  await waitUntil(async () => {
+    const state = await evaluate(panelState);
+    return state.open;
+  }, 15000, '第二次右键导出弹出面板');
+  await cancelPick(evaluate);
+  await sleep(1200);
+  check('用户取消选文件夹后没有落盘',
+    readdirSync(cancelDir).filter((n) => n.endsWith('.kml')).length === 0 &&
+      readdirSync(pickedDir).filter((n) => n.endsWith('.kml')).length === 1,
+    `用户选目录 ${readdirSync(pickedDir).join(',')} / 取消目录 ${readdirSync(cancelDir).join(',')}`);
+  check('取消后提示「已取消导出，没有保存文件」',
+    await evaluate(`(() => {
+      const el = document.getElementById('export-notice');
+      if (!el) return false;
+      const m = el.querySelector('.msg');
+      return !!(m && m.textContent.indexOf('已取消导出') >= 0);
+    })()`) === true);
 
   /* ---------- 5b. 标准视角元素 <LookAt>：Google Earth 靠它定位初始视角 ---------- */
   const lookAt = await evaluate(`(() => {
