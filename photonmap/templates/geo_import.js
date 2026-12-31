@@ -2040,41 +2040,64 @@
        options.sourceSystem（'wgs84' / 'gcj02'）。 */
     var sourceSystem = opts.sourceSystem || 'wgs84';
 
-    /* 导入入口只有一个按钮，文件与文件夹都从这里进。
-       带 webkitdirectory 的输入框在 Chrome 里两种都能选：
-         - 选文件夹：每个文件的 webkitRelativePath 是「文件夹/子目录/文件」；
-         - 直接点中某个文件：相对路径是空的。
-       同一个判据就能分开两种情况，不必给用户两个按钮。
-       （Firefox 的 webkitdirectory 只给目录，选文件时相对路径同样为空。） */
+    /* 导入有两个入口，对应两种「挑东西」的习惯：
+
+       1) 「导入」—— 普通文件对话框（浏览模式）。能进到某个文件夹里、
+          看得见里面的文件，按住 Ctrl / Shift 原生多选，选完直接导入。
+          这就是平时在资源管理器里挑文件的做法。
+       2) 「导入目录」—— 目录对话框。整个文件夹连子目录一起收进来，
+          先列清单让用户用 Ctrl / Shift 挑要哪几个；全选时保留文件夹层级。
+
+       早先只有一个入口、且带 webkitdirectory：浏览器会把对话框切成
+       「只能选文件夹」模式，列表区只显示子目录 —— 用户的文件夹里只有
+       KML 文件、没有子目录时就是一片空白，非要点了「确定」才看得到
+       文件（2026-12-29 用户反馈：「选中某个文件夹时显示空，点击确定后
+       才会看到可上传的文件供选择」）。一个输入框没法既是浏览模式、
+       又带目录层级，所以拆成两个入口。 */
     var importInput = document.createElement('input');
     importInput.type = 'file';
     importInput.multiple = true;
     importInput.hidden = true;
+    importInput.className = 'pm-geo-file-input';
     /* 不设 accept：带扩展名过滤时目录选择器会藏掉不匹配的文件，
        整个文件夹导入就会漏东西。过滤放到前端按后缀做。 */
-    if ('webkitdirectory' in importInput) importInput.setAttribute('webkitdirectory', '');
     importInput.addEventListener('change', function () {
       var files = Array.from(importInput.files || []);
       /* 清空：否则连续选同一个文件不会再触发 change */
       importInput.value = '';
       if (!files.length) return;
-      /* 选文件夹时浏览器是「整包收」的：所有文件一次性回来，
-         用户看不见里面到底有什么，也没法只挑几个上传。
-         所以目录模式先弹自己写的清单面板，让用户用 Ctrl / Shift 挑。 */
-      if (isFolderPick(files)) {
-        openPickPanel(files);
-        return;
-      }
+      /* 用户已经在系统对话框里用 Ctrl / Shift 挑好了，
+         这里直接导入，不再多弹一层清单面板。 */
+      var rels = files.length > 1 ? plainRels(files) : null;
       if (opts.persist) {
         /* 有服务端：入库交给壳页面 —— 注册表与落盘都在那边，
            重启后仍在。地图这边只负责把选中的文件递过去。 */
-        pickForParent(files);
+        pickForParent(files, rels);
       } else {
         /* 静态导出的 HTML：没有服务端可用，只能临时画在地图上。 */
-        addFiles(files);
+        addFiles(files, rels);
       }
     });
     container.appendChild(importInput);
+
+    var folderInput = document.createElement('input');
+    folderInput.type = 'file';
+    folderInput.multiple = true;
+    folderInput.hidden = true;
+    folderInput.className = 'pm-geo-folder-input';
+    /* 目录模式：浏览器是「整包收」的，所有文件一次性回来，
+       每个文件的 webkitRelativePath 是「文件夹/子目录/文件」。
+       仍然不设 accept —— 带扩展名过滤会漏掉整个文件夹里的文件。 */
+    if ('webkitdirectory' in folderInput) folderInput.setAttribute('webkitdirectory', '');
+    folderInput.addEventListener('change', function () {
+      var files = Array.from(folderInput.files || []);
+      folderInput.value = '';
+      if (!files.length) return;
+      /* 整夹收进来：用户看不见里面到底有什么，也没法只挑几个上传。
+         所以先弹自己写的清单面板，让用户用 Ctrl / Shift 挑。 */
+      openPickPanel(files);
+    });
+    container.appendChild(folderInput);
 
     /* ---------------- 导入文件夹时的文件清单面板 ----------------
 
@@ -2095,21 +2118,28 @@
       return /\.(kml|kmz|gpx|geojson|json)$/i.test(String(name || ''));
     }
 
-    /* 是不是「选了文件夹」的批量导入？判据要宽：
-       - 任一文件带相对路径（相对路径里有 '/'）→ 一定是目录模式；
-       - 或者一次选了多个文件 → 也是批量导入。
-       为什么不能只看相对路径：有些环境（WebView2 的原生对话框、部分
-       Edge 版本）选文件夹后**不填** webkitRelativePath，只把文件堆回来。
-       那时旧判据会当成「直接选了几个文件」，整包静默导入 ——
-       用户恰恰因此看不到清单、也没法挑着传（2026-12-29 用户反馈）。
-       单文件仍走老路径（直接导入，不弹面板），既有行为不变。 */
-    function isFolderPick(files) {
-      if (files.length > 1) return true;
+    /* 浏览模式（普通文件对话框）下的相对路径：浏览器不告诉页面目录层级，
+       只能用文件名顶着。同名的文件（可能来自不同目录）要错开 ——
+       服务端按路径存副本，同名会互相覆盖，后一个把前一个顶掉。
+       按资源管理器的习惯加「(2)」序号。 */
+    function plainRels(files) {
+      var used = {};
+      var out = [];
       for (var i = 0; i < files.length; i++) {
-        var rel = String((files[i] && files[i].webkitRelativePath) || '');
-        if (rel.indexOf('/') >= 0) return true;
+        var name = (files[i] && files[i].name) || ('文件' + (i + 1));
+        var rel = name;
+        if (used[rel]) {
+          var dot = name.lastIndexOf('.');
+          var stem = dot > 0 ? name.slice(0, dot) : name;
+          var ext = dot > 0 ? name.slice(dot) : '';
+          var n = 2;
+          while (used[stem + ' (' + n + ')' + ext]) n++;
+          rel = stem + ' (' + n + ')' + ext;
+        }
+        used[rel] = true;
+        out.push(rel);
       }
-      return false;
+      return out;
     }
 
     function buildPickPanel() {
@@ -2426,9 +2456,13 @@
 
     /* 导入按钮排在「导出」下面：两个都是跟文件打交道的动作，
        挨在一列里比一个塞在侧栏、一个在地图上好找。
-       一个按钮管两种选择：选文件就导入选中的，选文件夹就整个收进来。 */
-    makeButton('导入', '导入 KML / KMZ / GPX / GeoJSON：选文件就导入选中的那些，选文件夹会先列出文件夹里的文件，可按住 Ctrl / Shift 挑要哪几个',
+       两个入口各管一种挑法：
+         - 「导入」是普通文件对话框：能进到文件夹里挑文件，Ctrl / Shift 多选；
+         - 「导入目录」是目录对话框：整夹连子目录收进来，先列清单再挑。 */
+    makeButton('导入', '导入 KML / KMZ / GPX / GeoJSON 文件：可以进到文件夹里挑文件，按住 Ctrl / Shift 多选',
       function () { importInput.click(); });
+    makeButton('导入目录', '导入整个文件夹：先列出文件夹里的文件清单，可按住 Ctrl / Shift 挑要哪几个；全选时保留文件夹层级',
+      function () { folderInput.click(); });
 
     /* 名称标签开关：导入的 KML 里点位名常常就是文件名（PhotonMap 自己导出的
        就是这样），一屏铺开几百个文件名没法看 —— 所以默认不画名字，
@@ -2542,7 +2576,8 @@
 
     /* 分组文件夹：相对路径的第一段就是用户选中的那个文件夹。
        直接选中单个文件时相对路径里没有 '/' → 不分组。
-       两种选择方式用同一个判据，不必再分「导入文件/导入文件夹」两个入口。 */
+       「导入」（浏览模式）拿不到目录层级，文件名就是全部 → 不分组；
+       「导入目录」保留完整相对路径 → 按第一段分组。 */
     function folderOfRel(rel) {
       var parts = String(rel || '').split('/');
       return parts.length > 1 ? parts[0] : '';

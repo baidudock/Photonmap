@@ -546,6 +546,11 @@ body.pm-hide-video-markers .pm-video-layer { display: none !important; }
 /* 地图左上角的竖排工具列：照片/视频开关、导入工具都在这一列里 */
 .pm-map-tools { position: absolute; top: 84px; left: 10px; z-index: 1000;
                 display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+/* 同一列里的按钮统一宽度、居中排字。
+   新增的「导入目录」有四个字，不统一的话一列里长短不齐，很难看
+   （同列按钮原本都是 38px 的两字按钮，加一个四字按钮就凸出来了）。
+   宽度给到最长的那个标签，其余按钮跟着一起变宽。 */
+.pm-map-tools .pm-tool { min-width: 60px; text-align: center; }
 /* 导出格式：与同列按钮同宽的小切换按钮（KML / JSON，点一下轮换）。
    固定最小宽度，切换时按钮不会忽宽忽窄。 */
 .pm-export-format { min-width: 42px; text-align: center; }

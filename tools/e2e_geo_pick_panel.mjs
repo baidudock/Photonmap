@@ -167,8 +167,9 @@ async function pickFolder() {
     const frame = document.getElementById('mapframe');
     const win = frame.contentWindow;
     const doc = frame.contentDocument;
-    const input = doc.querySelector('input[type=file]');
-    if (!input) return { ok: false, why: '没有文件输入框' };
+    /* 目录入口的输入框：带 webkitdirectory 的那个 */
+    const input = doc.querySelector('input[webkitdirectory]');
+    if (!input) return { ok: false, why: '没有目录模式的文件输入框' };
     const files = ${JSON.stringify(FILES)};
     const dt = new win.DataTransfer();
     for (const f of files) {
@@ -193,8 +194,9 @@ async function pickFolderWithoutRel() {
     const frame = document.getElementById('mapframe');
     const win = frame.contentWindow;
     const doc = frame.contentDocument;
-    const input = doc.querySelector('input[type=file]');
-    if (!input) return { ok: false, why: '没有文件输入框' };
+    /* 目录入口的输入框：带 webkitdirectory 的那个 */
+    const input = doc.querySelector('input[webkitdirectory]');
+    if (!input) return { ok: false, why: '没有目录模式的文件输入框' };
     const files = ${JSON.stringify(FILES)};
     const dt = new win.DataTransfer();
     for (const f of files) {

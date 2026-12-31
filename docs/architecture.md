@@ -110,7 +110,11 @@
 - 侧栏宽度可拖（120px ~ 窗口宽-32），单击吸边、双击回默认宽度；`#mapframe` 宽度自己算（`calc(100% - var(--side-w) - var(--split-w))`）。拖动期间给 iframe 加 `pointer-events: none`，否则指针压在 iframe 上时父文档收不到 pointermove，拖拽当场就断。
 - **侧栏结构**：主区只留地图切换、搜索、待确认、**地点（常驻在统计之上）**、照片；其余（回收站、密钥、开关、照片文件夹）都在齿轮打开的设置面板里，且**新设置项一律加在面板末尾**。地点不属于设置，设置收起时也得看得见。
 - **吸边入口**：侧栏头部右上角的「⇤」按钮（`#side-dock`，只留箭头，文字说明放在 title 里）单击收起；收起后左沿留把手（`#side-restore`），单击拉回、拖动直接定宽度。单双击在 pointerup 里判定，不听 click。
-- **导入入口在地图工具列**：`.pm-map-tools` 里「导出」下面就是「导入」，一个按钮管文件与文件夹 —— 靠 `webkitRelativePath` 区分（选文件夹时有相对路径，直接点中文件时为空串）。serve 模式下地图页把选好的文件 postMessage 给壳页面（`photonmap:geo-files-picked`），入库与登记归壳页面；结构化克隆不保留 `File.webkitRelativePath`，相对路径要单独带上。
+- **导入入口在地图工具列**：`.pm-map-tools` 里「导出」下面是「导入」与「导入目录」两个按钮。
+  「导入」用普通多选输入框（浏览模式：能进目录、看得见文件、Ctrl / Shift 原生多选，选完直接导入）；
+  「导入文件夹」用带 `webkitdirectory` 的输入框（整夹收进来，先弹 `.pm-geo-pick` 清单面板再挑）。
+  一个输入框没法既是浏览模式又带目录层级 —— 带 `webkitdirectory` 会让浏览器只显示子目录。
+  serve 模式下地图页把选好的文件 postMessage 给壳页面（`photonmap:geo-files-picked`），入库与登记归壳页面；结构化克隆不保留 `File.webkitRelativePath`，相对路径要单独带上。
 - **按钮比例**：设置面板的「占满一行」规则只认直接子按钮（`#settings > button`）。地点列表的行内小控件各用类规则 —— `#settings button` 是 ID 级权重，无差别套上去会把展开/删除/移除压成整行蓝条（实测 253px / 229px，正常 32px）。
   地图工具列同理要同宽同高：导出格式曾用原生 `<select>`，箭头加「GeoJSON」字样有 81px 宽，同列按钮只有 38px；现改成 `.pm-tool pm-export-format` 小按钮，点一下轮换格式。
   `tools/check_button_sizes.mjs` 用 CDP 实测各控件宽度并对照上限，守住这两条线。

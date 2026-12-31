@@ -116,10 +116,12 @@ const tools = await evaluate(`(() => {
 })()`);
 check('地图工具列里存在「导入」按钮', tools.ok && tools.labels.includes('导入'),
   JSON.stringify(tools.labels));
+check('地图工具列里存在「导入目录」按钮（浏览模式的对话框选不了文件夹）',
+  tools.ok && tools.labels.includes('导入目录'), JSON.stringify(tools.labels));
 check('「导入」排在「导出」下面',
   tools.ok && tools.labels.indexOf('导入') > tools.labels.indexOf('导出'),
   JSON.stringify(tools.labels));
-check('不再有单独的「文件夹」按钮', tools.ok && !tools.labels.includes('文件夹'),
+check('没有光秃秃的「文件夹」按钮', tools.ok && !tools.labels.includes('文件夹'),
   JSON.stringify(tools.labels));
 
 /* 1b) 导出格式是个小按钮，点一下轮换 —— 原生下拉框有 81px 宽，
@@ -166,8 +168,9 @@ const picked = await evaluate(`(() => {
   const frame = document.getElementById('mapframe');
   const win = frame.contentWindow;
   const doc = frame.contentDocument;
-  const input = doc.querySelector('input[type=file]');
-  if (!input) return { ok: false, why: '地图页里没有文件输入框' };
+  /* 浏览模式入口：普通多选输入框，不带 webkitdirectory */
+  const input = doc.querySelector('input.pm-geo-file-input');
+  if (!input) return { ok: false, why: '地图页里没有浏览模式的文件输入框' };
   const kml = '<kml><Placemark><name>西湖</name><Point><coordinates>120.13,30.25</coordinates></Point></Placemark></kml>';
   const file = new win.File([kml], '西湖.kml', { type: 'application/vnd.google-earth.kml+xml' });
   const dt = new win.DataTransfer();
@@ -197,7 +200,9 @@ const picked2 = await evaluate(`(() => {
   const frame = document.getElementById('mapframe');
   const win = frame.contentWindow;
   const doc = frame.contentDocument;
-  const input = doc.querySelector('input[type=file]');
+  /* 目录模式入口：带 webkitdirectory 的那个 */
+  const input = doc.querySelector('input[webkitdirectory]');
+  if (!input) return { ok: false, why: '地图页里没有目录模式的文件输入框' };
   const kml = '<kml><Placemark><name>青岛</name><Point><coordinates>120.38,36.07</coordinates></Point></Placemark></kml>';
   const file = new win.File([kml], '青岛.kml', { type: 'application/vnd.google-earth.kml+xml' });
   /* 目录模式选中时浏览器才会给 webkitRelativePath，克隆出来的要补上 */
@@ -245,6 +250,49 @@ check('选文件夹时按相对路径的第一段分组',
 check('文件夹里的文件保留完整相对路径',
   !!folderEntry && String(folderEntry.rel).includes('旅行/2024/青岛.kml'),
   JSON.stringify(folderEntry && folderEntry.rel));
+
+/* 5b) 浏览模式一次选多个文件：用户在系统对话框里已经挑好了，
+       这里直接入库，不再多弹一层清单面板 */
+const picked3 = await evaluate(`(() => {
+  const frame = document.getElementById('mapframe');
+  const win = frame.contentWindow;
+  const doc = frame.contentDocument;
+  const input = doc.querySelector('input.pm-geo-file-input');
+  if (!input) return { ok: false, why: '没有浏览模式的文件输入框' };
+  const dt = new win.DataTransfer();
+  for (const name of ['黄山.kml', '苏州.kml']) {
+    const kml = '<kml><Placemark><name>' + name + '</name>' +
+      '<Point><coordinates>118,30</coordinates></Point></Placemark></kml>';
+    dt.items.add(new win.File([kml], name,
+      { type: 'application/vnd.google-earth.kml+xml' }));
+  }
+  input.files = dt.files;
+  /* 数量要在 dispatch 之前取：change 处理器会清空 input.value，
+     文件列表随之被清掉（否则连续选同一个文件不再触发 change）。 */
+  const count = input.files.length;
+  input.dispatchEvent(new win.Event('change', { bubbles: true }));
+  return { ok: true, count: count };
+})()`);
+check('浏览模式一次选了多个文件', picked3.ok && picked3.count === 2, JSON.stringify(picked3));
+
+await sleep(2500);
+
+const panelHidden = await evaluate(`(() => {
+  const doc = document.getElementById('mapframe').contentDocument;
+  const wrap = doc.querySelector('.pm-geo-pick');
+  return { present: !!wrap, hidden: wrap ? wrap.hidden : true };
+})()`);
+check('浏览模式多选不再弹清单面板',
+  panelHidden.hidden === true, JSON.stringify(panelHidden));
+
+const reg3 = await fetch(BASE + '/api/geofiles').then((r) => r.json());
+const looseEntries = (reg3.entries || []).filter((e) =>
+  /黄山|苏州/.test(String(e.rel || '')));
+check('浏览模式选的文件都入库了', looseEntries.length === 2,
+  JSON.stringify((reg3.entries || []).map((e) => ({ rel: e.rel, folder: e.folder }))));
+check('浏览模式没有目录层级，不分组',
+  looseEntries.length === 2 && looseEntries.every((e) => !e.folder),
+  JSON.stringify(looseEntries.map((e) => ({ rel: e.rel, folder: e.folder }))));
 
 /* 6) 地图上应当画出导入的要素 */
 const drawn = await evaluate(`(() => {

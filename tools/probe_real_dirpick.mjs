@@ -68,7 +68,7 @@ await sleep(6000);
    直接把 Runtime 拿到的 objectId 交给 setFileInputFiles（Playwright
    走目录上传也是这条 CDP 路径）。 */
 const objRes = await S('Runtime.evaluate', {
-  expression: `document.getElementById('mapframe').contentDocument.querySelector('input[type=file]')`,
+  expression: `document.getElementById('mapframe').contentDocument.querySelector('input[webkitdirectory]')`,
   returnByValue: false
 });
 const inputObjectId = (objRes.result && objRes.result.objectId) || '';
@@ -88,7 +88,7 @@ const probe = await S('Runtime.evaluate', {
   expression: `(() => {
     const frame = document.getElementById('mapframe');
     const doc = frame.contentDocument;
-    const input = doc.querySelector('input[type=file]');
+    const input = doc.querySelector('input[webkitdirectory]');
     const files = Array.from(input.files || []);
     const wrap = doc.querySelector('.pm-geo-pick');
     const rows = Array.from(doc.querySelectorAll('.pm-geo-pick-row'));
