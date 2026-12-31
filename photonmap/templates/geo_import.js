@@ -1713,107 +1713,6 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 3000);
   }
 
-  /* ------------------------------------------------------------------
-     选文件夹时的文件挑选：多选语义与相对路径规则（纯函数，可单测）
-
-     浏览器的目录选择器是「整包收」的：选了文件夹，里面所有文件都回来，
-     用户既看不见具体有哪些文件，也没法只挑几个上传。所以导入文件夹时
-     要自己列一个清单出来，让用户用 Ctrl / Shift 挑。
-     ------------------------------------------------------------------ */
-
-  /* 与资源管理器一致：单击只选这一个，Ctrl 加选或减选，Shift 连选一段。 */
-  function applyPickAction(state, index, mods) {
-    var selected = (state && state.selected ? state.selected.slice() : []);
-    var anchor = state && typeof state.anchor === 'number' ? state.anchor : index;
-    mods = mods || {};
-    if (mods.shift && anchor >= 0) {
-      /* Shift：选锚点到当前之间的整段（锚点不动，可以连续扩选） */
-      var lo = Math.min(anchor, index);
-      var hi = Math.max(anchor, index);
-      var range = [];
-      for (var i = lo; i <= hi; i++) range.push(i);
-      if (mods.ctrl) {
-        /* Ctrl+Shift：把这一段加进已有选择 */
-        var set = {};
-        selected.forEach(function (n) { set[n] = true; });
-        range.forEach(function (n) { set[n] = true; });
-        selected = Object.keys(set).map(Number).sort(function (a, b) { return a - b; });
-      } else {
-        selected = range;
-      }
-      return { selected: selected, anchor: anchor };
-    }
-    if (mods.ctrl) {
-      /* Ctrl：加选或减选这一个 */
-      var pos = selected.indexOf(index);
-      if (pos >= 0) selected.splice(pos, 1);
-      else selected.push(index);
-      selected.sort(function (a, b) { return a - b; });
-      return { selected: selected, anchor: index };
-    }
-    /* 普通单击：只留这一个 */
-    return { selected: [index], anchor: index };
-  }
-
-  /* 相对路径的第一段就是用户选中的那个文件夹 */
-  function rootOf(rel) {
-    var text = String(rel || '');
-    var cut = text.indexOf('/');
-    return cut > 0 ? text.slice(0, cut) : '';
-  }
-
-  /* 去掉第一段（顶层文件夹）后的路径 */
-  function stripRoot(rel) {
-    var text = String(rel || '');
-    var cut = text.indexOf('/');
-    return cut >= 0 ? text.slice(cut + 1) : text;
-  }
-
-  function baseName(rel) {
-    var text = String(rel || '');
-    var cut = text.lastIndexOf('/');
-    return cut >= 0 ? text.slice(cut + 1) : text;
-  }
-
-  /* 导入时每个文件该用什么相对路径：
-     - 某个顶层文件夹下的文件**全被选中** → 保留完整相对路径（带文件夹）；
-     - 只选中了一部分 → 不带文件夹（平铺）。
-     平铺时若两个文件同名，保留子目录路径，否则服务端会按同一路径互相覆盖。 */
-  function planImportRels(rels, selectedIndexes) {
-    var list = (rels || []).map(function (rel) { return String(rel || ''); });
-    var picked = {};
-    (selectedIndexes || []).forEach(function (i) { picked[i] = true; });
-    var total = {};
-    var chosen = {};
-    list.forEach(function (rel, i) {
-      var root = rootOf(rel);
-      total[root] = (total[root] || 0) + 1;
-      if (picked[i]) chosen[root] = (chosen[root] || 0) + 1;
-    });
-    var used = {};
-    var out = [];
-    for (var i = 0; i < list.length; i++) {
-      var rel = list[i];
-      var root = rootOf(rel);
-      if (!picked[i]) {
-        out.push({ rel: rel, selected: false, keepFolder: false });
-        continue;
-      }
-      var keep = chosen[root] === total[root];
-      var finalRel = rel;
-      if (!keep) {
-        /* 平铺：先用文件名；撞名就退回子目录路径；再撞就保留完整路径 */
-        var candidates = [baseName(rel), stripRoot(rel), rel];
-        finalRel = candidates[candidates.length - 1];
-        for (var c = 0; c < candidates.length; c++) {
-          if (!used[candidates[c]]) { finalRel = candidates[c]; break; }
-        }
-      }
-      used[finalRel] = true;
-      out.push({ rel: finalRel, selected: true, keepFolder: keep });
-    }
-    return out;
-  }
 
   /* ---------------- 导入工具 ----------------
 
@@ -2045,83 +1944,17 @@
        options.sourceSystem（'wgs84' / 'gcj02'）。 */
     var sourceSystem = opts.sourceSystem || 'wgs84';
 
-    /* 导入有两个入口，对应两种「挑东西」的习惯：
+    /* 导入用普通文件对话框（浏览模式）：能进到某个文件夹里、看得见里面的
+       文件，按住 Ctrl / Shift 原生多选，选完直接导入 ——
+       就是平时在资源管理器里挑文件的做法。
 
-       1) 「导入」—— 普通文件对话框（浏览模式）。能进到某个文件夹里、
-          看得见里面的文件，按住 Ctrl / Shift 原生多选，选完直接导入。
-          这就是平时在资源管理器里挑文件的做法。
-       2) 「导入目录」—— 目录对话框。整个文件夹连子目录一起收进来，
-          先列清单让用户用 Ctrl / Shift 挑要哪几个；全选时保留文件夹层级。
+       早先还有个「导入目录」入口（带 webkitdirectory 的目录对话框 + 自己写的
+       文件清单面板），2026-12-31 用户要求取消：浏览模式已经能进文件夹挑文件，
+       目录入口与它功能重叠，多一个按钮反而多一条路。
 
-       早先只有一个入口、且带 webkitdirectory：浏览器会把对话框切成
-       「只能选文件夹」模式，列表区只显示子目录 —— 用户的文件夹里只有
-       KML 文件、没有子目录时就是一片空白，非要点了「确定」才看得到
-       文件（2026-12-29 用户反馈：「选中某个文件夹时显示空，点击确定后
-       才会看到可上传的文件供选择」）。一个输入框没法既是浏览模式、
-       又带目录层级，所以拆成两个入口。 */
-    var importInput = document.createElement('input');
-    importInput.type = 'file';
-    importInput.multiple = true;
-    importInput.hidden = true;
-    importInput.className = 'pm-geo-file-input';
-    /* 不设 accept：带扩展名过滤时目录选择器会藏掉不匹配的文件，
-       整个文件夹导入就会漏东西。过滤放到前端按后缀做。 */
-    importInput.addEventListener('change', function () {
-      var files = Array.from(importInput.files || []);
-      /* 清空：否则连续选同一个文件不会再触发 change */
-      importInput.value = '';
-      if (!files.length) return;
-      /* 用户已经在系统对话框里用 Ctrl / Shift 挑好了，
-         这里直接导入，不再多弹一层清单面板。 */
-      var rels = files.length > 1 ? plainRels(files) : null;
-      if (opts.persist) {
-        /* 有服务端：入库交给壳页面 —— 注册表与落盘都在那边，
-           重启后仍在。地图这边只负责把选中的文件递过去。 */
-        pickForParent(files, rels);
-      } else {
-        /* 静态导出的 HTML：没有服务端可用，只能临时画在地图上。 */
-        addFiles(files, rels);
-      }
-    });
-    container.appendChild(importInput);
-
-    var folderInput = document.createElement('input');
-    folderInput.type = 'file';
-    folderInput.multiple = true;
-    folderInput.hidden = true;
-    folderInput.className = 'pm-geo-folder-input';
-    /* 目录模式：浏览器是「整包收」的，所有文件一次性回来，
-       每个文件的 webkitRelativePath 是「文件夹/子目录/文件」。
-       仍然不设 accept —— 带扩展名过滤会漏掉整个文件夹里的文件。 */
-    if ('webkitdirectory' in folderInput) folderInput.setAttribute('webkitdirectory', '');
-    folderInput.addEventListener('change', function () {
-      var files = Array.from(folderInput.files || []);
-      folderInput.value = '';
-      if (!files.length) return;
-      /* 整夹收进来：用户看不见里面到底有什么，也没法只挑几个上传。
-         所以先弹自己写的清单面板，让用户用 Ctrl / Shift 挑。 */
-      openPickPanel(files);
-    });
-    container.appendChild(folderInput);
-
-    /* ---------------- 导入文件夹时的文件清单面板 ----------------
-
-       浏览器的目录选择器是「整包收」的：选了文件夹，里面所有文件一次性回来。
-       用户既看不见具体有哪些文件，也没法只挑几个上传。
-       所以目录模式先弹自己写的清单：逐条列出文件，用 Ctrl / Shift 挑，
-       确认后按「某个文件夹下的文件全选了 → 保留层级；只选了一部分 → 平铺」
-       的规则算出每个文件最终的相对路径，再走原有的入库 / 绘制通道。 */
-
-    var pickPanel = null;
-    var pickCtx = null;
-
-    /* 后缀白名单：与服务端 geofiles.py 的 ALLOWED_SUFFIXES、壳页面的
-       GEO_SUFFIX 三处保持一致。不支持的文件照样列出来（用户要看得到
-       文件夹里到底有什么），但标出来且不许选 —— 否则用户选完才发现
-       有几个被悄悄丢掉。 */
-    function supportedGeoName(name) {
-      return /\.(kml|kmz|gpx|geojson|json)$/i.test(String(name || ''));
-    }
+       注意：这个输入框**绝对不能**加 webkitdirectory —— 加了浏览器就把对话框
+       切成「只能选文件夹」模式，列表区只显示子目录，用户选的文件夹里只有
+       KML 文件时就是一片空白（2026-12-29 用户反馈）。 */
 
     /* 浏览模式（普通文件对话框）下的相对路径：浏览器不告诉页面目录层级，
        只能用文件名顶着。同名的文件（可能来自不同目录）要错开 ——
@@ -2147,238 +1980,31 @@
       return out;
     }
 
-    function buildPickPanel() {
-      var wrap = document.createElement('div');
-      wrap.className = 'pm-geo-pick';
-      wrap.hidden = true;
-
-      var panel = document.createElement('div');
-      panel.className = 'pm-geo-pick-panel';
-      wrap.appendChild(panel);
-
-      var head = document.createElement('div');
-      head.className = 'pm-geo-pick-head';
-      var title = document.createElement('strong');
-      title.textContent = '选择要导入的文件';
-      /* 版本号标在标题旁边：用户报「还是看不到文件」时，
-         一眼就能确认自己跑的是不是新代码（2026-12-29 的排查就卡在这）。 */
-      if (opts.appVersion) {
-        var ver = document.createElement('span');
-        ver.className = 'pm-geo-pick-ver';
-        ver.textContent = 'v' + opts.appVersion;
-        title.appendChild(ver);
-      }
-      head.appendChild(title);
-      var close = document.createElement('button');
-      close.type = 'button';
-      close.className = 'pm-geo-pick-close';
-      close.textContent = '×';
-      close.title = '取消';
-      close.addEventListener('click', function () { hidePickPanel(); });
-      head.appendChild(close);
-      panel.appendChild(head);
-
-      var hint = document.createElement('div');
-      hint.className = 'pm-geo-pick-hint';
-      hint.textContent = '按住 Ctrl 加选或减选，按住 Shift 连选一段。' +
-        '某个文件夹下的文件全部选中时保留文件夹层级；只选一部分时不带文件夹。';
-      panel.appendChild(hint);
-
-      var list = document.createElement('div');
-      list.className = 'pm-geo-pick-list';
-      panel.appendChild(list);
-
-      var foot = document.createElement('div');
-      foot.className = 'pm-geo-pick-foot';
-      var count = document.createElement('span');
-      count.className = 'pm-geo-pick-count';
-      foot.appendChild(count);
-
-      var all = document.createElement('button');
-      all.type = 'button';
-      all.className = 'pm-tool pm-geo-pick-all';
-      all.textContent = '全选';
-      all.addEventListener('click', function () { setAllPicked(true); });
-      foot.appendChild(all);
-
-      var none = document.createElement('button');
-      none.type = 'button';
-      none.className = 'pm-tool pm-geo-pick-none';
-      none.textContent = '全不选';
-      none.addEventListener('click', function () { setAllPicked(false); });
-      foot.appendChild(none);
-
-      var cancel = document.createElement('button');
-      cancel.type = 'button';
-      cancel.className = 'pm-tool pm-geo-pick-cancel';
-      cancel.textContent = '取消';
-      cancel.addEventListener('click', function () { hidePickPanel(); });
-      foot.appendChild(cancel);
-
-      var ok = document.createElement('button');
-      ok.type = 'button';
-      ok.className = 'pm-tool pm-geo-pick-ok';
-      ok.textContent = '导入所选';
-      ok.addEventListener('click', function () { confirmPicked(); });
-      foot.appendChild(ok);
-
-      panel.appendChild(foot);
-      container.appendChild(wrap);
-
-      /* Esc 取消：面板是遮在地图上的浮层，没有它就只能用鼠标点「取消」 */
-      if (document && typeof document.addEventListener === 'function') {
-        document.addEventListener('keydown', function (ev) {
-          if (!pickCtx) return;
-          if (ev.key === 'Escape' || ev.key === 'Esc') hidePickPanel();
-        });
-      }
-
-      return { wrap: wrap, list: list, count: count, ok: ok };
-    }
-
-    function hidePickPanel() {
-      pickCtx = null;
-      if (pickPanel) {
-        pickPanel.wrap.hidden = true;
-        pickPanel.list.textContent = '';
-      }
-    }
-
-    /* 打开清单：逐条列出选中的文件夹里的文件，默认全选能导入的那些 ——
-       与原来的「整个文件夹收进来」一致，用户不点任何东西直接确认，
-       行为跟以前一模一样。 */
-    function openPickPanel(files) {
-      if (!pickPanel) pickPanel = buildPickPanel();
-      var rows = [];
-      for (var i = 0; i < files.length; i++) {
-        var file = files[i];
-        var rel = file.webkitRelativePath || file.name || '';
-        rows.push({
-          file: file,
-          rel: rel,
-          name: file.name || '',
-          ok: supportedGeoName(file.name || rel)
-        });
-      }
-      var selected = [];
-      for (var j = 0; j < rows.length; j++) {
-        if (rows[j].ok) selected.push(j);
-      }
-      pickCtx = { rows: rows, state: { selected: selected, anchor: 0 } };
-      renderPickPanel();
-      pickPanel.wrap.hidden = false;
-    }
-
-    function renderPickPanel() {
-      if (!pickCtx || !pickPanel) return;
-      var rows = pickCtx.rows;
-      var state = pickCtx.state;
-      var list = pickPanel.list;
-      list.textContent = '';
-      for (var i = 0; i < rows.length; i++) {
-        (function (index) {
-          var row = rows[index];
-          var on = state.selected.indexOf(index) >= 0;
-          var el = document.createElement('div');
-          el.className = 'pm-geo-pick-row' + (on ? ' pm-geo-pick-row-on' : '') +
-                         (row.ok ? '' : ' pm-geo-pick-row-bad');
-          var box = document.createElement('input');
-          box.type = 'checkbox';
-          box.checked = on;
-          box.disabled = !row.ok;
-          box.addEventListener('click', function (ev) { ev.stopPropagation(); });
-          box.addEventListener('change', function () { togglePicked(index); });
-          el.appendChild(box);
-          var name = document.createElement('span');
-          name.className = 'pm-geo-pick-name';
-          name.textContent = row.rel;
-          name.title = row.rel;
-          el.appendChild(name);
-          if (!row.ok) {
-            var tag = document.createElement('span');
-            tag.className = 'pm-geo-pick-tag';
-            tag.textContent = '不支持';
-            el.appendChild(tag);
-          }
-          el.addEventListener('click', function (ev) {
-            if (!row.ok) return;
-            applyPickState(applyPickAction(state, index, {
-              ctrl: !!(ev.ctrlKey || ev.metaKey),
-              shift: !!ev.shiftKey
-            }));
-          });
-          list.appendChild(el);
-        })(i);
-      }
-      var usable = 0;
-      for (var k = 0; k < rows.length; k++) {
-        if (rows[k].ok) usable++;
-      }
-      pickPanel.count.textContent = '已选 ' + state.selected.length + ' / 可导入 ' + usable +
-        '（共 ' + rows.length + ' 个文件）';
-    }
-
-    /* Shift 连选时可能扫过不支持的文件，不能带进去 */
-    function applyPickState(next) {
-      var rows = pickCtx.rows;
-      next.selected = next.selected.filter(function (i) {
-        return rows[i] && rows[i].ok;
-      });
-      pickCtx.state = next;
-      renderPickPanel();
-    }
-
-    function togglePicked(index) {
-      applyPickState(applyPickAction(pickCtx.state, index, { ctrl: true }));
-    }
-
-    function setAllPicked(all) {
-      var rows = pickCtx.rows;
-      var selected = [];
-      if (all) {
-        for (var i = 0; i < rows.length; i++) {
-          if (rows[i].ok) selected.push(i);
-        }
-      }
-      applyPickState({ selected: selected, anchor: pickCtx.state.anchor });
-    }
-
-    /* 确认导入：按「某个文件夹下能导入的文件是否全选了」决定要不要带文件夹，
-       再把最终相对路径交给原有的两条通道。 */
-    function confirmPicked() {
-      if (!pickCtx) return;
-      var rows = pickCtx.rows;
-      var state = pickCtx.state;
-      /* 只算能导入的文件：某个文件夹下的这些文件全选了 → 保留层级；
-         只选了一部分 → 平铺（不带文件夹）。 */
-      var usable = [];
-      for (var i = 0; i < rows.length; i++) {
-        if (rows[i].ok) usable.push(i);
-      }
-      var rels = usable.map(function (i) { return rows[i].rel; });
-      var picked = [];
-      for (var j = 0; j < usable.length; j++) {
-        if (state.selected.indexOf(usable[j]) >= 0) picked.push(j);
-      }
-      var plan = planImportRels(rels, picked);
-      var files = [];
-      var finalRels = [];
-      for (var k = 0; k < usable.length; k++) {
-        if (!plan[k].selected) continue;
-        files.push(rows[usable[k]].file);
-        finalRels.push(plan[k].rel);
-      }
-      hidePickPanel();
-      if (!files.length) {
-        report('没有选中要导入的文件');
-        return;
-      }
+    var importInput = document.createElement('input');
+    importInput.type = 'file';
+    importInput.multiple = true;
+    importInput.hidden = true;
+    importInput.className = 'pm-geo-file-input';
+    /* 不设 accept：带扩展名过滤时目录选择器会藏掉不匹配的文件，
+       整个文件夹导入就会漏东西。过滤放到前端按后缀做。 */
+    importInput.addEventListener('change', function () {
+      var files = Array.from(importInput.files || []);
+      /* 清空：否则连续选同一个文件不会再触发 change */
+      importInput.value = '';
+      if (!files.length) return;
+      /* 用户已经在系统对话框里用 Ctrl / Shift 挑好了，这里直接导入。 */
+      var rels = files.length > 1 ? plainRels(files) : null;
       if (opts.persist) {
-        pickForParent(files, finalRels);
+        /* 有服务端：入库交给壳页面 —— 注册表与落盘都在那边，
+           重启后仍在。地图这边只负责把选中的文件递过去。 */
+        pickForParent(files, rels);
       } else {
-        addFiles(files, finalRels);
+        /* 静态导出的 HTML：没有服务端可用，只能临时画在地图上。 */
+        addFiles(files, rels);
       }
-    }
+    });
+    container.appendChild(importInput);
+
 
     /* 「定位」「清空」这两个按钮已经从地图上撤掉：
        清空会误伤已导入的图层，定位在侧栏点地点时本来就会做。
@@ -2461,13 +2087,9 @@
 
     /* 导入按钮排在「导出」下面：两个都是跟文件打交道的动作，
        挨在一列里比一个塞在侧栏、一个在地图上好找。
-       两个入口各管一种挑法：
-         - 「导入」是普通文件对话框：能进到文件夹里挑文件，Ctrl / Shift 多选；
-         - 「导入目录」是目录对话框：整夹连子目录收进来，先列清单再挑。 */
+       导入用普通文件对话框（浏览模式）：能进到文件夹里挑文件，Ctrl / Shift 多选。 */
     makeButton('导入', '导入 KML / KMZ / GPX / GeoJSON 文件：可以进到文件夹里挑文件，按住 Ctrl / Shift 多选',
       function () { importInput.click(); });
-    makeButton('导入目录', '导入整个文件夹：先列出文件夹里的文件清单，可按住 Ctrl / Shift 挑要哪几个；全选时保留文件夹层级',
-      function () { folderInput.click(); });
 
     /* 名称标签开关：导入的 KML 里点位名常常就是文件名（PhotonMap 自己导出的
        就是这样），一屏铺开几百个文件名没法看 —— 所以默认不画名字，
@@ -2581,8 +2203,9 @@
 
     /* 分组文件夹：相对路径的第一段就是用户选中的那个文件夹。
        直接选中单个文件时相对路径里没有 '/' → 不分组。
-       「导入」（浏览模式）拿不到目录层级，文件名就是全部 → 不分组；
-       「导入目录」保留完整相对路径 → 按第一段分组。 */
+       「导入」（浏览模式）拿不到目录层级，文件名就是全部 → 不分组。
+       （历史数据里可能有带层级的路径 —— 那是早先「导入目录」写进来的，
+        照样按第一段分组，导入过的内容不会因为功能下线就散架。） */
     function folderOfRel(rel) {
       var parts = String(rel || '').split('/');
       return parts.length > 1 ? parts[0] : '';
@@ -2591,7 +2214,7 @@
     /* 把选中的文件递给壳页面去入库。
        相对路径要单独带上：postMessage 的结构化克隆不保留
        File.webkitRelativePath，只剩 name 与文件本体。
-       rels 是清单面板算好的最终路径（部分选择时已经平铺、不带文件夹）；
+       rels 是浏览模式下算好的相对路径（同名文件已错开）；
        不给时就用文件自带的相对路径 —— 老路径原样保留。 */
     function pickForParent(files, rels) {
       if (typeof opts.onPickFiles !== 'function') {
@@ -2638,7 +2261,8 @@
         name: displayLabel(fileName),
         file: fileName,
         folder: folder || '',
-        /* 完整相对路径：侧栏据此还原文件夹层级（导入文件夹时是「旅行/2024/西湖.kml」） */
+        /* 完整相对路径：侧栏据此还原文件夹层级（早先「导入目录」写进来的
+           数据形如「旅行/2024/西湖.kml」，照样按层级显示） */
         rel: rel || file.rel || '',
         /* 侧栏目录树里实际显示的路径：分组在最外层，导入时的层级与文件名原样保留 */
         display: (file && file.display) || rel || file.rel || '',
@@ -2659,7 +2283,8 @@
       var errors = [];
       for (var i = 0; i < files.length; i++) {
         var file = files[i];
-        /* 相对路径可能被清单面板改写（部分选择时平铺、不带文件夹） */
+        /* 相对路径：浏览模式下是算好的（同名文件已错开），
+           没有就给文件自带的（老路径原样保留）。 */
         var rel = (rels && typeof rels[i] === 'string')
           ? rels[i]
           : (file.webkitRelativePath || '');
@@ -2910,11 +2535,6 @@
     createLayer: createLayer,
     geoPinHtml: geoPinHtml,
     mount: mount,
-    applyPickAction: applyPickAction,
-    planImportRels: planImportRels,
-    rootOf: rootOf,
-    stripRoot: stripRoot,
-    baseName: baseName,
     viewportBounds: viewportBounds,
     selectInViewport: selectInViewport,
     buildViewportKml: buildViewportKml,

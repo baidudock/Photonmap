@@ -547,9 +547,8 @@ body.pm-hide-video-markers .pm-video-layer { display: none !important; }
 .pm-map-tools { position: absolute; top: 84px; left: 10px; z-index: 1000;
                 display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 /* 同一列里的按钮统一宽度、居中排字。
-   新增的「导入目录」有四个字，不统一的话一列里长短不齐，很难看
-   （同列按钮原本都是 38px 的两字按钮，加一个四字按钮就凸出来了）。
-   宽度给到最长的那个标签，其余按钮跟着一起变宽。 */
+   不统一的话一列里长短不齐，很难看（同列按钮原本都是 38px 的两字按钮，
+   加一个四字按钮就凸出来了）。宽度给到最长的那个标签，其余按钮跟着一起变宽。 */
 .pm-map-tools .pm-tool { min-width: 60px; text-align: center; }
 /* 导出格式：与同列按钮同宽的小切换按钮（KML / JSON，点一下轮换）。
    固定最小宽度，切换时按钮不会忽宽忽窄。 */
@@ -588,43 +587,6 @@ body.pm-hide-video-markers .pm-video-layer { display: none !important; }
 .pm-geo-info[hidden] { display: none; }
 .pm-geo-info-close { margin-left: 8px; border: none; background: none; color: #9aa0a6;
                      cursor: pointer; font-size: 14px; line-height: 1; }
-
-/* 导入文件夹时的文件清单面板：先让用户看清文件夹里有哪些文件，再挑要哪几个 */
-.pm-geo-pick { position: absolute; inset: 0; z-index: 2000;
-               display: flex; align-items: center; justify-content: center;
-               background: rgba(10, 13, 16, .55); }
-.pm-geo-pick[hidden] { display: none; }
-.pm-geo-pick-panel { width: min(540px, 88%); max-height: 84%;
-                     display: flex; flex-direction: column;
-                     background: #161b21; color: #e8eaed;
-                     border: 1px solid #2f3740; border-radius: 8px;
-                     box-shadow: 0 8px 28px rgba(0, 0, 0, .5);
-                     font-size: 12px; font-family: system-ui, "Microsoft YaHei", sans-serif; }
-.pm-geo-pick-head { display: flex; align-items: center; justify-content: space-between;
-                    padding: 10px 12px; border-bottom: 1px solid #2a323b; }
-.pm-geo-pick-ver { margin-left: 8px; font-size: 10px; font-weight: normal;
-                   color: #8ab4f8; border: 1px solid #2f3740; border-radius: 3px;
-                   padding: 1px 4px; }
-.pm-geo-pick-close { border: none; background: none; color: #9aa0a6; cursor: pointer;
-                     font-size: 16px; line-height: 1; }
-.pm-geo-pick-hint { padding: 8px 12px; color: #9aa0a6; font-size: 11px; line-height: 1.7; }
-.pm-geo-pick-list { flex: 0 1 auto; min-height: 80px; max-height: 46vh; overflow: auto;
-                    padding: 2px 4px; margin: 0 8px; border: 1px solid #262e37;
-                    border-radius: 6px; background: #11151a; }
-.pm-geo-pick-row { display: flex; align-items: center; gap: 6px; padding: 3px 6px;
-                   border-radius: 4px; cursor: pointer; user-select: none; }
-.pm-geo-pick-row:hover { background: #1f2630; }
-.pm-geo-pick-row-on { background: #17304d; }
-.pm-geo-pick-row-on:hover { background: #1c3a5d; }
-.pm-geo-pick-row-bad { color: #6b7278; cursor: default; }
-.pm-geo-pick-row-bad:hover { background: transparent; }
-.pm-geo-pick-row input { margin: 0; cursor: pointer; }
-.pm-geo-pick-row-bad input { cursor: default; }
-.pm-geo-pick-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pm-geo-pick-tag { flex: none; font-size: 10px; color: #9aa0a6; border: 1px solid #2f3740;
-                   border-radius: 3px; padding: 0 4px; }
-.pm-geo-pick-foot { display: flex; align-items: center; gap: 6px; padding: 10px 12px; }
-.pm-geo-pick-count { flex: 1 1 auto; color: #9aa0a6; font-size: 11px; }
 
 /* 就地改位置时地图上的圆点标记（iframe 里也要有样式） */
 .pm-locate-pin {

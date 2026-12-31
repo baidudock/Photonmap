@@ -73,10 +73,10 @@
 - **颜色必须经既有校验**才准进 style；KML 的 `aabbggrr` 转 `#rrggbb`；`styleUrl` 引用文档级 `<Style>` / `<StyleMap>`。
 - **源坐标基准默认 WGS-84**：国内不少工具导出的 KML/GPX 其实是 GCJ-02。地图上**不再给基准切换的下拉框**，统一按规范取 WGS-84；确实要按 GCJ-02 读时由调用方传 `options.sourceSystem`（`'wgs84'` / `'gcj02'`）。
 - **导入的要素不参与照片聚类**，单独一层（Leaflet 的图层控件里有一项「地理文件」）。
-- **左上角工具列** `.pm-map-tools`：所有地图小按钮（3D、照片/视频开关、导出、导入）都排在这一列里，按钮本身不绝对定位。**「导入」与「导入目录」两个按钮排在「导出」下面**，两种模式都有（serve 模式交壳页面入库，静态导出模式临时画在地图上）。
+- **左上角工具列** `.pm-map-tools`：所有地图小按钮（3D、照片/视频开关、导出、导入）都排在这一列里，按钮本身不绝对定位。**「导入」按钮排在「导出」下面**（serve 模式交壳页面入库，静态导出模式临时画在地图上）。
   「定位」「清空」两个按钮已撤掉（清空会误伤导入图层，定位在侧栏点地点时本来就会做），但 **`geo.fit()` / `geo.clear()` 两个 API 必须留着** —— 四个引擎页收到 `photonmap:load-geofiles` 快照时是 `geo.clear(); geo.loadEntries(...)` 这样用的。
   **这一列的控件要同宽同高**：导出格式原来是个原生 `<select>`，下拉箭头加上「GeoJSON」字样实测有 81px 宽，而同列按钮只有 38px，比例全乱；现在换成一个 `.pm-tool pm-export-format` 小按钮，显示当前格式（KML / JSON），点一下轮换，完整格式名放在 title 里。`.pm-export-format` 只留 `min-width` 与居中，其余样式跟 `.pm-tool` 共用。
-  整列统一宽度由 `.pm-map-tools .pm-tool { min-width: 60px; text-align: center; }` 给（新增「导入目录」是四字按钮，不统一就会凸出来）。**按钮文案不要超过四个字** —— 同列宽度上限 64px，`tools/e2e_heatmap.mjs` 会断言这一条。
+  整列统一宽度由 `.pm-map-tools .pm-tool { min-width: 60px; text-align: center; }` 给。**按钮文案不要超过四个字** —— 同列宽度上限 64px，`tools/e2e_heatmap.mjs` 会断言这一条。
 - **名称标签默认不画，要看名字得自己打开**（2026-12-29 用户反馈「把照片和视频的名称也显示出来了，太乱」）：
   导入的 KML 里 `<name>` 常常就是照片/视频的文件名（PhotonMap 自己导出的就是「2026-09-30 145921.mov」这种），一屏几百个文件名会把地图糊成一片。
   - 图层开关：`layer.setLabelsVisible(bool)` / `layer.labelsVisible()`；**切换要重画**（标签画在图标里，不是另开一层 DOM），重画时逐项显隐状态照旧保留。
@@ -130,11 +130,12 @@
 
 ## 导入地理文件与地点侧栏
 
-- **导入入口在地图左上角工具列，不在侧栏**：工具列里是「导入」和「导入目录」两个按钮，排在「导出」下面。
-  - **「导入」= 普通多选输入框（`.pm-geo-file-input`）**：系统对话框是浏览模式 —— 能进到文件夹里、看得见里面的文件、按住 Ctrl / Shift 原生多选，选完**直接导入**，不再多弹一层清单。
-  - **「导入目录」= 带 `webkitdirectory` 的输入框（`.pm-geo-folder-input`）**：整夹连子目录收进来，先弹 `.pm-geo-pick` 清单面板让用户用 Ctrl / Shift 挑；全选保留文件夹层级、部分选平铺。
-  - **浏览模式的输入框绝对不能加 `webkitdirectory`**：加了浏览器就把对话框切成「只能选文件夹」模式，列表区只显示子目录 —— 用户选的文件夹里只有 KML 文件时就是一片空白，非要点「确定」才看得到文件（2026-12-29 用户反馈）。「导入文件夹」入口就是为了留住目录层级而存在的。
-  - **两个输入框都不要设 `accept`**：带扩展名过滤时目录选择器会藏掉不匹配的文件，整夹导入就漏东西了。过滤放到前端按后缀做（`supportedGeoName()` 与服务端 `ALLOWED_SUFFIXES`、壳页面 `GEO_SUFFIX` 三处一致）。
+- **导入入口在地图左上角工具列，不在侧栏**：工具列里只有「导入」一个按钮，排在「导出」下面。
+  - **「导入」= 普通多选输入框（`.pm-geo-file-input`）**：系统对话框是浏览模式 —— 能进到文件夹里、看得见里面的文件、
+    按住 Ctrl / Shift 原生多选，选完直接导入。
+  - **浏览模式的输入框绝对不能加 `webkitdirectory`**：加了浏览器就把对话框切成「只能选文件夹」模式，列表区只显示子目录 —— 用户选的文件夹里只有 KML 文件时就是一片空白，非要点「确定」才看得到文件（2026-12-29 用户反馈）。
+  - **输入框不要设 `accept`**：带扩展名过滤时目录选择器会藏掉不匹配的文件，整夹导入就漏东西了。过滤放到前端按后缀做（白名单与服务端 `geofiles.py` 的 `ALLOWED_SUFFIXES`、壳页面的 `GEO_SUFFIX` 一致）。
+  - **「导入目录」入口已于 2026-12-31 下线**（用户要求取消）：它用 `webkitdirectory` 目录框 + 自建的 `.pm-geo-pick` 清单面板，与浏览模式功能重叠。相关代码、纯函数（`planImportRels` / `applyPickAction` / `rootOf` / `stripRoot` / `baseName`）、CSS、单测（`tests/js/geo_import_pick.test.mjs`）与 e2e （`tools/e2e_geo_pick_panel.mjs`）一并删除。**但服务端按相对路径第一段分组的逻辑要留着** —— 早先导入过的数据仍带层级。
   - **浏览模式没有目录层级**（浏览器不给），相对路径只能用文件名顶着；同名文件按 `plainRels()` 错开成 `名字 (2).kml`，否则服务端按同一路径存副本会互相覆盖。
   - serve 模式下地图页只负责**把选好的文件递给壳页面**（`opts.onPickFiles` → `postToParent({type:'photonmap:geo-files-picked', files})`），入库与登记仍由壳页面做（注册表在服务端）。**相对路径必须单独带上**：postMessage 的结构化克隆不保留 `File.webkitRelativePath`，只剩 name 与文件本体。
   - 静态导出的 HTML 没有服务端，按钮就地解析并临时画在地图上（`opts.persist` 为假时走这条路）。

@@ -854,19 +854,12 @@ function fakeFolderFile(rel, text) {
   return file;
 }
 
-/* 导入有两个入口，对应两个文件输入框：
+/* 导入入口只有一个文件输入框：
    - pm-geo-file-input：普通文件对话框（浏览模式），能进目录、看得见文件、
-     按住 Ctrl / Shift 原生多选，选完直接导入；
-   - pm-geo-folder-input：目录对话框（webkitdirectory），整夹收进来，
-     先列清单让用户挑。
-   下面的 findFileInput 取的是目录输入框（目录相关用例都在用它），
-   findPlainFileInput 取的是浏览模式那个。 */
+     按住 Ctrl / Shift 原生多选，选完直接导入。
+   2026-12-31 用户要求取消「导入目录」入口，原来的 pm-geo-folder-input
+   （webkitdirectory）与清单面板一并下线。 */
 function findFileInput(container) {
-  return container.children.find((c) =>
-    c.tagName === 'input' && String(c.className || '').includes('pm-geo-folder-input')) || null;
-}
-
-function findPlainFileInput(container) {
   return container.children.find((c) =>
     c.tagName === 'input' && String(c.className || '').includes('pm-geo-file-input')) || null;
 }
@@ -886,8 +879,8 @@ test('mount: 建出工具条，导入后要素进层里', async () => {
     assert.ok(tools, '工具条应该建在地图容器里');
     const labels = tools.children.map((c) => c.textContent);
     assert.ok(labels.includes('导入'));
-    assert.ok(labels.includes('导入目录'),
-      '目录整夹导入要有独立入口（浏览模式的对话框里选不了文件夹）');
+    assert.ok(!labels.includes('导入目录'),
+      '「导入目录」入口已下线（2026-12-31 用户要求取消）');
     assert.ok(!labels.includes('定位'), '地图上不该再有「定位」按钮');
     assert.ok(!labels.includes('清空'), '地图上不该再有「清空」按钮');
 
@@ -1384,7 +1377,7 @@ test('mount: persist 模式的导入入口在地图上，排在「导出」下�
     });
     const labels = container.querySelector('.pm-map-tools').children.map((c) => c.textContent);
     assert.ok(labels.includes('导入'), '持久化模式也该有地图内的导入按钮');
-    assert.ok(labels.includes('导入目录'), '目录整夹导入要有独立入口');
+    assert.ok(!labels.includes('导入目录'), '「导入目录」入口已下线');
     assert.ok(!labels.includes('文件夹'), '不该再有一个光秃秃的「文件夹」按钮');
     assert.ok(labels.indexOf('导入') > labels.indexOf('导出'),
       '导入按钮要排在导出按钮下面');
@@ -1465,7 +1458,7 @@ test('mount: 静态导出模式保留临时导入入口', () => {
     });
     const labels = container.querySelector('.pm-map-tools').children.map((c) => c.textContent);
     assert.ok(labels.includes('导入'));
-    assert.ok(labels.includes('导入目录'), '目录整夹导入要有独立入口');
+    assert.ok(!labels.includes('导入目录'), '「导入目录」入口已下线');
     assert.ok(!labels.includes('文件夹'), '不该再有一个光秃秃的「文件夹」按钮');
   } finally {
     if (savedDocument === undefined) delete globalThis.document;
@@ -1473,7 +1466,7 @@ test('mount: 静态导出模式保留临时导入入口', () => {
   }
 });
 
-test('mount: 两个导入输入框分工明确 —— 浏览模式不带目录属性，目录模式带', () => {
+test('mount: 导入输入框是浏览模式 —— 不带 webkitdirectory，且只有这一个', () => {
   const El = fakeDom();
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: (tag) => new El(tag) };
@@ -1489,7 +1482,7 @@ test('mount: 两个导入输入框分工明确 —— 浏览模式不带目录�
        带了这个属性，浏览器会把对话框切成「只能选文件夹」模式，
        列表区只显示子目录，用户看到的文件夹里只有 KML 时就是一片空白
        （2026-12-29 用户反馈）。 */
-    const plain = findPlainFileInput(container);
+    const plain = findFileInput(container);
     assert.ok(plain, '要有浏览模式的文件输入框');
     assert.equal(plain.type, 'file');
     assert.equal(plain.multiple, true, '要能一次选多个');
@@ -1498,15 +1491,12 @@ test('mount: 两个导入输入框分工明确 —— 浏览模式不带目录�
     assert.ok(!('accept' in plain) || !plain.accept,
       '不能设 accept：带扩展名过滤时目录选择器会藏掉不匹配的文件');
 
-    /* 目录模式：带 webkitdirectory，整夹收进来 */
-    const folder = findFileInput(container);
-    assert.ok(folder, '要有目录模式的文件输入框');
-    assert.equal(folder.type, 'file');
-    assert.equal(folder.multiple, true);
-    assert.equal(folder.getAttribute('webkitdirectory'), '',
-      '目录模式的输入框要能选文件夹');
-    assert.ok(!('accept' in folder) || !folder.accept,
-      '目录模式也不能设 accept：否则整个文件夹里的文件会漏掉');
+    /* 「导入目录」入口已下线：不能再有第二个（带目录属性的）输入框 */
+    const inputs = container.children.filter((c) => c.tagName === 'input');
+    assert.equal(inputs.length, 1,
+      '只应剩下一个导入输入框（目录入口已下线）');
+    assert.ok(!inputs.some((c) => c.getAttribute('webkitdirectory') === ''),
+      '不能再有带 webkitdirectory 的输入框');
   } finally {
     delete El.prototype.webkitdirectory;
     if (savedDocument === undefined) delete globalThis.document;
@@ -1530,22 +1520,13 @@ test('mount: persist 模式把选中的文件交给壳页面，相对路径一�
       onPickFiles: (files) => picked.push(...files)
     });
     /* 浏览模式选单个文件：没有相对路径，直接递过去（老路径不变） */
-    const plain = findPlainFileInput(container);
+    const plain = findFileInput(container);
     plain.files = [fakeFile('西湖.kml', '')];
     plain.listeners.change[0]();
     assert.equal(picked.length, 1, '直接选的文件要递过去');
     assert.equal(picked[0].name, '西湖.kml');
     assert.equal(picked[0].rel, '', '直接选中的文件没有相对路径');
     assert.ok(picked[0].file, '文件本体也要递过去');
-
-    /* 选文件夹：先弹清单，确认后才递过去，且带上完整相对路径 */
-    const folder = findFileInput(container);
-    folder.files = [fakeFolderFile('旅行/2024/青岛.kml', '')];
-    folder.listeners.change[0]();
-    assert.equal(picked.length, 1, '清单还没确认之前不递过去');
-    findByClass(container, 'pm-geo-pick-ok').click();
-    assert.equal(picked.length, 2, '确认后递过去');
-    assert.equal(picked[1].rel, '旅行/2024/青岛.kml', '文件夹里的文件要带上相对路径');
   } finally {
     if (savedDocument === undefined) delete globalThis.document;
     else globalThis.document = savedDocument;
@@ -1565,12 +1546,10 @@ test('mount: 浏览模式选多个文件直接导入，不再多弹一层清单�
       persist: true,
       onPickFiles: (files) => picked.push(...files)
     });
-    const plain = findPlainFileInput(container);
+    const plain = findFileInput(container);
     /* 用户已经在系统对话框里用 Ctrl / Shift 挑好了 */
     plain.files = [fakeFile('西湖.kml', ''), fakeFile('青岛.kml', '')];
     plain.listeners.change[0]();
-    assert.equal(findByClass(container, 'pm-geo-pick'), null,
-      '浏览模式不该再弹清单面板');
     assert.equal(picked.length, 2, '选中的文件直接导入');
     assert.equal(picked[0].rel, '西湖.kml', '浏览模式没有目录层级，用文件名顶着');
     assert.equal(picked[1].rel, '青岛.kml');
@@ -1593,7 +1572,7 @@ test('mount: 浏览模式里同名文件要错开，不能互相覆盖', () => {
       persist: true,
       onPickFiles: (files) => picked.push(...files)
     });
-    const plain = findPlainFileInput(container);
+    const plain = findFileInput(container);
     plain.files = [fakeFile('西湖.kml', ''), fakeFile('西湖.kml', ''), fakeFile('西湖.kml', '')];
     plain.listeners.change[0]();
     assert.equal(picked.length, 3);
@@ -1607,7 +1586,7 @@ test('mount: 浏览模式里同名文件要错开，不能互相覆盖', () => {
   }
 });
 
-test('mount: 静态模式下选中的文件按相对路径分组：选文件不分组，选文件夹按第一段分组', async () => {
+test('mount: 静态模式下选中的文件按相对路径分组：选文件不分组，带层级的按第一段分组', async () => {
   const El = fakeDom();
   const savedDocument = globalThis.document;
   globalThis.document = { createElement: (tag) => new El(tag) };
@@ -1618,23 +1597,21 @@ test('mount: 静态模式下选中的文件按相对路径分组：选文件不�
       convert: (l, o) => ({ lat: l, lon: o }),
       system: 'wgs84'
     });
-    const plain = findPlainFileInput(container);
+    const plain = findFileInput(container);
     plain.files = [fakeFile('散装.kml', kml)];
     plain.listeners.change[0]();
     await new Promise((r) => setTimeout(r, 0));
 
-    const folder = findFileInput(container);
-    folder.files = [fakeFolderFile('旅行/子目录/整夹.kml', kml)];
-    folder.listeners.change[0]();
-    /* 目录模式要先过清单面板，确认后才导入 */
-    findByClass(container, 'pm-geo-pick-ok').click();
-    await new Promise((r) => setTimeout(r, 0));
+    /* 带目录层级的路径：浏览模式拿不到，但早先「导入目录」写进来的历史数据
+       就是这个形状 —— 分组逻辑要继续认它，侧栏才还原得出文件夹层级。 */
+    await geo.addFiles([fakeFolderFile('旅行/子目录/整夹.kml', kml)],
+      ['旅行/子目录/整夹.kml']);
 
     const places = geo.places();
     const loose = places.find((p) => p.file === '散装.kml');
     const inFolder = places.find((p) => p.file === '整夹.kml');
     assert.equal(loose.folder, '', '直接选的文件不该分组');
-    assert.equal(inFolder.folder, '旅行', '文件夹里的文件按第一段分组');
+    assert.equal(inFolder.folder, '旅行', '带层级的路径按第一段分组');
   } finally {
     if (savedDocument === undefined) delete globalThis.document;
     else globalThis.document = savedDocument;
@@ -1914,7 +1891,7 @@ test('loadEntries: 显示名取文件名的最后一段，不受 rel 里目录�
   }
 });
 
-/* ---- 导入文件夹时的文件清单面板 ---- */
+/* ---- 按类名找元素 ---- */
 
 /* 按类名找元素：桩里的 className 可能是多个类拼起来的，
    querySelector 只认全等，所以这里自己走一遍树。 */
@@ -1945,188 +1922,6 @@ function findAllByClass(root, cls) {
   return out;
 }
 
-function folderPickFiles() {
-  const kml = '<kml><Placemark><Point><coordinates>1,2</coordinates></Point></Placemark></kml>';
-  return [
-    fakeFolderFile('旅行/2024/青岛.kml', kml),
-    fakeFolderFile('旅行/2024/西湖.kml', kml),
-    fakeFolderFile('旅行/说明.txt', '不是地理文件')
-  ];
-}
-
-test('mount: 选文件夹时先弹文件清单，把文件夹里的文件逐条列出来', () => {
-  const El = fakeDom();
-  const savedDocument = globalThis.document;
-  globalThis.document = { createElement: (tag) => new El(tag) };
-  try {
-    const container = new El('div');
-    const picked = [];
-    Geo.mount(container, fakeAdapter(), {
-      convert: (l, o) => ({ lat: l, lon: o }),
-      system: 'wgs84',
-      persist: true,
-      onPickFiles: (files) => picked.push(...files)
-    });
-    const input = findFileInput(container);
-    input.files = folderPickFiles();
-    input.listeners.change[0]();
-
-    const wrap = findByClass(container, 'pm-geo-pick');
-    assert.ok(wrap, '应当弹出文件清单面板');
-    assert.equal(wrap.hidden, false, '面板应当是打开的');
-    const rows = findAllByClass(container, 'pm-geo-pick-row');
-    assert.equal(rows.length, 3, '文件夹里的三个文件都要列出来');
-    assert.equal(findByClass(rows[0], 'pm-geo-pick-name').textContent, '旅行/2024/青岛.kml');
-    assert.equal(findByClass(rows[2], 'pm-geo-pick-name').textContent, '旅行/说明.txt');
-    /* 不支持的文件标出来，且不参与选择 */
-    assert.ok(findByClass(rows[2], 'pm-geo-pick-tag'), '不支持的文件要有标记');
-    assert.equal(picked.length, 0, '还没确认之前不该导入');
-  } finally {
-    if (savedDocument === undefined) delete globalThis.document;
-    else globalThis.document = savedDocument;
-  }
-});
-
-test('mount: 清单里 Ctrl 选一部分 → 导入时不带文件夹', () => {
-  const El = fakeDom();
-  const savedDocument = globalThis.document;
-  globalThis.document = { createElement: (tag) => new El(tag) };
-  try {
-    const container = new El('div');
-    const picked = [];
-    Geo.mount(container, fakeAdapter(), {
-      convert: (l, o) => ({ lat: l, lon: o }),
-      system: 'wgs84',
-      persist: true,
-      onPickFiles: (files) => picked.push(...files)
-    });
-    const input = findFileInput(container);
-    input.files = folderPickFiles();
-    input.listeners.change[0]();
-
-    const onCount = () => findAllByClass(container, 'pm-geo-pick-row')
-      .filter((r) => r.className.includes('pm-geo-pick-row-on')).length;
-
-    /* 默认全选能导入的两个 */
-    assert.equal(onCount(), 2);
-
-    /* 全不选，再 Ctrl 点第一个 → 加选它 */
-    findByClass(container, 'pm-geo-pick-none').click();
-    assert.equal(onCount(), 0);
-    let rows = findAllByClass(container, 'pm-geo-pick-row');
-    rows[0].listeners.click[0]({ ctrlKey: true });
-    assert.equal(onCount(), 1, 'Ctrl 点一下是加选');
-
-    /* 再 Ctrl 点第二个 → 两个都选中 */
-    rows = findAllByClass(container, 'pm-geo-pick-row');
-    rows[1].listeners.click[0]({ ctrlKey: true });
-    assert.equal(onCount(), 2);
-
-    /* 再 Ctrl 点第一个 → 取消它，只剩第二个 */
-    rows = findAllByClass(container, 'pm-geo-pick-row');
-    rows[0].listeners.click[0]({ ctrlKey: true });
-    assert.equal(onCount(), 1);
-
-    findByClass(container, 'pm-geo-pick-ok').click();
-    assert.equal(picked.length, 1, '只导入选中的那一个');
-    assert.equal(picked[0].rel, '西湖.kml', '只选一部分时不带文件夹');
-  } finally {
-    if (savedDocument === undefined) delete globalThis.document;
-    else globalThis.document = savedDocument;
-  }
-});
-
-test('mount: 清单里全部选中 → 导入时带文件夹', () => {
-  const El = fakeDom();
-  const savedDocument = globalThis.document;
-  globalThis.document = { createElement: (tag) => new El(tag) };
-  try {
-    const container = new El('div');
-    const picked = [];
-    Geo.mount(container, fakeAdapter(), {
-      convert: (l, o) => ({ lat: l, lon: o }),
-      system: 'wgs84',
-      persist: true,
-      onPickFiles: (files) => picked.push(...files)
-    });
-    const input = findFileInput(container);
-    input.files = folderPickFiles();
-    input.listeners.change[0]();
-
-    findByClass(container, 'pm-geo-pick-ok').click();
-    assert.equal(picked.length, 2, '能导入的两个都导入');
-    assert.equal(picked[0].rel, '旅行/2024/青岛.kml', '全选时保留完整相对路径');
-    assert.equal(picked[1].rel, '旅行/2024/西湖.kml');
-  } finally {
-    if (savedDocument === undefined) delete globalThis.document;
-    else globalThis.document = savedDocument;
-  }
-});
-
-test('mount: 直接选单个文件不走清单面板（老路径不变）', () => {
-  const El = fakeDom();
-  const savedDocument = globalThis.document;
-  globalThis.document = { createElement: (tag) => new El(tag) };
-  try {
-    const container = new El('div');
-    const picked = [];
-    Geo.mount(container, fakeAdapter(), {
-      convert: (l, o) => ({ lat: l, lon: o }),
-      system: 'wgs84',
-      persist: true,
-      onPickFiles: (files) => picked.push(...files)
-    });
-    const input = findPlainFileInput(container);
-    input.files = [fakeFile('西湖.kml', '<kml/>')];
-    input.listeners.change[0]();
-    assert.equal(findByClass(container, 'pm-geo-pick'), null, '不该弹清单面板');
-    assert.equal(picked.length, 1);
-    assert.equal(picked[0].rel, '', '直接选的文件没有相对路径');
-  } finally {
-    if (savedDocument === undefined) delete globalThis.document;
-    else globalThis.document = savedDocument;
-  }
-});
-
-/* 2026-12-29 用户反馈：「导入文件夹还是看不到具体文件」。
- * 根因：目录模式判据只看 webkitRelativePath，
- * 而有些环境（WebView2 的原生对话框、部分 Edge 版本）选文件夹后
- * **不填**相对路径，只把文件堆回来 → 判成「直接选了多个文件」→
- * 整包静默导入 → 用户既看不到清单也没法挑着传。
- * 修复：一次选多个文件一律走清单面板（单文件仍走老路径）。 */
-
-test('mount: 选了多个文件（浏览器没给相对路径）也要弹清单，不能静默整包导入', () => {
-  const El = fakeDom();
-  const savedDocument = globalThis.document;
-  globalThis.document = { createElement: (tag) => new El(tag) };
-  try {
-    const container = new El('div');
-    const picked = [];
-    Geo.mount(container, fakeAdapter(), {
-      convert: (l, o) => ({ lat: l, lon: o }),
-      system: 'wgs84',
-      persist: true,
-      onPickFiles: (files) => picked.push(...files)
-    });
-    const input = findFileInput(container);
-    /* 没有 webkitRelativePath —— 模拟 WebView2 选文件夹后的返回 */
-    input.files = [fakeFile('甲.kml', ''), fakeFile('乙.kml', '')];
-    input.listeners.change[0]();
-
-    assert.ok(findByClass(container, 'pm-geo-pick'), '应当弹清单面板');
-    const rows = findAllByClass(container, 'pm-geo-pick-row');
-    assert.equal(rows.length, 2, '两个文件都要列出来');
-    assert.equal(picked.length, 0, '确认之前不导入');
-
-    findByClass(container, 'pm-geo-pick-ok').click();
-    assert.equal(picked.length, 2, '确认后两个都导入');
-    assert.equal(picked[0].rel, '甲.kml', '没有相对路径就用文件名');
-  } finally {
-    if (savedDocument === undefined) delete globalThis.document;
-    else globalThis.document = savedDocument;
-  }
-});
-
 test('mount: 单个文件仍走老路径（直接导入，不弹面板）', () => {
   const El = fakeDom();
   const savedDocument = globalThis.document;
@@ -2140,10 +1935,9 @@ test('mount: 单个文件仍走老路径（直接导入，不弹面板）', () =
       persist: true,
       onPickFiles: (files) => picked.push(...files)
     });
-    const input = findPlainFileInput(container);
+    const input = findFileInput(container);
     input.files = [fakeFile('西湖.kml', '')];
     input.listeners.change[0]();
-    assert.equal(findByClass(container, 'pm-geo-pick'), null, '单文件不该弹面板');
     assert.equal(picked.length, 1, '单文件直接导入');
     assert.equal(picked[0].rel, '');
   } finally {
@@ -2152,27 +1946,3 @@ test('mount: 单个文件仍走老路径（直接导入，不弹面板）', () =
   }
 });
 
-test('mount: 导入面板标题上带版本号，用户能确认自己跑的是哪一版', () => {
-  const El = fakeDom();
-  const savedDocument = globalThis.document;
-  globalThis.document = { createElement: (tag) => new El(tag) };
-  try {
-    const container = new El('div');
-    Geo.mount(container, fakeAdapter(), {
-      convert: (l, o) => ({ lat: l, lon: o }),
-      system: 'wgs84',
-      persist: true,
-      appVersion: '0.2.24',
-      onPickFiles: () => {}
-    });
-    const input = findFileInput(container);
-    input.files = [fakeFolderFile('旅行/a.kml', ''), fakeFolderFile('旅行/b.kml', '')];
-    input.listeners.change[0]();
-    const ver = findByClass(container, 'pm-geo-pick-ver');
-    assert.ok(ver, '面板标题上要有版本标记');
-    assert.equal(ver.textContent, 'v0.2.24');
-  } finally {
-    if (savedDocument === undefined) delete globalThis.document;
-    else globalThis.document = savedDocument;
-  }
-});

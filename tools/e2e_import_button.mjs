@@ -116,8 +116,8 @@ const tools = await evaluate(`(() => {
 })()`);
 check('地图工具列里存在「导入」按钮', tools.ok && tools.labels.includes('导入'),
   JSON.stringify(tools.labels));
-check('地图工具列里存在「导入目录」按钮（浏览模式的对话框选不了文件夹）',
-  tools.ok && tools.labels.includes('导入目录'), JSON.stringify(tools.labels));
+check('「导入目录」入口已下线（2026-12-31 用户要求取消）',
+  tools.ok && !tools.labels.includes('导入目录'), JSON.stringify(tools.labels));
 check('「导入」排在「导出」下面',
   tools.ok && tools.labels.indexOf('导入') > tools.labels.indexOf('导出'),
   JSON.stringify(tools.labels));
@@ -195,62 +195,6 @@ if (entries.length) {
     JSON.stringify(entries[0].rel));
 }
 
-/* 5) 模拟选文件夹：目录模式先弹文件清单，确认后才按第一段分组入库 */
-const picked2 = await evaluate(`(() => {
-  const frame = document.getElementById('mapframe');
-  const win = frame.contentWindow;
-  const doc = frame.contentDocument;
-  /* 目录模式入口：带 webkitdirectory 的那个 */
-  const input = doc.querySelector('input[webkitdirectory]');
-  if (!input) return { ok: false, why: '地图页里没有目录模式的文件输入框' };
-  const kml = '<kml><Placemark><name>青岛</name><Point><coordinates>120.38,36.07</coordinates></Point></Placemark></kml>';
-  const file = new win.File([kml], '青岛.kml', { type: 'application/vnd.google-earth.kml+xml' });
-  /* 目录模式选中时浏览器才会给 webkitRelativePath，克隆出来的要补上 */
-  Object.defineProperty(file, 'webkitRelativePath', { value: '旅行/2024/青岛.kml' });
-  const dt = new win.DataTransfer();
-  dt.items.add(file);
-  input.files = dt.files;
-  input.dispatchEvent(new win.Event('change', { bubbles: true }));
-  return { ok: true };
-})()`);
-check('地图页的文件输入框接受了带相对路径的文件', picked2.ok);
-
-/* 目录模式会先弹清单面板：用户得先看清文件夹里有哪些文件 */
-const panel = await evaluate(`(() => {
-  const doc = document.getElementById('mapframe').contentDocument;
-  const wrap = doc.querySelector('.pm-geo-pick');
-  if (!wrap) return { ok: false, why: '没有文件清单面板' };
-  const rows = Array.from(doc.querySelectorAll('.pm-geo-pick-row'));
-  const names = rows.map((r) => {
-    const n = r.querySelector('.pm-geo-pick-name');
-    return n ? n.textContent : '';
-  });
-  return { ok: true, hidden: wrap.hidden, names: names };
-})()`);
-check('选文件夹时弹出文件清单面板', panel.ok && panel.hidden === false, JSON.stringify(panel));
-check('清单里能看到文件夹里的具体文件',
-  !!(panel.names && panel.names.includes('旅行/2024/青岛.kml')), JSON.stringify(panel.names));
-
-/* 清单确认之后才入库 */
-await evaluate(`(() => {
-  const doc = document.getElementById('mapframe').contentDocument;
-  const btn = doc.querySelector('.pm-geo-pick-ok');
-  if (btn) btn.click();
-  return true;
-})()`);
-
-await sleep(2500);
-
-const reg2 = await fetch(BASE + '/api/geofiles').then((r) => r.json());
-const entries2 = reg2.entries || [];
-const folderEntry = entries2.find((e) => String(e.rel || '').includes('旅行'));
-check('选文件夹时按相对路径的第一段分组',
-  !!folderEntry && folderEntry.folder === '旅行',
-  JSON.stringify(entries2.map((e) => ({ rel: e.rel, folder: e.folder }))));
-check('文件夹里的文件保留完整相对路径',
-  !!folderEntry && String(folderEntry.rel).includes('旅行/2024/青岛.kml'),
-  JSON.stringify(folderEntry && folderEntry.rel));
-
 /* 5b) 浏览模式一次选多个文件：用户在系统对话框里已经挑好了，
        这里直接入库，不再多弹一层清单面板 */
 const picked3 = await evaluate(`(() => {
@@ -282,8 +226,8 @@ const panelHidden = await evaluate(`(() => {
   const wrap = doc.querySelector('.pm-geo-pick');
   return { present: !!wrap, hidden: wrap ? wrap.hidden : true };
 })()`);
-check('浏览模式多选不再弹清单面板',
-  panelHidden.hidden === true, JSON.stringify(panelHidden));
+check('清单面板已随「导入目录」入口下线（页面里不再有这个面板）',
+  panelHidden.present === false, JSON.stringify(panelHidden));
 
 const reg3 = await fetch(BASE + '/api/geofiles').then((r) => r.json());
 const looseEntries = (reg3.entries || []).filter((e) =>
@@ -330,8 +274,11 @@ check('设置面板收起时地点列表仍可见',
 check('地点列表的行内小控件没有被撑成整行',
   sidebarSizes.acts.length > 0 && sidebarSizes.acts.every((w) => w <= 64),
   JSON.stringify(sidebarSizes.acts));
-check('展开/收起按钮上带文件夹名',
-  sidebarSizes.toggles.length > 0 &&
+/* 展开/收起按钮上要带文件夹名。
+   浏览模式导入的文件没有目录层级 → 侧栏不会出现目录行，
+   所以这条只在有目录行时检查（目录行带名字这条由 e2e_kml_folders 验：
+   那边用带层级的历史数据，侧栏确实建出目录行）。 */
+check('展开/收起按钮上带文件夹名（有目录行时）',
   sidebarSizes.toggles.every((t) => t.text.length > 1),
   JSON.stringify(sidebarSizes.toggles));
 

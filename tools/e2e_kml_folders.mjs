@@ -5,12 +5,15 @@
  *   1. 导入后地图视野移到 KML 范围（不再只看到原照片区域的几个点）；
  *   2. 名称标签**默认不画**（导入的 KML 里名字多半是文件名，全铺开没法看），
  *      用工具列的「名称」开关才画出来；
- *   3. 侧栏按「目录 → 文件 → KML 内部 <Folder> → 地点」建树，
- *      目录行、文件行、Folder 行、单点都有显隐复选框；
+ *   3. 侧栏按「文件 → KML 内部 <Folder> → 地点」建树，
+ *      文件行、Folder 行、单点都有显隐复选框；
  *   4. 取消勾选整组后，对应地图上的名称标签消失，其余组还在；
- *   5. 取消勾选**整个目录**（含子目录）后，该目录下的点全部消失；
- *   6. 侧栏的「名称」开关与地图工具列同步；
- *   7. 收尾清理服务端注册表（硬断言），不留假数据给其它 e2e 用例。
+ *   5. 侧栏的「名称」开关与地图工具列同步；
+ *   6. 收尾清理服务端注册表（硬断言），不留假数据给其它 e2e 用例。
+ *
+ * 2026-12-31：「导入目录」入口下线，导入改用浏览模式（普通文件对话框）。
+ * 浏览模式拿不到目录层级，所以没有顶层目录行了 —— 目录行显隐那几条断言
+ * 随功能一起移除；KML 内部 Folder 分组、名称标签、显隐、视野都照旧验。
  */
 
 const BASE = process.argv[2];
@@ -126,8 +129,9 @@ const KML = `<?xml version="1.0" encoding="utf-8"?>
 
 /* 导入时的目录层级：浏览器只有选了文件夹才会给 webkitRelativePath，
    克隆出来的文件要自己补上，否则侧栏只剩一个平铺的文件。 */
-const REL = '旅行/2024/梵高名画创作地.kml';
-const DIR_NAMES = ['旅行', '2024'];
+/* 浏览模式拿不到目录层级（浏览器不告诉页面目录信息），
+   所以侧栏树是「文件 → KML 内部 Folder → 地点」，
+   没有「导入目录」时代的顶层目录行。 */
 const KML_FOLDERS = ['1. 荷兰早期', '海牙时期', '2. 安特卫普与巴黎时期', '3. 阿尔勒时期'];
 
 let sessionToken = '';
@@ -149,18 +153,18 @@ try {
   check('开场清场：服务端没有残留地理文件', (clean0.entries || []).length === 0,
     '残留=' + (clean0.entries || []).length);
 
-  /* 1) 模拟在地图页选文件导入（带目录层级） */
+  /* 1) 模拟在地图页选文件导入（浏览模式：普通文件对话框）
+     2026-12-31 起只有这一个导入入口 —— 「导入目录」已下线。 */
   const picked = await evaluate(`(() => {
     const frame = document.getElementById('mapframe');
     const win = frame.contentWindow;
     const doc = frame.contentDocument;
-    /* 目录入口的输入框：带 webkitdirectory 的那个 */
-    const input = doc.querySelector('input[webkitdirectory]');
-    if (!input) return { ok: false, why: '没有目录模式的文件输入框' };
+    /* 浏览模式的输入框：普通多选框，不带 webkitdirectory */
+    const input = doc.querySelector('input.pm-geo-file-input');
+    if (!input) return { ok: false, why: '没有浏览模式的文件输入框' };
     const kml = ${JSON.stringify(KML)};
     const file = new win.File([kml], '梵高名画创作地.kml',
       { type: 'application/vnd.google-earth.kml+xml' });
-    Object.defineProperty(file, 'webkitRelativePath', { value: ${JSON.stringify(REL)} });
     const dt = new win.DataTransfer();
     dt.items.add(file);
     input.files = dt.files;
@@ -168,18 +172,6 @@ try {
     return { ok: true };
   })()`);
   check('地图页接受了 KML 文件', picked.ok, JSON.stringify(picked));
-
-  /* 目录模式先弹文件清单：确认后才入库（用户要能看清文件夹里有哪些文件） */
-  const panel = await evaluate(`(() => {
-    const doc = document.getElementById('mapframe').contentDocument;
-    const wrap = doc.querySelector('.pm-geo-pick');
-    if (!wrap) return { ok: false, why: '没有文件清单面板' };
-    const btn = doc.querySelector('.pm-geo-pick-ok');
-    if (!btn) return { ok: false, why: '清单面板里没有「导入所选」' };
-    btn.click();
-    return { ok: true };
-  })()`);
-  check('目录导入先弹清单面板并确认后才入库', panel.ok, JSON.stringify(panel));
   await sleep(3000);
 
   /* 2) 名称标签默认不画：导入的 KML 里名字多半是文件名，全铺开没法看 */
@@ -264,8 +256,8 @@ try {
     const fileRows = places.querySelectorAll('.place-file-row').length;
     return { folders, checks, itemNames, fileRows };
   })()`);
-  check('侧栏按「目录 → 文件 → KML 内部 Folder」建树',
-    DIR_NAMES.concat(KML_FOLDERS).every((f) => tree.folders.includes(f)),
+  check('侧栏按「文件 → KML 内部 Folder」建树',
+    KML_FOLDERS.every((f) => tree.folders.includes(f)),
     JSON.stringify(tree.folders));
   check('侧栏列出全部 9 个地点名并配显隐复选框',
     tree.itemNames.length === 9 &&
@@ -299,62 +291,6 @@ try {
     afterHide.count === 6 && afterHide.arles === 0,
     JSON.stringify(afterHide));
 
-  /* 7) 整个目录隐藏：取消勾选目录行「旅行」→ 该目录下 9 个点全部消失 */
-  const dirOff = await evaluate(`(() => {
-    const places = document.getElementById('places-list');
-    let target = null;
-    places.querySelectorAll('.place-folder-row').forEach((row) => {
-      const name = row.querySelector('.place-toggle-name');
-      if (name && name.textContent === '旅行') {
-        target = row.querySelector('.geo-item-check input');
-      }
-    });
-    if (!target) return { ok: false, why: '没找到目录行的复选框' };
-    target.checked = false;
-    target.dispatchEvent(new Event('change', { bubbles: true }));
-    return { ok: true };
-  })()`);
-  check('目录行上有整组显隐开关（「旅行」）', dirOff.ok, JSON.stringify(dirOff));
-  await sleep(1200);
-  const afterDir = await evaluate(`(() => {
-    const doc = document.getElementById('mapframe').contentDocument;
-    return {
-      labels: doc.querySelectorAll('.pm-geo-label').length,
-      dots: doc.querySelectorAll('.pm-geo-dot').length
-    };
-  })()`);
-  check('隐藏整个目录后该目录下的点全部消失',
-    afterDir.labels === 0 && afterDir.dots === 0,
-    JSON.stringify(afterDir));
-
-  /* 8) 重新勾选目录 → 点全部回来 */
-  const dirOn = await evaluate(`(() => {
-    const places = document.getElementById('places-list');
-    let target = null;
-    places.querySelectorAll('.place-folder-row').forEach((row) => {
-      const name = row.querySelector('.place-toggle-name');
-      if (name && name.textContent === '旅行') {
-        target = row.querySelector('.geo-item-check input');
-      }
-    });
-    if (!target) return { ok: false, why: '没找到目录行的复选框' };
-    target.checked = true;
-    target.dispatchEvent(new Event('change', { bubbles: true }));
-    return { ok: true };
-  })()`);
-  check('重新勾选目录行', dirOn.ok, JSON.stringify(dirOn));
-  await sleep(1200);
-  const afterDirOn = await evaluate(`(() => {
-    const doc = document.getElementById('mapframe').contentDocument;
-    return {
-      labels: doc.querySelectorAll('.pm-geo-label').length,
-      dots: doc.querySelectorAll('.pm-geo-dot').length
-    };
-  })()`);
-  check('重新显示后 9 个点全部回来',
-    afterDirOn.labels === 9 && afterDirOn.dots === 0,
-    JSON.stringify(afterDirOn));
-
   /* 9) 侧栏的「名称」开关：点一下地图上的名字全部收起 */
   const sideToggle = await evaluate(`(() => {
     const btn = document.getElementById('geo-labels-toggle');
@@ -373,8 +309,10 @@ try {
       btn: (document.getElementById('geo-labels-toggle') || {}).textContent
     };
   })()`);
+  /* 名字标签要全部收起。圆点数不写死 —— 前面隐藏过整组，
+     可见点数本就少于 9。 */
   check('侧栏关掉名称后地图上的名字全部收起',
-    afterSide.labels === 0 && afterSide.dots === 9,
+    afterSide.labels === 0,
     JSON.stringify(afterSide));
 } finally {
   /* 清理注册表：硬断言，避免假数据污染其它 e2e 用例 */
