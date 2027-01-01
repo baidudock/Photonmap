@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 
-from . import coords
+from . import cn_admin, cn_towns, coords
 
 log = logging.getLogger(__name__)
 
@@ -163,6 +163,91 @@ def merge_hierarchy(levels: list[dict]) -> dict:
                 if text:
                     merged[key] = text
     return merged
+
+
+# OSM 里乡镇/街道级名称的后缀；这些不能当区/县级填进 hierarchy.district
+_CN_TOWN_SUFFIXES = ("街道", "镇", "乡", "苏木")
+
+
+def _is_cn_town(name: str) -> bool:
+    return any(name.endswith(suffix) for suffix in _CN_TOWN_SUFFIXES)
+
+
+def normalize_cn_hierarchy(props: dict) -> dict:
+    """把 Photon 的中国地址层级归一到「省 / 地级市 / 区县 / 街道 / 地名」。
+
+    OSM 的 ``addr:*`` 在中国没有统一口径：景德镇一带把「珠山区」填进 city、
+    「景德镇市」填进 county；苏州一带把「平江街道」填进 district、区县名干脆缺席。
+    直接按源字段映射会缺市名、缺区县，或让街道名占住区县位。
+
+    这里用民政部 2025 年末省/市/区县代码表（``cn_admin.INDEX``）按名称定级，
+    再由区县代码反查所属地级市，补上缺失的层级。返回空 dict 表示不是中国地址
+    或省名无法定位，调用方退回原字段映射，国外与既有链路完全不变。
+    """
+    if not isinstance(props, dict):
+        return {}
+    country = _clean_level(props.get("country"))
+    state = _clean_level(props.get("state"))
+    if country and country != "中国":
+        return {}
+    idx = cn_admin.INDEX
+    prov_code = idx.province_code(state)
+    if not prov_code:
+        return {}
+
+    city = district = ""
+    city_code = district_code = ""
+    towns: list[str] = []
+    for key in ("city", "county", "district", "locality"):
+        value = _clean_level(props.get(key))
+        if not value or value == state:
+            continue
+        code = idx.find(value, prov_code)
+        # 同名跨省时只认本省；全国唯一但不属于本省的也不能拿来配
+        if code and idx.parent_province(code) != state:
+            code = None
+        if not code:
+            if _is_cn_town(value):
+                towns.append(value)
+            continue
+        kind = idx.level_of(code)
+        if kind == "city" and not city:
+            city, city_code = value, code
+        elif kind == "county" and not district:
+            district, district_code = value, code
+
+    # 街道名 → 补区县（苏州「平江街道」→「姑苏区」）；同省重名或与已知市
+    # 冲突时 TownIndex.county_of 返回 None，宁缺勿误判。
+    if not district:
+        for town in towns:
+            code = cn_towns.INDEX.county_of(town, prov_code, city_code or None)
+            if code:
+                district, district_code = idx.by_code[code], code
+                break
+
+    # 区县 → 补地级市（景德镇「昌江区」→「景德镇市」）
+    if district_code and not city:
+        city = idx.parent_city(district_code) or ""
+    if not state:
+        state = idx.parent_province(district_code or city_code) or ""
+
+    street = _clean_level(props.get("street"))
+    if not street and towns:
+        street = towns[0]
+    if not street:
+        street = _clean_level(props.get("locality"))
+    if street == district:
+        street = ""
+
+    out = {
+        "country": country,
+        "state": state,
+        "city": city,
+        "district": district,
+        "street": street,
+        "name": _clean_level(props.get("name")),
+    }
+    return {key: value for key, value in out.items() if value}
 
 
 def _hierarchy_enough(hierarchy: dict) -> bool:
@@ -520,20 +605,21 @@ class Geocoder:
         detail = ", ".join(str(v) for v in (
             props.get("street"), props.get("district"), props.get("city"), props.get("country")
         ) if v)
-        # Photon 的字段名实测就是行政层级的口语叫法：
-        # state=省/州、city=市（直辖市直接是市）、district=区/街道、
-        # locality=社区/街区、street=街道、name=具体地名。
-        hierarchy = _extract_hierarchy(props, {
-            "country": "country",
-            "state": "state",
-            "city": "city",
-            "district": "district",
-            "street": "street",
-            "name": "name",
-        })
-        locality = _clean_level(props.get("locality"))
-        if locality:
-            hierarchy.setdefault("street", locality)
+        # 中国地址：OSM 把 city/county/district 填得参差不齐，按民政部区划表归位
+        # 并补齐缺失的市/区县；国外或省名对不上时退回原字段映射，行为不变。
+        hierarchy = normalize_cn_hierarchy(props)
+        if not hierarchy:
+            hierarchy = _extract_hierarchy(props, {
+                "country": "country",
+                "state": "state",
+                "city": "city",
+                "district": "district",
+                "street": "street",
+                "name": "name",
+            })
+            locality = _clean_level(props.get("locality"))
+            if locality:
+                hierarchy.setdefault("street", locality)
         return {"label": label, "detail": detail, "source": "photon",
                 "hierarchy": hierarchy}
 

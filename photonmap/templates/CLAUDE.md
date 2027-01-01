@@ -91,6 +91,7 @@
   - **按地点命名**：导出时取视野中心（折回 WGS-84）调 `/api/geocode/reverse` 反查地名做文件名，失败退回 `photos-viewport`；`safeFileName()` 去掉 Windows 非法字符。反查走 `opts.fetch`，node 测试可注入桩。
   - **分层地址命名（2026-12-30）**：文件名改为按「省_市_区_地名」拼（国外同构逐级拼：州/省_市_区_街道名）。
     - 层级来自服务端 `/api/geocode/reverse` 的 `hierarchy` 字段（`country`/`state`/`city`/`district`/`street`/`name`），由多源合并而成（Photon 最全；Nominatim 常超时、百度网页版被人机验证拦、高德需 key），**缺级直接少一段，不补占位符**。
+    - **中国地址层级归一化（2027-01-01）**：OSM 的 `city`/`county`/`district` 在中国错位严重（景德镇把「珠山区」填进 city、「景德镇市」填进 county；江苏把「平江街道」填进 district）。`geocode.normalize_cn_hierarchy()` 用内置民政部 2025 年末省/市/区县表（`cn_admin.py`，CC0）定级并由区县补地级市，再用街道→区县表（`cn_towns.py`，MIT，同省唯一命中才用）补区县；国外地址与既有 `label` 不受影响。单测 `tests/test_cn_hierarchy.py`。
     - 前端纯函数 `placeFileBase(levels)` 拼基名、`placeFileName(levels, ext)` 出完整文件名；段内空格也换下划线（`San_Francisco`），同值只保留一段（直辖市不拼成「上海市_上海市」）。
     - `reversePlaceFull()` 取完整反查结果（`reversePlace()` 只取短标签，保留给既有调用方）。
   - **视角元数据**：KML 写到 `<ExtendedData><Data name="photonmap">`，GeoJSON 写到顶层 `photonmap`，含 place / lat / lon / zoom / system（视角坐标固定 WGS-84）；`readViewMeta()` 读回。
